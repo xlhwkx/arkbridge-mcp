@@ -1,7 +1,7 @@
 (function () {
   "use strict";
   const $ = (id) => document.getElementById(id), nativeHost = window.chrome?.webview || null;
-  let STATE = null, expandedCallId = null, es = null, sseState = "connecting", sseBackoff = 1500, sseTimer = null, tickTimer = null, theme = "system", feedFilter = "all", clearedBeforeMs = 0, flashCallId = null;
+  let STATE = null, expandedCallId = null, es = null, sseState = "connecting", sseBackoff = 1500, sseTimer = null, tickTimer = null, theme = "system", feedFilter = "all", clearedBeforeMs = 0, flashCallId = null, panelExpanded = true;
   let LIVE = { uptimeSec: 0, inFlight: [], recentActivity: [], tasks: [], runningTasksCount: 0, activeLocks: {}, pauseWrites: false, securityProfile: "power", tunnel: { mode: "none", status: "local", readyConnections: 0 }, externalMcp: [], speedStats: { totalCalls: 0, errCount: 0, lastMs: 0, p50Ms: 0, p95Ms: 0, recentMs: [] } };
 
   const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -23,6 +23,13 @@
   function syncNativeTheme() { if (!nativeHost) return; const isDark = theme === "dark" || (theme === "system" && Boolean(window.matchMedia?.("(prefers-color-scheme: dark)")?.matches)); try { nativeHost.postMessage({ type: "setTheme", dark: isDark }); } catch {} }
   function applyTheme(val) { theme = ["system", "light", "dark"].includes(val) ? val : "system"; if (theme === "system") document.documentElement.removeAttribute("data-theme"); else document.documentElement.setAttribute("data-theme", theme); try { localStorage.setItem("hub_theme", theme); } catch {} document.querySelectorAll("[data-theme-val]").forEach((b) => b.classList.toggle("active", b.getAttribute("data-theme-val") === theme)); syncNativeTheme(); }
 
+  function syncNativeStatus() {
+    if (!nativeHost) return;
+    const inF = LIVE.inFlight || [], run = (LIVE.tasks || []).filter((t) => t.status === "running"), act = inF.length + run.length;
+    const state = sseState !== "open" ? "offline" : (act > 0 ? "busy" : "ok");
+    try { nativeHost.postMessage({ type: "setStatus", activeCount: act, tool: inF[0]?.toolName || run[0]?.target || "", totalCalls: Number(LIVE.speedStats?.totalCalls) || 0, state }); } catch {}
+  }
+
   function renderZone1() {
     const busyNow = (LIVE.inFlight || []).length > 0 || (LIVE.tasks || []).some((t) => t.status === "running");
     $("dotHub").className = "dot " + (sseState !== "open" ? (sseState === "connecting" ? "warn" : "err") : (busyNow ? "busy" : "ok"));
@@ -41,10 +48,11 @@
     else { $("dotMcp").className = "dot " + (mcp.circuitOpen ? "err" : (mcp.enabled ? "warn" : "off")); $("txtMcp").textContent = `${label} 离线`; $("pillMcp").title = `${mcp.id} 未连接，点击重连`; }
     $("drawerReconnectMcpBtn").textContent = `重连 ${label}`;
     $("drawerMcpStatus").textContent = mcp ? `${mcp.id} (${mcp.mode === "catalog" ? "按需" : "直连"}): ${mcp.connected ? `已连 (${mcp.toolCount || 0} 工具)` : (mcp.mode === "catalog" && mcp.toolCount > 0 ? `缓存 ${mcp.toolCount} 工具` : "未连接")}` : "未配置外部 MCP";
+    syncNativeStatus();
   }
 
   function syncTicker() {
-    const active = (LIVE.inFlight || []).length > 0 || (LIVE.tasks || []).some((t) => t.status === "running");
+    const active = ((LIVE.inFlight || []).length > 0 || (LIVE.tasks || []).some((t) => t.status === "running")) && panelExpanded && !document.hidden;
     if (active && !tickTimer) {
       tickTimer = setInterval(() => document.querySelectorAll("[data-started]").forEach((el) => {
         const s = Number(el.getAttribute("data-started")) || 0; if (s > 0) el.textContent = fmtMs(Date.now() - s);
@@ -78,10 +86,7 @@
       lb.hidden = false; lb.innerHTML = `<span class="locks-text mono" title="${esc(desc)}">锁: ${esc(desc)}</span><button class="btn btn-xs btn-danger-soft" type="button" data-action="release-locks">释放锁</button>`;
     }
     syncTicker();
-    if (nativeHost) {
-      const act = inFlight.length + running.length, topTool = inFlight[0]?.toolName || running[0]?.target || "";
-      try { nativeHost.postMessage({ type: "setStatus", activeCount: act, tool: topTool, totalCalls: Number(LIVE.speedStats?.totalCalls) || 0 }); } catch {}
-    }
+    syncNativeStatus();
     const dotBusy = inFlight.length > 0 || running.length > 0;
     if (sseState === "open") $("dotHub").className = "dot " + (dotBusy ? "busy" : "ok");
   }
@@ -286,21 +291,25 @@
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("drawerBackdrop").hidden) toggleDrawer(false); });
 
   if (nativeHost) {
-    const pinBtn = $("pinBtn");
-    pinBtn.hidden = false;
+    const pinBtn = $("pinBtn"), colBtn = $("collapseBtn"), hoRow = $("hoverOpenRow"), hoSw = $("swHoverOpen");
+    pinBtn.hidden = false; colBtn.hidden = false; hoRow.hidden = false;
     pinBtn.onclick = () => { try { nativeHost.postMessage({ type: "togglePin" }); } catch {} };
+    colBtn.onclick = () => { try { nativeHost.postMessage({ type: "collapse" }); } catch {} };
+    hoSw.onchange = (e) => { try { nativeHost.postMessage({ type: "setHoverOpen", enabled: e.target.checked }); } catch {}; toast(e.target.checked ? "已开启鼠标移入右侧展开" : "已改为仅点击右侧把手展开"); };
+    const applyPinUi = (on) => { pinBtn.classList.toggle("active", on); pinBtn.setAttribute("aria-pressed", on ? "true" : "false"); pinBtn.title = on ? "取消置顶" : "窗口置顶"; };
     nativeHost.addEventListener("message", (ev) => {
       try {
         const d = typeof ev?.data === "string" ? JSON.parse(ev.data) : ev?.data;
-        if (d?.type === "pinState") {
-          const on = Boolean(d.pinned);
-          pinBtn.classList.toggle("active", on);
-          pinBtn.setAttribute("aria-pressed", on ? "true" : "false");
-          pinBtn.title = on ? "取消置顶" : "窗口置顶";
+        if (d?.type === "pinState") applyPinUi(Boolean(d.pinned));
+        if (d?.type === "dockState") {
+          applyPinUi(Boolean(d.pinned));
+          if (typeof d.hoverOpen === "boolean") hoSw.checked = d.hoverOpen;
+          if (typeof d.expanded === "boolean") { panelExpanded = d.expanded; syncTicker(); }
         }
       } catch {}
     });
   }
+  document.addEventListener("visibilitychange", syncTicker);
   window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener?.("change", () => { if (theme === "system") syncNativeTheme(); });
   try { applyTheme(localStorage.getItem("hub_theme") || "system"); } catch { applyTheme("system"); }
   Promise.all([fetchState(), fetchLive()]).then(connectSse);

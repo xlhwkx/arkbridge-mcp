@@ -29,7 +29,8 @@ let uiBundle = null;
 const loadUiBundle = () => uiBundle || (uiBundle = {
   html: fs.readFileSync(path.join(UI_DIR, "index.html"), "utf8"),
   css: fs.readFileSync(path.join(UI_DIR, "styles.css"), "utf8"),
-  js: fs.readFileSync(path.join(UI_DIR, "app.js"), "utf8")
+  js: fs.readFileSync(path.join(UI_DIR, "app.js"), "utf8"),
+  favicon: fs.existsSync(path.join(UI_DIR, "app.ico")) ? fs.readFileSync(path.join(UI_DIR, "app.ico")) : null
 });
 
 function renderHtml(csrfToken, nonce) {
@@ -245,7 +246,7 @@ export function startAdminConsole(opts = {}) {
     if (!isLoopbackHost(req.headers.host, effPort)) return writeJson(res, 403, { error: "Invalid Host header." });
     let url;
     try { url = new URL(req.url || "/", `http://127.0.0.1:${effPort}`); } catch { return writeJson(res, 400, { error: "Invalid URL." }); }
-    if (url.pathname === "/favicon.ico" && req.method === "GET") { res.writeHead(204, { "Cache-Control": "public, max-age=86400" }); return res.end(); }
+    if (url.pathname === "/favicon.ico" && req.method === "GET") { const fav = loadUiBundle().favicon; if (fav) { res.writeHead(200, { "Content-Type": "image/x-icon", "Cache-Control": "public, max-age=86400", "X-Content-Type-Options": "nosniff" }); return res.end(fav); } res.writeHead(204, { "Cache-Control": "public, max-age=86400" }); return res.end(); }
 
     if (url.pathname === "/" && req.method === "GET") {
       lastHbMs = Date.now();

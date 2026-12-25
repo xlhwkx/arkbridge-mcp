@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Local Master Hub</title>
+<link rel="icon" href="/favicon.ico">
 <!--__STYLES__-->
 </head>
 <body>
@@ -17,6 +18,7 @@
     <div class="z1-actions">
       <button class="icon-btn" id="pinBtn" type="button" title="窗口置顶" aria-label="窗口置顶" aria-pressed="false" hidden>📌</button>
       <button class="icon-btn" id="drawerToggleBtn" type="button" title="设置" aria-label="设置" aria-expanded="false">⚙</button>
+      <button class="icon-btn" id="collapseBtn" type="button" title="缩回右侧边" aria-label="缩回右侧边" hidden>❯</button>
     </div>
   </header>
 
@@ -118,8 +120,9 @@
             <span class="d-sub">首次活动自动弹出</span>
             <label class="switch"><input type="checkbox" id="swAutoOpen"><span class="slider"></span></label>
           </div>
+          <div class="d-row" id="hoverOpenRow" hidden><span class="d-sub">鼠标移入右侧自动展开</span><label class="switch"><input type="checkbox" id="swHoverOpen" checked><span class="slider"></span></label></div>
           <div class="d-row">
-            <span class="d-sub">独立伴随窗口 (520×900)</span>
+            <span class="d-sub">右侧等高停靠抽屉</span>
             <button class="btn btn-xs" id="popoutBtn" type="button">弹出侧边卡</button>
           </div>
         </div>

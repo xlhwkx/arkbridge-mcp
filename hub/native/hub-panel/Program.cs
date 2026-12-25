@@ -1,4 +1,5 @@
 using System.Drawing.Drawing2D;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
@@ -71,8 +72,21 @@ internal static class Program
     }
 }
 
+internal sealed class PanelSettings
+{
+    public int WidthDip { get; set; } = HubPanelForm.DefaultExpandedWidthDip;
+    public bool HoverOpen { get; set; } = true;
+    public bool Pinned { get; set; }
+    public bool DockedRight { get; set; } = true;
+}
+
 internal sealed class HubPanelForm : Form
 {
+    public const int DefaultExpandedWidthDip = 420;
+    public const int MinExpandedWidthDip = 360;
+    public const int MaxExpandedWidthDip = 680;
+
+    private const int DwmwaExtendedFrameBounds = 9;
     private const int DwmwaUseImmersiveDarkMode = 20;
     private const int DwmwaUseImmersiveDarkModeBefore20H1 = 19;
     private const uint ModAlt = 0x0001;
@@ -80,10 +94,33 @@ internal sealed class HubPanelForm : Form
     private const uint ModNoRepeat = 0x4000;
     private const uint VkH = 0x48;
     private const int WmHotkey = 0x0312;
+    private const int WmSizing = 0x0214;
     private const int HotkeyId = 0x4848;
+    private const uint SwpNoZOrder = 0x0004;
+    private const uint SwpNoActivate = 0x0010;
+    private const int SlideDurationMs = 160;
+    private const int CollapseCooldownMs = 480;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out RECT pvAttribute, int cbAttribute);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
@@ -104,16 +141,38 @@ internal sealed class HubPanelForm : Form
     private readonly uint _wmShow;
     private readonly WebView2 _webView;
     private readonly NotifyIcon _trayIcon;
+    private readonly ContextMenuStrip _trayMenu;
     private readonly ToolStripMenuItem _pinMenuItem;
+    private readonly ToolStripMenuItem _hoverOpenMenuItem;
     private readonly Icon _appIcon;
+    private readonly EdgeHandleForm _edgeHandle;
     private readonly System.Windows.Forms.Timer _retryTimer;
+    private readonly System.Windows.Forms.Timer _slideTimer;
 
+    private int _expandedWidthDip;
+    private bool _hoverOpenEnabled;
+    private bool _isExpanded = true;
     private bool _allowRealExit;
     private bool _isDark;
     private bool _themeOverridden;
     private bool _showingErrorPage;
     private bool _webViewReady;
     private bool _hotkeyRegistered;
+    private bool _initialFrameMeasured;
+
+    private int _padLeft;
+    private int _padRight;
+    private int _padBottom;
+
+    private bool _animActive;
+    private bool _animExpanding;
+    private long _animStartTick;
+    private int _animStartX;
+    private int _animTargetX;
+    private int _animY;
+    private int _animW;
+    private int _animH;
+    private DateTime _collapseCooldownUntilUtc = DateTime.MinValue;
 
     public HubPanelForm(string targetUrl, uint wmShow)
     {
@@ -121,31 +180,28 @@ internal sealed class HubPanelForm : Form
         _wmShow = wmShow;
         _isDark = DetectSystemDarkMode();
 
+        PanelSettings saved = LoadSettings();
+        _expandedWidthDip = Math.Clamp(saved.WidthDip, MinExpandedWidthDip, MaxExpandedWidthDip);
+        _hoverOpenEnabled = saved.HoverOpen;
+
         AutoScaleMode = AutoScaleMode.None;
+        FormBorderStyle = FormBorderStyle.Sizable;
+        MaximizeBox = false;
+        MinimizeBox = false;
+        StartPosition = FormStartPosition.Manual;
         Text = "Local Master Hub";
 
-        Rectangle workingArea = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1920, 1080);
-        int width = 520;
-        int height = Math.Min(900, Math.Max(600, workingArea.Height - 28));
-        MinimumSize = new Size(420, 580);
-        StartPosition = FormStartPosition.Manual;
-        Rectangle? saved = LoadSavedBounds();
-        if (saved.HasValue)
-        {
-            Size = new Size(Math.Max(MinimumSize.Width, saved.Value.Width), Math.Max(MinimumSize.Height, saved.Value.Height));
-            Location = new Point(saved.Value.X, saved.Value.Y);
-        }
-        else
-        {
-            Size = new Size(width, height);
-            Location = new Point(
-                Math.Max(workingArea.Left, workingArea.Right - width - 16),
-                workingArea.Top + Math.Max(14, (workingArea.Height - height) / 2));
-        }
-
-        _appIcon = CreateBrandIcon();
+        _appIcon = LoadEmbeddedBrandIcon();
         Icon = _appIcon;
         BackColor = GetSurfaceColor(_isDark);
+        TopMost = saved.Pinned;
+
+        Rectangle wa = GetTargetWorkingArea();
+        int initialW = ScaleDip(_expandedWidthDip);
+        MinimumSize = new Size(ScaleDip(MinExpandedWidthDip), Math.Min(540, wa.Height));
+        MaximumSize = new Size(ScaleDip(MaxExpandedWidthDip) + 32, Math.Max(wa.Height + 32, 1800));
+        Size = new Size(initialW, wa.Height);
+        Location = new Point(Math.Max(wa.Left, wa.Right - initialW), wa.Top);
 
         _webView = new WebView2
         {
@@ -157,13 +213,22 @@ internal sealed class HubPanelForm : Form
         _retryTimer = new System.Windows.Forms.Timer { Interval = 2000 };
         _retryTimer.Tick += (_, _) => RetryNavigation();
 
-        var menu = new ContextMenuStrip();
-        var toggleItem = new ToolStripMenuItem("显示 / 隐藏侧边窗 (Ctrl+Alt+H)");
-        toggleItem.Click += (_, _) => ToggleVisibility();
+        _slideTimer = new System.Windows.Forms.Timer { Interval = 15 };
+        _slideTimer.Tick += OnSlideTick;
+
+        _trayMenu = new ContextMenuStrip();
+        var toggleItem = new ToolStripMenuItem("展开 / 缩回右侧抽屉 (Ctrl+Alt+H)");
+        toggleItem.Click += (_, _) => ToggleExpandCollapse();
+
+        _hoverOpenMenuItem = new ToolStripMenuItem("鼠标移入右侧自动展开")
+        {
+            Checked = _hoverOpenEnabled
+        };
+        _hoverOpenMenuItem.Click += (_, _) => SetHoverOpen(!_hoverOpenEnabled);
 
         _pinMenuItem = new ToolStripMenuItem("窗口置顶 (Always on Top)")
         {
-            Checked = false
+            Checked = TopMost
         };
         _pinMenuItem.Click += (_, _) => SetPinned(!TopMost);
 
@@ -173,31 +238,109 @@ internal sealed class HubPanelForm : Form
         var exitItem = new ToolStripMenuItem("退出窗口");
         exitItem.Click += (_, _) => ExitApplication();
 
-        menu.Items.Add(toggleItem);
-        menu.Items.Add(_pinMenuItem);
-        menu.Items.Add(refreshItem);
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(exitItem);
+        _trayMenu.Items.Add(toggleItem);
+        _trayMenu.Items.Add(_hoverOpenMenuItem);
+        _trayMenu.Items.Add(_pinMenuItem);
+        _trayMenu.Items.Add(refreshItem);
+        _trayMenu.Items.Add(new ToolStripSeparator());
+        _trayMenu.Items.Add(exitItem);
 
         _trayIcon = new NotifyIcon
         {
             Icon = _appIcon,
             Text = "Local Master Hub (Ctrl+Alt+H)",
             Visible = true,
-            ContextMenuStrip = menu
+            ContextMenuStrip = _trayMenu
         };
         _trayIcon.MouseClick += (_, e) =>
         {
             if (e.Button == MouseButtons.Left)
             {
-                ToggleVisibility();
+                ToggleExpandCollapse();
             }
         };
 
+        _edgeHandle = new EdgeHandleForm(
+            _isDark,
+            _hoverOpenEnabled,
+            _trayMenu,
+            canAutoExpand: () => DateTime.UtcNow >= _collapseCooldownUntilUtc,
+            onExpandRequested: () => ExpandFromEdge(animated: true));
+
         SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
-        ResizeEnd += (_, _) => SaveBounds();
+        SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+        ResizeEnd += OnPanelResizeEnd;
         FormClosing += OnPanelFormClosing;
-        Shown += async (_, _) => await InitializeWebViewAsync();
+        Shown += async (_, _) =>
+        {
+            if (!_initialFrameMeasured)
+            {
+                _initialFrameMeasured = true;
+                MeasureInvisibleFramePadding();
+                SnapToRightEdge();
+            }
+            await InitializeWebViewAsync();
+        };
+    }
+
+    private int ScaleDip(int dip) => Math.Max(1, (int)Math.Round(dip * (DeviceDpi / 96.0)));
+
+    private Rectangle GetTargetWorkingArea()
+    {
+        Screen? screen = IsHandleCreated ? Screen.FromHandle(Handle) : Screen.PrimaryScreen;
+        return (screen ?? Screen.PrimaryScreen)?.WorkingArea ?? new Rectangle(0, 0, 1920, 1080);
+    }
+
+    private void MeasureInvisibleFramePadding()
+    {
+        if (!IsHandleCreated) return;
+        try
+        {
+            if (GetWindowRect(Handle, out RECT win) &&
+                DwmGetWindowAttribute(Handle, DwmwaExtendedFrameBounds, out RECT vis, Marshal.SizeOf<RECT>()) == 0)
+            {
+                int pl = Math.Clamp(vis.Left - win.Left, 0, 16);
+                int pr = Math.Clamp(win.Right - vis.Right, 0, 16);
+                int pb = Math.Clamp(win.Bottom - vis.Bottom, 0, 16);
+                if (pl > 0 || pr > 0 || pb > 0)
+                {
+                    _padLeft = pl;
+                    _padRight = pr;
+                    _padBottom = pb;
+                }
+            }
+        }
+        catch
+        {
+            // Keep safe 0 padding fallback
+        }
+    }
+
+    private Rectangle ComputeDockedWindowBounds(Rectangle wa)
+    {
+        int visW = Math.Clamp(ScaleDip(_expandedWidthDip), ScaleDip(MinExpandedWidthDip), Math.Min(wa.Width, ScaleDip(MaxExpandedWidthDip)));
+        int winW = visW + _padLeft + _padRight;
+        int winH = wa.Height + _padBottom;
+        int winX = wa.Right - visW - _padLeft;
+        int winY = wa.Top;
+        return new Rectangle(winX, winY, winW, winH);
+    }
+
+    private void SnapToRightEdge()
+    {
+        if (IsDisposed) return;
+        Rectangle wa = GetTargetWorkingArea();
+        MinimumSize = new Size(ScaleDip(MinExpandedWidthDip) + _padLeft + _padRight, Math.Min(540, wa.Height));
+        MaximumSize = new Size(ScaleDip(MaxExpandedWidthDip) + _padLeft + _padRight + 8, Math.Max(wa.Height + _padBottom + 16, 1800));
+        Rectangle target = ComputeDockedWindowBounds(wa);
+        if (IsHandleCreated)
+        {
+            SetWindowPos(Handle, IntPtr.Zero, target.X, target.Y, target.Width, target.Height, SwpNoZOrder | SwpNoActivate);
+        }
+        else
+        {
+            Bounds = target;
+        }
     }
 
     protected override void OnHandleCreated(EventArgs e)
@@ -235,35 +378,74 @@ internal sealed class HubPanelForm : Form
     {
         if (_wmShow != 0 && m.Msg == (int)_wmShow)
         {
-            ShowAndFocus();
+            ExpandFromEdge(animated: !_isExpanded);
             return;
         }
+
         if (m.Msg == WmHotkey && m.WParam == new IntPtr(HotkeyId))
         {
-            if (Visible && WindowState != FormWindowState.Minimized && GetForegroundWindow() == Handle)
+            if (_isExpanded && Visible && WindowState != FormWindowState.Minimized && GetForegroundWindow() == Handle)
             {
-                Hide();
+                CollapseToEdge(animated: true);
             }
             else
             {
-                ShowAndFocus();
+                ExpandFromEdge(animated: !_isExpanded);
             }
             return;
         }
+
+        if (m.Msg == WmSizing && !_animActive && m.LParam != IntPtr.Zero)
+        {
+            try
+            {
+                RECT rc = Marshal.PtrToStructure<RECT>(m.LParam);
+                Rectangle wa = GetTargetWorkingArea();
+                int minWinW = ScaleDip(MinExpandedWidthDip) + _padLeft + _padRight;
+                int maxWinW = Math.Min(wa.Width, ScaleDip(MaxExpandedWidthDip)) + _padLeft + _padRight;
+                int rightEdge = wa.Right + _padRight;
+                int clampedW = Math.Clamp(rightEdge - rc.Left, minWinW, maxWinW);
+                rc.Top = wa.Top;
+                rc.Bottom = wa.Bottom + _padBottom;
+                rc.Right = rightEdge;
+                rc.Left = rightEdge - clampedW;
+                Marshal.StructureToPtr(rc, m.LParam, false);
+                m.Result = new IntPtr(1);
+                return;
+            }
+            catch
+            {
+                // Fall back to default sizing on unexpected LParam
+            }
+        }
+
         base.WndProc(ref m);
+    }
+
+    private void OnPanelResizeEnd(object? sender, EventArgs e)
+    {
+        if (_animActive || !_isExpanded || !Visible || WindowState != FormWindowState.Normal) return;
+        MeasureInvisibleFramePadding();
+        int visibleW = Math.Max(1, Width - _padLeft - _padRight);
+        double scale = Math.Max(0.5, DeviceDpi / 96.0);
+        _expandedWidthDip = Math.Clamp((int)Math.Round(visibleW / scale), MinExpandedWidthDip, MaxExpandedWidthDip);
+        SnapToRightEdge();
+        SaveSettings();
     }
 
     private void OnPanelFormClosing(object? sender, FormClosingEventArgs e)
     {
-        SaveBounds();
+        SaveSettings();
         if (!_allowRealExit && e.CloseReason == CloseReason.UserClosing)
         {
             e.Cancel = true;
-            Hide();
+            CollapseToEdge(animated: true);
             return;
         }
 
+        _slideTimer.Stop();
         _retryTimer.Stop();
+        _edgeHandle.HideHandle();
         _trayIcon.Visible = false;
     }
 
@@ -273,6 +455,24 @@ internal sealed class HubPanelForm : Form
         bool sysDark = DetectSystemDarkMode();
         if (sysDark == _isDark) return;
         BeginInvoke(() => ApplyTheme(sysDark, fromWeb: false));
+    }
+
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        BeginInvoke(() =>
+        {
+            if (IsDisposed) return;
+            if (_isExpanded && Visible)
+            {
+                MeasureInvisibleFramePadding();
+                SnapToRightEdge();
+            }
+            else if (!_isExpanded)
+            {
+                _edgeHandle.ShowDocked(GetTargetWorkingArea());
+            }
+        });
     }
 
     private async Task InitializeWebViewAsync()
@@ -338,7 +538,7 @@ internal sealed class HubPanelForm : Form
             if (!_showingErrorPage)
             {
                 _retryTimer.Stop();
-                PostPinState();
+                PostDockState();
             }
             return;
         }
@@ -346,6 +546,7 @@ internal sealed class HubPanelForm : Form
         if (e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) return;
 
         _showingErrorPage = true;
+        _edgeHandle.UpdateLiveStatus("offline", 0);
         _webView.CoreWebView2.NavigateToString(BuildRetryHtml(_isDark, _targetUrl, e.WebErrorStatus.ToString()));
         _retryTimer.Start();
     }
@@ -364,6 +565,16 @@ internal sealed class HubPanelForm : Form
                 case "togglePin":
                     SetPinned(!TopMost);
                     break;
+                case "collapse":
+                    CollapseToEdge(animated: true);
+                    break;
+                case "setHoverOpen":
+                    if (doc.RootElement.TryGetProperty("enabled", out JsonElement hoProp) &&
+                        (hoProp.ValueKind == JsonValueKind.True || hoProp.ValueKind == JsonValueKind.False))
+                    {
+                        SetHoverOpen(hoProp.GetBoolean());
+                    }
+                    break;
                 case "setTheme":
                     if (doc.RootElement.TryGetProperty("dark", out JsonElement darkProp) &&
                         (darkProp.ValueKind == JsonValueKind.True || darkProp.ValueKind == JsonValueKind.False))
@@ -375,7 +586,10 @@ internal sealed class HubPanelForm : Form
                     int activeCount = doc.RootElement.TryGetProperty("activeCount", out JsonElement acProp) && acProp.TryGetInt32(out int acVal) ? acVal : 0;
                     int totalCalls = doc.RootElement.TryGetProperty("totalCalls", out JsonElement tcProp) && tcProp.TryGetInt32(out int tcVal) ? tcVal : 0;
                     string toolName = doc.RootElement.TryGetProperty("tool", out JsonElement tnProp) && tnProp.ValueKind == JsonValueKind.String ? (tnProp.GetString() ?? "") : "";
-                    ApplyLiveStatusTitle(activeCount, toolName, totalCalls);
+                    string liveState = doc.RootElement.TryGetProperty("state", out JsonElement stProp) && stProp.ValueKind == JsonValueKind.String
+                        ? (stProp.GetString() ?? (activeCount > 0 ? "busy" : "ok"))
+                        : (activeCount > 0 ? "busy" : "ok");
+                    ApplyLiveStatusTitle(activeCount, toolName, totalCalls, liveState);
                     break;
                 case "retry":
                     RetryNavigation();
@@ -407,14 +621,32 @@ internal sealed class HubPanelForm : Form
     {
         TopMost = pinned;
         _pinMenuItem.Checked = pinned;
-        PostPinState();
+        SaveSettings();
+        PostDockState();
     }
 
-    private void PostPinState()
+    private void SetHoverOpen(bool enabled)
+    {
+        _hoverOpenEnabled = enabled;
+        _hoverOpenMenuItem.Checked = enabled;
+        _edgeHandle.SetHoverOpenEnabled(enabled);
+        SaveSettings();
+        PostDockState();
+    }
+
+    private void PostDockState()
     {
         if (!_webViewReady || _webView.CoreWebView2 is null || _showingErrorPage) return;
-        string payload = JsonSerializer.Serialize(new { type = "pinState", pinned = TopMost });
-        _webView.CoreWebView2.PostWebMessageAsJson(payload);
+        string pinPayload = JsonSerializer.Serialize(new { type = "pinState", pinned = TopMost });
+        string dockPayload = JsonSerializer.Serialize(new
+        {
+            type = "dockState",
+            pinned = TopMost,
+            hoverOpen = _hoverOpenEnabled,
+            expanded = _isExpanded
+        });
+        _webView.CoreWebView2.PostWebMessageAsJson(pinPayload);
+        _webView.CoreWebView2.PostWebMessageAsJson(dockPayload);
     }
 
     private void ApplyTheme(bool dark, bool fromWeb)
@@ -425,6 +657,7 @@ internal sealed class HubPanelForm : Form
         BackColor = bg;
         _webView.DefaultBackgroundColor = bg;
         ApplyDarkTitleBar(dark);
+        _edgeHandle.SetTheme(dark);
     }
 
     private void ApplyDarkTitleBar(bool dark)
@@ -437,28 +670,133 @@ internal sealed class HubPanelForm : Form
         }
     }
 
-    private void ToggleVisibility()
+    private void ToggleExpandCollapse()
     {
-        if (Visible && WindowState != FormWindowState.Minimized)
+        if (_isExpanded && Visible && WindowState != FormWindowState.Minimized)
         {
-            Hide();
+            CollapseToEdge(animated: true);
         }
         else
         {
-            ShowAndFocus();
+            ExpandFromEdge(animated: true);
         }
     }
 
-    private void ShowAndFocus()
+    private void ExpandFromEdge(bool animated)
     {
+        if (IsDisposed) return;
+        _slideTimer.Stop();
+        _animActive = false;
+        _edgeHandle.HideHandle();
+
+        Rectangle wa = GetTargetWorkingArea();
+        Rectangle target = ComputeDockedWindowBounds(wa);
+        _isExpanded = true;
+
+        if (!animated || !IsHandleCreated)
+        {
+            SetWindowPos(Handle, IntPtr.Zero, target.X, target.Y, target.Width, target.Height, SwpNoZOrder | SwpNoActivate);
+            Show();
+            WindowState = FormWindowState.Normal;
+            MeasureInvisibleFramePadding();
+            SnapToRightEdge();
+            BringToFront();
+            Activate();
+            SetForegroundWindow(Handle);
+            PostDockState();
+            return;
+        }
+
+        int startX = Visible ? Left : Math.Max(target.X, wa.Right - Math.Max(28, ScaleDip(24)));
+        SetWindowPos(Handle, IntPtr.Zero, startX, target.Y, target.Width, target.Height, SwpNoZOrder | SwpNoActivate);
         Show();
         WindowState = FormWindowState.Normal;
         BringToFront();
         Activate();
         SetForegroundWindow(Handle);
+
+        if (Math.Abs(startX - target.X) <= 4)
+        {
+            SnapToRightEdge();
+            PostDockState();
+            return;
+        }
+
+        _animExpanding = true;
+        _animStartX = startX;
+        _animTargetX = target.X;
+        _animY = target.Y;
+        _animW = target.Width;
+        _animH = target.Height;
+        _animStartTick = Environment.TickCount64;
+        _animActive = true;
+        _slideTimer.Start();
+        PostDockState();
     }
 
-    private void ApplyLiveStatusTitle(int activeCount, string toolName, int totalCalls)
+    private void CollapseToEdge(bool animated)
+    {
+        if (IsDisposed) return;
+        _slideTimer.Stop();
+        _animActive = false;
+        _collapseCooldownUntilUtc = DateTime.UtcNow.AddMilliseconds(CollapseCooldownMs);
+        _isExpanded = false;
+        PostDockState();
+
+        Rectangle wa = GetTargetWorkingArea();
+        if (!animated || !Visible || !IsHandleCreated)
+        {
+            Hide();
+            _edgeHandle.ShowDocked(wa);
+            return;
+        }
+
+        _animExpanding = false;
+        _animStartX = Left;
+        _animTargetX = wa.Right + 6;
+        _animY = Top;
+        _animW = Width;
+        _animH = Height;
+        _animStartTick = Environment.TickCount64;
+        _animActive = true;
+        _slideTimer.Start();
+    }
+
+    private void OnSlideTick(object? sender, EventArgs e)
+    {
+        if (!_animActive || IsDisposed || !IsHandleCreated)
+        {
+            _slideTimer.Stop();
+            _animActive = false;
+            return;
+        }
+
+        double elapsed = Math.Max(0, Environment.TickCount64 - _animStartTick);
+        double t = Math.Min(1.0, elapsed / SlideDurationMs);
+        double eased = 1.0 - Math.Pow(1.0 - t, 3.0);
+        int curX = (int)Math.Round(_animStartX + (_animTargetX - _animStartX) * eased);
+
+        SetWindowPos(Handle, IntPtr.Zero, curX, _animY, _animW, _animH, SwpNoZOrder | SwpNoActivate);
+
+        if (t >= 1.0)
+        {
+            _slideTimer.Stop();
+            _animActive = false;
+            if (_animExpanding)
+            {
+                MeasureInvisibleFramePadding();
+                SnapToRightEdge();
+                PostDockState();
+            }
+            else
+            {
+                Hide();
+                _edgeHandle.ShowDocked(GetTargetWorkingArea());
+            }
+        }
+    }
+
+    private void ApplyLiveStatusTitle(int activeCount, string toolName, int totalCalls, string liveState)
     {
         if (IsDisposed) return;
         string cleanTool = toolName.Length > 26 ? toolName[..26] : toolName;
@@ -466,56 +804,76 @@ internal sealed class HubPanelForm : Form
             ? (string.IsNullOrEmpty(cleanTool) ? $"⚡ 执行中 ({activeCount}) — Local Master Hub" : $"⚡ 执行中 ({activeCount}) · {cleanTool} — Local Master Hub")
             : (totalCalls > 0 ? $"Local Master Hub · 就绪 ({totalCalls} 次)" : "Local Master Hub");
         if (Text != winTitle) Text = winTitle;
+
         string trayText = activeCount > 0
             ? $"Local Master Hub · 执行中({activeCount}) {cleanTool}"
             : $"Local Master Hub (Ctrl+Alt+H) · {totalCalls}次";
         if (trayText.Length > 63) trayText = trayText[..63];
         if (_trayIcon.Text != trayText) _trayIcon.Text = trayText;
+
+        _edgeHandle.UpdateLiveStatus(liveState, activeCount);
     }
 
     private static string GetBoundsFilePath() =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GeminiLocalMasterHub", "panel-bounds.json");
 
-    private static Rectangle? LoadSavedBounds()
+    private static PanelSettings LoadSettings()
     {
+        var cfg = new PanelSettings();
         try
         {
             string p = GetBoundsFilePath();
-            if (!File.Exists(p)) return null;
+            if (!File.Exists(p)) return cfg;
             using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(p));
-            var r = doc.RootElement;
-            int x = r.GetProperty("x").GetInt32();
-            int y = r.GetProperty("y").GetInt32();
-            int w = r.GetProperty("w").GetInt32();
-            int h = r.GetProperty("h").GetInt32();
-            if (w < 420 || h < 580 || w > 1800 || h > 1600) return null;
-            var rect = new Rectangle(x, y, w, h);
-            foreach (Screen s in Screen.AllScreens)
+            JsonElement r = doc.RootElement;
+            if (r.TryGetProperty("widthDip", out JsonElement wd) && wd.TryGetInt32(out int wdVal))
             {
-                Rectangle inter = Rectangle.Intersect(s.WorkingArea, rect);
-                if (inter.Width >= 200 && inter.Height >= 200) return rect;
+                cfg.WidthDip = Math.Clamp(wdVal, MinExpandedWidthDip, MaxExpandedWidthDip);
+            }
+            if (r.TryGetProperty("hoverOpen", out JsonElement ho) &&
+                (ho.ValueKind == JsonValueKind.True || ho.ValueKind == JsonValueKind.False))
+            {
+                cfg.HoverOpen = ho.GetBoolean();
+            }
+            if (r.TryGetProperty("pinned", out JsonElement pin) &&
+                (pin.ValueKind == JsonValueKind.True || pin.ValueKind == JsonValueKind.False))
+            {
+                cfg.Pinned = pin.GetBoolean();
             }
         }
-        catch { }
-        return null;
+        catch
+        {
+            // Keep defaults on legacy or corrupt file
+        }
+        return cfg;
     }
 
-    private void SaveBounds()
+    private void SaveSettings()
     {
         try
         {
-            if (WindowState != FormWindowState.Normal || Width < 420 || Height < 580) return;
             string p = GetBoundsFilePath();
             Directory.CreateDirectory(Path.GetDirectoryName(p)!);
-            File.WriteAllText(p, JsonSerializer.Serialize(new { x = Left, y = Top, w = Width, h = Height }));
+            File.WriteAllText(p, JsonSerializer.Serialize(new
+            {
+                widthDip = _expandedWidthDip,
+                hoverOpen = _hoverOpenEnabled,
+                pinned = TopMost,
+                dockedRight = true
+            }));
         }
-        catch { }
+        catch
+        {
+            // Ignore write errors
+        }
     }
 
     private void ExitApplication()
     {
         _allowRealExit = true;
+        _slideTimer.Stop();
         _retryTimer.Stop();
+        _edgeHandle.HideHandle();
         _trayIcon.Visible = false;
         Application.Exit();
     }
@@ -539,25 +897,31 @@ internal sealed class HubPanelForm : Form
         return false;
     }
 
-    private static Icon CreateBrandIcon()
+    private static Icon LoadEmbeddedBrandIcon()
     {
+        try
+        {
+            using Stream? stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("HubPanel.app.ico");
+            if (stream is not null)
+            {
+                using var loaded = new Icon(stream);
+                return (Icon)loaded.Clone();
+            }
+        }
+        catch
+        {
+            // Fall through to vector fallback icon
+        }
+
         using var bmp = new Bitmap(32, 32);
         using (Graphics g = Graphics.FromImage(bmp))
         {
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Color.Transparent);
-
-            using var path = CreateRoundedRect(new RectangleF(1.5f, 1.5f, 29f, 29f), 8f);
-            using var bgBrush = new SolidBrush(Color.FromArgb(30, 34, 44));
-            using var borderPen = new Pen(Color.FromArgb(72, 82, 102), 1.4f);
-            g.FillPath(bgBrush, path);
-            g.DrawPath(borderPen, path);
-
-            using var glowBrush = new SolidBrush(Color.FromArgb(70, 16, 185, 129));
-            g.FillEllipse(glowBrush, 7.5f, 7.5f, 17f, 17f);
-
+            using var bgBrush = new SolidBrush(Color.FromArgb(24, 24, 30));
+            g.FillEllipse(bgBrush, 1, 1, 30, 30);
             using var dotBrush = new SolidBrush(Color.FromArgb(34, 197, 94));
-            g.FillEllipse(dotBrush, 10.5f, 10.5f, 11f, 11f);
+            g.FillEllipse(dotBrush, 10, 10, 12, 12);
         }
 
         IntPtr hIcon = bmp.GetHicon();
@@ -570,18 +934,6 @@ internal sealed class HubPanelForm : Form
         {
             DestroyIcon(hIcon);
         }
-    }
-
-    private static GraphicsPath CreateRoundedRect(RectangleF rect, float radius)
-    {
-        float d = radius * 2f;
-        var path = new GraphicsPath();
-        path.AddArc(rect.X, rect.Y, d, d, 180, 90);
-        path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
-        path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
-        path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
-        path.CloseFigure();
-        return path;
     }
 
     private static string BuildRetryHtml(bool dark, string url, string reason)
@@ -625,12 +977,316 @@ internal sealed class HubPanelForm : Form
         if (disposing)
         {
             SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+            SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+            _slideTimer.Dispose();
             _retryTimer.Dispose();
+            _edgeHandle.Dispose();
             _trayIcon.Visible = false;
-            _trayIcon.ContextMenuStrip?.Dispose();
+            _trayMenu.Dispose();
             _trayIcon.Dispose();
             _webView.Dispose();
             _appIcon.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+}
+
+internal sealed class EdgeHandleForm : Form
+{
+    private const int WsExTopMost = 0x00000008;
+    private const int WsExToolWindow = 0x00000080;
+    private const int WsExNoActivate = 0x08000000;
+    private const int IdleWidthDip = 10;
+    private const int HoverWidthDip = 18;
+    private const int HandleHeightDip = 96;
+    private const int HoverDwellMs = 250;
+
+    private readonly ContextMenuStrip _contextMenu;
+    private readonly Func<bool> _canAutoExpand;
+    private readonly Action _onExpandRequested;
+    private readonly System.Windows.Forms.Timer _hoverTimer;
+    private readonly System.Windows.Forms.Timer _pulseTimer;
+
+    private Rectangle _workingArea;
+    private bool _isDark;
+    private bool _hoverOpenEnabled;
+    private bool _isHovered;
+    private string _status = "ok";
+    private int _activeCount;
+    private double _pulsePhase;
+
+    public EdgeHandleForm(
+        bool isDark,
+        bool hoverOpenEnabled,
+        ContextMenuStrip contextMenu,
+        Func<bool> canAutoExpand,
+        Action onExpandRequested)
+    {
+        _isDark = isDark;
+        _hoverOpenEnabled = hoverOpenEnabled;
+        _contextMenu = contextMenu;
+        _canAutoExpand = canAutoExpand;
+        _onExpandRequested = onExpandRequested;
+
+        AutoScaleMode = AutoScaleMode.None;
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        TopMost = true;
+        StartPosition = FormStartPosition.Manual;
+        DoubleBuffered = true;
+        Cursor = Cursors.Hand;
+        Text = "Local Master Hub Handle";
+        Opacity = 0.94;
+
+        _hoverTimer = new System.Windows.Forms.Timer { Interval = HoverDwellMs };
+        _hoverTimer.Tick += (_, _) =>
+        {
+            _hoverTimer.Stop();
+            if (!Visible || !_hoverOpenEnabled || !_canAutoExpand()) return;
+            if (Bounds.Contains(Cursor.Position))
+            {
+                _onExpandRequested();
+            }
+        };
+
+        _pulseTimer = new System.Windows.Forms.Timer { Interval = 50 };
+        _pulseTimer.Tick += (_, _) =>
+        {
+            if (!Visible || _status != "busy")
+            {
+                _pulseTimer.Stop();
+                return;
+            }
+            _pulsePhase = (_pulsePhase + 0.28) % (Math.PI * 2.0);
+            Invalidate();
+        };
+
+        MouseEnter += OnHandleMouseEnter;
+        MouseLeave += OnHandleMouseLeave;
+        MouseClick += OnHandleMouseClick;
+    }
+
+    protected override bool ShowWithoutActivation => true;
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            CreateParams cp = base.CreateParams;
+            cp.ExStyle |= WsExToolWindow | WsExTopMost | WsExNoActivate;
+            return cp;
+        }
+    }
+
+    private int ScaleDip(int dip) => Math.Max(1, (int)Math.Round(dip * (DeviceDpi / 96.0)));
+
+    public void ShowDocked(Rectangle workingArea)
+    {
+        if (IsDisposed) return;
+        _workingArea = workingArea;
+        _isHovered = false;
+        _hoverTimer.Stop();
+        ApplyGeometry();
+        if (!Visible) Show();
+        TopMost = true;
+        SyncPulseTimer();
+        Invalidate();
+    }
+
+    public void HideHandle()
+    {
+        if (IsDisposed) return;
+        _hoverTimer.Stop();
+        _pulseTimer.Stop();
+        _isHovered = false;
+        if (Visible) Hide();
+    }
+
+    public void SetTheme(bool dark)
+    {
+        _isDark = dark;
+        if (Visible) Invalidate();
+    }
+
+    public void SetHoverOpenEnabled(bool enabled)
+    {
+        _hoverOpenEnabled = enabled;
+        if (!enabled) _hoverTimer.Stop();
+    }
+
+    public void UpdateLiveStatus(string status, int activeCount)
+    {
+        string normalized = string.IsNullOrWhiteSpace(status) ? (activeCount > 0 ? "busy" : "ok") : status.Trim().ToLowerInvariant();
+        if (_status == normalized && _activeCount == activeCount) return;
+        _status = normalized;
+        _activeCount = activeCount;
+        SyncPulseTimer();
+        if (Visible) Invalidate();
+    }
+
+    private void SyncPulseTimer()
+    {
+        if (Visible && _status == "busy")
+        {
+            if (!_pulseTimer.Enabled) _pulseTimer.Start();
+        }
+        else if (_pulseTimer.Enabled)
+        {
+            _pulseTimer.Stop();
+            _pulsePhase = 0;
+        }
+    }
+
+    private void ApplyGeometry()
+    {
+        Rectangle wa = _workingArea.Width > 0 ? _workingArea : (Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1920, 1080));
+        int w = ScaleDip(_isHovered ? HoverWidthDip : IdleWidthDip);
+        int h = Math.Min(wa.Height - 40, ScaleDip(HandleHeightDip));
+        int x = wa.Right - w;
+        int y = wa.Top + (wa.Height - h) / 2;
+        Bounds = new Rectangle(x, y, w, h);
+
+        int r = Math.Min(w, ScaleDip(8));
+        using var path = BuildLeftRoundedCapsule(w, h, r);
+        Region? old = Region;
+        Region = new Region(path);
+        old?.Dispose();
+    }
+
+    private void OnHandleMouseEnter(object? sender, EventArgs e)
+    {
+        if (!_isHovered)
+        {
+            _isHovered = true;
+            ApplyGeometry();
+            Invalidate();
+        }
+        if (_hoverOpenEnabled && _canAutoExpand())
+        {
+            _hoverTimer.Stop();
+            _hoverTimer.Start();
+        }
+    }
+
+    private void OnHandleMouseLeave(object? sender, EventArgs e)
+    {
+        _hoverTimer.Stop();
+        if (_isHovered)
+        {
+            _isHovered = false;
+            ApplyGeometry();
+            Invalidate();
+        }
+    }
+
+    private void OnHandleMouseClick(object? sender, MouseEventArgs e)
+    {
+        _hoverTimer.Stop();
+        if (e.Button == MouseButtons.Left)
+        {
+            _onExpandRequested();
+        }
+        else if (e.Button == MouseButtons.Right)
+        {
+            _contextMenu.Show(Cursor.Position);
+        }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+
+        int w = Width;
+        int h = Height;
+        int r = Math.Min(w, ScaleDip(8));
+
+        Color bg = _isDark
+            ? (_isHovered ? Color.FromArgb(38, 40, 52) : Color.FromArgb(26, 27, 34))
+            : (_isHovered ? Color.FromArgb(238, 239, 246) : Color.FromArgb(248, 248, 251));
+        Color border = _isHovered
+            ? (_isDark ? Color.FromArgb(129, 140, 248) : Color.FromArgb(79, 70, 229))
+            : (_isDark ? Color.FromArgb(58, 60, 74) : Color.FromArgb(208, 208, 218));
+
+        using var bgPath = BuildLeftRoundedCapsule(w, h, r);
+        using var bgBrush = new SolidBrush(bg);
+        g.FillPath(bgBrush, bgPath);
+
+        if (_status == "busy")
+        {
+            int glowAlpha = (int)Math.Round(110 + 95 * (0.5 + 0.5 * Math.Sin(_pulsePhase)));
+            using var accentBrush = new SolidBrush(Color.FromArgb(glowAlpha, 99, 102, 241));
+            g.FillRectangle(accentBrush, 0, r, Math.Max(2, ScaleDip(2)), Math.Max(4, h - r * 2));
+        }
+
+        using var borderPen = new Pen(border, Math.Max(1f, DeviceDpi / 96f));
+        g.DrawPath(borderPen, bgPath);
+
+        // Live status dot
+        float dotSize = Math.Max(5f, ScaleDip(5));
+        float cx = w * 0.5f + (_isHovered ? 0.5f : 0f);
+        float cy = _isHovered ? (h * 0.5f + ScaleDip(7)) : (h * 0.5f);
+
+        Color dotColor = _status switch
+        {
+            "busy" => Color.FromArgb(129, 140, 248),
+            "offline" or "err" => Color.FromArgb(239, 68, 68),
+            _ => Color.FromArgb(34, 197, 94)
+        };
+
+        float auraBoost = _status == "busy" ? (float)(0.5 + 0.5 * Math.Sin(_pulsePhase)) : 0.35f;
+        int auraAlpha = Math.Clamp((int)Math.Round(55 + auraBoost * 95), 35, 175);
+        float auraSize = dotSize + ScaleDip(5) * (0.7f + 0.5f * auraBoost);
+        using (var auraBrush = new SolidBrush(Color.FromArgb(auraAlpha, dotColor)))
+        {
+            g.FillEllipse(auraBrush, cx - auraSize / 2f, cy - auraSize / 2f, auraSize, auraSize);
+        }
+        using (var dotBrush = new SolidBrush(dotColor))
+        {
+            g.FillEllipse(dotBrush, cx - dotSize / 2f, cy - dotSize / 2f, dotSize, dotSize);
+        }
+
+        // Subtle left-pointing chevron on hover
+        if (_isHovered)
+        {
+            float chevY = h * 0.5f - ScaleDip(8);
+            float arm = ScaleDip(3);
+            Color chevColor = _isDark ? Color.FromArgb(215, 218, 235) : Color.FromArgb(65, 68, 86);
+            using var chevPen = new Pen(chevColor, Math.Max(1.3f, 1.3f * (DeviceDpi / 96f)))
+            {
+                StartCap = LineCap.Round,
+                EndCap = LineCap.Round,
+                LineJoin = LineJoin.Round
+            };
+            g.DrawLines(chevPen, new[]
+            {
+                new PointF(cx + arm * 0.5f, chevY - arm),
+                new PointF(cx - arm * 0.5f, chevY),
+                new PointF(cx + arm * 0.5f, chevY + arm)
+            });
+        }
+    }
+
+    private static GraphicsPath BuildLeftRoundedCapsule(int w, int h, int radius)
+    {
+        int d = Math.Max(2, radius * 2);
+        var path = new GraphicsPath();
+        path.AddArc(0, 0, d, d, 180, 90);
+        path.AddLine(radius, 0, w, 0);
+        path.AddLine(w, 0, w, h);
+        path.AddLine(w, h, radius, h);
+        path.AddArc(0, h - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _hoverTimer.Dispose();
+            _pulseTimer.Dispose();
+            Region?.Dispose();
         }
         base.Dispose(disposing);
     }

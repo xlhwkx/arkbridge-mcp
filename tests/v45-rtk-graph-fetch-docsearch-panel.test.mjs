@@ -227,9 +227,9 @@ print("PDF_OK")
       assert.equal(leftoverPngs.length, 0, "Temp OCR PNGs must be cleaned up");
     }
 
-    // ---- 4. Panel 520x900 + UI line budget <= 960L + tool groups ----
+    // ---- 4. Panel DPI-aware drawer + UI line budget <= 960L + tool groups ----
     const progSrc = fs.readFileSync(path.join(REPO_ROOT, "hub", "native", "hub-panel", "Program.cs"), "utf8");
-    assert.match(progSrc, /int width = 520;/);
+    assert.match(progSrc, /DefaultExpandedWidthDip\s*=\s*420;/);
     assert.match(progSrc, /panel-bounds\.json/);
     assert.match(progSrc, /case "setStatus":/);
     assert.ok(fs.existsSync(path.join(REPO_ROOT, "hub", "bin", "hub-panel.exe")));

@@ -49,7 +49,7 @@ import { createTaskEngine, createLiveTelemetry, isPidAlive } from "./core/task-e
 import { createTunnelSupervisor } from "./core/tunnel-supervisor.mjs";
 
 const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
-let HUB_VERSION = "4.5.0";
+let HUB_VERSION = "4.6.0";
 try {
   const pkgJson = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8").replace(/^\uFEFF/, ""));
   if (pkgJson?.version) HUB_VERSION = String(pkgJson.version);
@@ -431,12 +431,40 @@ function summarizeToolHandoff(toolName, args = {}) {
   return null;
 }
 
-function extractFirstNonEmptyLine(result, maxLen = 160) {
+export function extractFirstNonEmptyLine(result, maxLen = 160) {
   if (!Array.isArray(result?.content)) return "";
+  const clip = (s) => (s.length > maxLen ? s.slice(0, maxLen - 1) + "…" : s);
+  const SUMMARY_KEYS = ["summary", "message", "action", "status", "ok", "files", "symbols", "matches", "count", "total", "rows", "cached", "exitCode"];
   for (const block of result.content) {
     if (block?.type === "text" && typeof block.text === "string" && block.text.trim()) {
+      const trimmed = block.text.trim();
+      if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (Array.isArray(parsed)) {
+            const head = parsed.length > 0 && typeof parsed[0] === "object" && parsed[0] !== null
+              ? Object.entries(parsed[0]).filter(([, v]) => ["string", "number", "boolean"].includes(typeof v)).slice(0, 3).map(([k, v]) => `${k}=${v}`).join(" · ")
+              : "";
+            return clip(head ? `[${parsed.length} items] ${head}` : `[${parsed.length} items]`);
+          }
+          if (parsed && typeof parsed === "object") {
+            const parts = [];
+            for (const k of SUMMARY_KEYS) {
+              const v = parsed[k];
+              if (v !== undefined && v !== null && ["string", "number", "boolean"].includes(typeof v)) {
+                const sv = String(v).replace(/\s+/g, " ").trim();
+                if (sv) parts.push(`${k}=${sv.length > 48 ? sv.slice(0, 47) + "…" : sv}`);
+                if (parts.length >= 5) break;
+              }
+            }
+            if (parts.length > 0) return clip(parts.join(" · "));
+            const flat = trimmed.replace(/\s+/g, " ");
+            return clip(flat);
+          }
+        } catch {}
+      }
       const line = block.text.split(/\r?\n/).map((l) => l.trim()).find(Boolean) || "";
-      if (line) return line.length > maxLen ? line.slice(0, maxLen - 1) + "…" : line;
+      if (line) return clip(line);
     }
   }
   return "";
