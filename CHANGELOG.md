@@ -4,6 +4,16 @@ All notable changes to **Gemini Local Master Hub** are documented in this file.
 
 ---
 
+## [2.11.8] - 2026-12-24
+
+### Audited npm Baseline Merge (v2.11.6–v2.11.8) & Self-Hosted Private Fork
+- **Windows Detached npm Self-Update (`hub/lib/self-update.mjs`, `hub/server.mjs`, `hub/run-all.mjs`, `hub/admin-console.mjs`)**: Added detached background updater (`SELF_UPDATE_EXIT_CODE=43`) with status/log reporting and UI reconnect polling.
+- **Cross-Platform `ask-gemini-mcp` v0.3.1 (`hub/ask-gemini-mcp.mjs`, `hub/lib/gemini-desktop-adapter.mjs`, `hub/gemini-action.ps1`, `hub/gemini-macos-ax.js`)**: Extracted pluggable Windows UIA/MSAA and macOS AXUIElement adapters and hardened `sanitizeTaskId` against ReDoS.
+- **OAuth & Security Hardening (`hub/oauth2.mjs`, `hub/security-core.mjs`, `hub/server.mjs`, `hub/package.json`)**: Added meta-refresh handoff for Google `oauth-redirect.googleusercontent.com` to avoid browser `form-action` CSP blocks, simplified `BROWSER_CREDENTIAL_DIR_RE`, switched OAuth client bucket hashing to `scryptSync`, and bumped `@modelcontextprotocol/sdk` to `^1.32.3`.
+- **Personal Bridges (`bridges/magpie-blender-bridge.mjs`)**: Archived standalone whitelisted Magpie Blender MCP bridge outside `hub/`.
+
+---
+
 ## [2.11.5] - 2026-12-21
 
 ### Permission Center Profile Transitions, Fail-Closed `createClientPath` Roots & `desktop_find_image` OS Guard (`98/98` Tests)

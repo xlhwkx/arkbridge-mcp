@@ -1,10 +1,10 @@
 {
   "name": "gemini-local-master-hub",
-  "version": "2.11.5",
+  "version": "2.11.8",
   "mcpName": "io.github.441777523/gemini-local-master-hub",
   "license": "AGPL-3.0-only",
   "type": "module",
-  "description": "Turn Gemini Web, Desktop & Mobile into your full local PC dev & automation agent (53 tools, Windows/macOS/Linux) — also works with Meta Muse, Today, Manus Cue, Claude, ChatGPT & OpenAPI clients: auto-rollback edits, run_pipeline, persistent UTF-8 terminal, ~9ms Win32 desktop worker, Chrome DevTools & Mission Control Studio UI.",
+  "description": "Turn Gemini Web, Desktop & Mobile into your full local PC dev & automation agent (53 tools, Windows/macOS/Linux) — with native Windows UIA & macOS AXUIElement ask-gemini-mcp reverse bridge, auto-rollback edits, run_pipeline, persistent UTF-8 terminal, ~9ms Win32 desktop worker, Chrome DevTools & Mission Control Studio UI.",
   "bin": {
     "gemini-local-master-hub": "./run-all.mjs",
     "gemini-local-master-hub-server": "./server.mjs",
@@ -27,6 +27,8 @@
     "winrt-ocr.ps1",
     "template-match.ps1",
     "win32-desktop.ps1",
+    "gemini-action.ps1",
+    "gemini-macos-ax.js",
     "config.example.json",
     "tunnel-config.example.yml",
     "README.md",
@@ -87,7 +89,7 @@
     "postpack": "node -e \"const fs=require('fs');for(const f of ['README.md','LICENSE'])try{fs.unlinkSync(f)}catch{}\""
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.12.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "zod": "^4.6.6"
   },
   "devDependencies": {

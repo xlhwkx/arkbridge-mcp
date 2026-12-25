@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 /**
- * ask-gemini-mcp.mjs (v0.2.4)
+ * ask-gemini-mcp.mjs (v0.3.1)
  * Lightweight MCP stdio server + CLI bridge allowing Antigravity (or any MCP client)
  * to offload heavy tasks to local Gemini Desktop (connected to gemini-local-master-hub)
- * using background UIA injection + Hub write_file receipt protocol (zero Agent Room dependency).
+ * using a pluggable platform desktop control layer (Windows UIA/MSAA for Gemini.exe,
+ * macOS AXUIElement for Gemini.app) + Hub write_file receipt protocol.
  *
  * Tools:
  *   - gemini_bridge_status
@@ -18,6 +19,12 @@ import crypto from "node:crypto";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import { callCuaTool, closeCuaBridge, configureCuaBridge } from "./cua-bridge.mjs";
+import {
+  createGeminiDesktopAdapter,
+  isAwaitingApproval
+} from "./lib/gemini-desktop-adapter.mjs";
+
+export { createGeminiDesktopAdapter, isAwaitingApproval };
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -29,12 +36,15 @@ export function safeBoundedInt(val, fallback, min, max) {
 }
 
 export function sanitizeTaskId(raw) {
-  const cleaned = String(raw || "")
+  const replaced = String(raw || "")
     .trim()
-    .replace(/[^a-zA-Z0-9_-]/g, "_")
-    .replace(/^_+|_+$/g, "")
-    .slice(0, 48);
-  if (!cleaned || /^_+$/.test(cleaned)) {
+    .replace(/[^a-zA-Z0-9_-]/g, "_");
+  let start = 0;
+  let end = replaced.length;
+  while (start < end && replaced[start] === "_") start++;
+  while (end > start && replaced[end - 1] === "_") end--;
+  const cleaned = replaced.slice(start, end).slice(0, 48);
+  if (!cleaned) {
     return `gm_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
   }
   return cleaned;
@@ -68,10 +78,24 @@ const MCP_HOST_MAX_TOTAL_SEC = 170;
 const PROMPT_FILE_THRESHOLD = 900;
 
 const RESERVED_HUB_DIRS = new Set(["tasks", "trash", "checkpoints", "edit_backups", "audit"]);
-const UIA_QUERY =
-  "为 Gemini 输入提示|停止回答|停止生成|发送|发起新对话|新对话|Enter a prompt|Ask Gemini|Stop|Send|New chat|輸入提示|停止回應|傳送|發起新對話";
 
 const cancelledRequestIds = new Set();
+
+let desktopAdapter = createGeminiDesktopAdapter({
+  platform: process.platform,
+  env: process.env,
+  cua: { callCuaTool, closeCuaBridge },
+  scriptDir: __dirname,
+  defaultWaitIdleSec: DEFAULT_WAIT_IDLE_SEC
+});
+
+export function getDesktopAdapter() {
+  return desktopAdapter;
+}
+
+export function setDesktopAdapter(adapter) {
+  desktopAdapter = adapter;
+}
 
 function readHubConfigSafe(hubDir = HUB_DIR) {
   try {
@@ -156,30 +180,6 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-function cuaText(res) {
-  return (res?.content || []).map((c) => c?.text || "").join("\n");
-}
-
-function assertCuaOk(res, label) {
-  if (res?.isError) {
-    throw new Error(`cua-driver ${label} error: ${cuaText(res).slice(0, 300)}`);
-  }
-  return res;
-}
-
-function parseTokenForRow(treeText, regex) {
-  const mSnap = /snapshot_id=(s[0-9a-f]{8})/i.exec(treeText);
-  if (!mSnap) return null;
-  const snapId = mSnap[1];
-  for (const line of treeText.split(/\r?\n/)) {
-    if (regex.test(line)) {
-      const mIdx = /\[(\d+)\]/.exec(line);
-      if (mIdx) return `${snapId}:${mIdx[1]}`;
-    }
-  }
-  return null;
-}
-
 export function isPidAlive(pid) {
   const n = Number(pid);
   if (!Number.isInteger(n) || n <= 0) return false;
@@ -251,137 +251,18 @@ export function checkHubHealth(hubUrl = HUB_URL) {
 }
 
 async function locateGeminiWindow() {
-  if (process.platform !== "win32") {
-    return {
-      found: false,
-      minimized: false,
-      error: `ask-gemini-mcp UIA bridge currently supports Windows (Gemini.exe); detected platform=${process.platform}`
-    };
-  }
-  const lw = assertCuaOk(await callCuaTool("list_windows", { app: "Gemini" }, 10000), "list_windows");
-  const lwTxt = cuaText(lw);
-  for (const line of lwTxt.split(/\r?\n/)) {
-    const mWin = /Gemini\.exe\s+\(pid\s+(\d+)\).*?\[window_id:\s*(\d+)\]/i.exec(line);
-    if (mWin) {
-      return {
-        found: true,
-        pid: Number(mWin[1]),
-        window_id: Number(mWin[2]),
-        minimized: /\bminimized\b/i.test(line),
-        raw: line.trim()
-      };
-    }
-  }
-  return { found: false, minimized: false, raw: lwTxt.slice(0, 300) };
+  return desktopAdapter.locateWindow();
 }
 
 async function inspectGeminiState(win) {
-  const st = assertCuaOk(
-    await callCuaTool(
-      "get_window_state",
-      {
-        pid: win.pid,
-        window_id: win.window_id,
-        max_elements: 800,
-        include_screenshot: false,
-        query: UIA_QUERY
-      },
-      10000
-    ),
-    "get_window_state"
-  );
-  const tree = cuaText(st);
-  const stopTok = parseTokenForRow(tree, /Button\s+"(?:停止回答|停止生成|停止回應|Stop(?:\s+response)?)"/i);
-  const editTok = parseTokenForRow(
-    tree,
-    /Edit\s+"(?:为 Gemini 输入提示|Enter a prompt for Gemini|Ask Gemini|為 Gemini 輸入提示|輸入提示)"/i
-  );
-  const sendTok = parseTokenForRow(tree, /Button\s+"(?:发送|傳送|Send(?:\s+message)?)"/i);
-  const newChatTok = parseTokenForRow(tree, /(?:Button|Hyperlink)\s+"(?:发起新对话|新对话|發起新對話|New chat)"/i);
-  return { tree, stopTok, editTok, sendTok, newChatTok, generating: Boolean(stopTok) };
+  return desktopAdapter.inspectState(win);
 }
 
-async function injectPromptToGemini(
-  win,
-  promptText,
-  { newChat = false, maxWaitIdleSec = DEFAULT_WAIT_IDLE_SEC, isCancelled = () => false } = {}
-) {
-  const waitLoops = Math.max(1, Math.ceil(maxWaitIdleSec / 2));
-  for (let i = 0; i < waitLoops; i++) {
-    if (isCancelled()) throw new Error("Request cancelled while waiting for Gemini.exe idle");
-    let state = await inspectGeminiState(win);
-    if (state.generating) {
-      await sleep(2000);
-      continue;
-    }
-
-    if (newChat && state.newChatTok) {
-      await callCuaTool(
-        "click",
-        { element_token: state.newChatTok, delivery_mode: "background" },
-        10000
-      ).catch(() => null);
-      for (let retry = 0; retry < 5; retry++) {
-        await sleep(500);
-        state = await inspectGeminiState(win);
-        if (state.editTok && !state.generating) break;
-      }
-    }
-
-    if (!state.editTok) {
-      throw new Error("Gemini.exe prompt input box not found (keep Gemini window open and logged in)");
-    }
-
-    assertCuaOk(
-      await callCuaTool(
-        "set_value",
-        {
-          element_token: state.editTok,
-          delivery_mode: "background",
-          value: promptText
-        },
-        10000
-      ),
-      "set_value"
-    );
-
-    let sendTok = null;
-    for (let retry = 0; retry < 6; retry++) {
-      await sleep(300);
-      const st2 = assertCuaOk(
-        await callCuaTool(
-          "get_window_state",
-          {
-            pid: win.pid,
-            window_id: win.window_id,
-            max_elements: 800,
-            include_screenshot: false,
-            query: "发送|傳送|Send"
-          },
-          10000
-        ),
-        "get_window_state(send)"
-      );
-      sendTok = parseTokenForRow(cuaText(st2), /Button\s+"(?:发送|傳送|Send(?:\s+message)?)"/i);
-      if (sendTok) break;
-    }
-    if (!sendTok) {
-      throw new Error("Send button did not appear after set_value (retries exhausted)");
-    }
-    assertCuaOk(
-      await callCuaTool(
-        "click",
-        {
-          element_token: sendTok,
-          delivery_mode: "background"
-        },
-        10000
-      ),
-      "click(send)"
-    );
-    return { ok: true };
-  }
-  throw new Error(`Gemini.exe stayed busy generating for >${maxWaitIdleSec}s`);
+async function injectPromptToGemini(win, promptText, opts = {}) {
+  return desktopAdapter.injectPrompt(win, promptText, {
+    defaultWaitIdleSec: DEFAULT_WAIT_IDLE_SEC,
+    ...opts
+  });
 }
 
 export function acquireLock(taskId, timeoutSec = DEFAULT_TIMEOUT_SEC, lockPath = LOCK_PATH) {
@@ -462,7 +343,12 @@ export function releaseLock(taskId, lockPath = LOCK_PATH) {
   } catch {}
 }
 
-function buildGeminiPrompt({ taskId, task, mode, workspace, receiptFile, detailFile, promptFile }) {
+// JSON and Markdown can treat a Windows backslash before a dot as an escape.
+function promptPath(file) {
+  return file.replaceAll("\\", "/");
+}
+
+export function buildGeminiPrompt({ taskId, task, mode, workspace, receiptFile, detailFile, promptFile }) {
   const modeRule =
     mode === "analysis_only"
       ? "只读分析模式：严禁修改任何业务源码或执行破坏性命令，最后只写回执文件。"
@@ -471,16 +357,16 @@ function buildGeminiPrompt({ taskId, task, mode, workspace, receiptFile, detailF
         : "Hub 读写模式：可调用你的 Gemini Local Master Hub 读写与终端工具完成任务并自测验证，最后写回执文件。";
 
   const receiptRule =
-    `【必须执行的回执协议】完成后务必调用 Gemini Local Master Hub 的 write_file 工具（参数：filePath="${receiptFile}", content=..., append=false），写入精简中文结论（≤300字总结 + 文件清单 + 验证结果）；若完整报告很长，先用 write_file(append=false) 写入 "${detailFile}" 并在回执附路径。写完回执后回复「已完成 ${taskId}」。`;
+    `【必须执行的回执协议】完成后务必调用 Gemini Local Master Hub 的 write_file 工具（请原样复制路径，保留所有 / 分隔符。参数：filePath="${promptPath(receiptFile)}", content=..., append=false），写入精简中文结论（≤300字总结 + 文件清单 + 验证结果）；若完整报告很长，先用 write_file(append=false) 写入 "${promptPath(detailFile)}" 并在回执附路径。写完回执后回复「已完成 ${taskId}」。`;
 
   // Offload long or multi-line prompts to a local .prompt.md file to prevent WebView2 UIA truncation
   if (task.length > PROMPT_FILE_THRESHOLD || /\r?\n/.test(task)) {
     const fullSpec = [
       `# Antigravity 委派任务 ${taskId}`,
       `- 执行边界: ${modeRule}`,
-      workspace ? `- 目标工作区: ${workspace}` : null,
-      `- 精简回执路径: ${receiptFile}`,
-      `- 详细报告路径（可选）: ${detailFile}`,
+      workspace ? `- 目标工作区: ${promptPath(workspace)}` : null,
+      `- 精简回执路径: ${promptPath(receiptFile)}`,
+      `- 详细报告路径（可选）: ${promptPath(detailFile)}`,
       "",
       "## 任务内容",
       task
@@ -488,11 +374,11 @@ function buildGeminiPrompt({ taskId, task, mode, workspace, receiptFile, detailF
       .filter((x) => x !== null)
       .join("\n");
     fs.writeFileSync(promptFile, fullSpec, "utf8");
-    return `[Antigravity 委派任务 ${taskId}] 请立即调用 Gemini Local Master Hub 的 read_file 读取完整任务书：${promptFile}，严格按其中边界执行。${receiptRule}`;
+    return `[Antigravity 委派任务 ${taskId}] 请立即调用 Gemini Local Master Hub 的 read_file 读取完整任务书：${promptPath(promptFile)}，严格按其中边界执行。${receiptRule}`;
   }
 
   const parts = [`[Antigravity 委派任务 ${taskId}]`, `边界: ${modeRule}`];
-  if (workspace) parts.push(`工作区: ${workspace}`);
+  if (workspace) parts.push(`工作区: ${promptPath(workspace)}`);
   parts.push(`任务: ${task}`);
   parts.push(receiptRule);
   return parts.join(" ");
@@ -553,6 +439,9 @@ async function handleStatus() {
               : (!allowedByHub ? `Receipt dir "${effectiveDir}" is outside Hub allowedRoots; pass workspace inside allowedRoots or set ASK_GEMINI_TASKS_DIR.` : null),
             geminiWindow: {
               found: win.found,
+              platform: win.platform || desktopAdapter.platform,
+              backend: desktopAdapter.backend,
+              appName: win.appName || desktopAdapter.appName,
               pid: win.pid || null,
               window_id: win.window_id || null,
               minimized: win.minimized,
@@ -680,7 +569,7 @@ async function handleAskGemini(args, rpcRequestId = null) {
         content: [
           {
             type: "text",
-            text: JSON.stringify({ ok: false, error: win.error || "Gemini.exe window not found", raw: win.raw || null }, null, 2)
+            text: JSON.stringify({ ok: false, error: win.error || `${desktopAdapter.appName || "Gemini"} window not found`, raw: win.raw || null }, null, 2)
           }
         ]
       };
@@ -692,7 +581,7 @@ async function handleAskGemini(args, rpcRequestId = null) {
           {
             type: "text",
             text: JSON.stringify(
-              { ok: false, error: "Gemini.exe is minimized; restore it (can stay in background behind other windows)" },
+              { ok: false, error: `${win.appName || desktopAdapter.appName || "Gemini"} is minimized; restore it (can stay in background behind other windows)` },
               null,
               2
             )
@@ -761,10 +650,10 @@ async function handleAskGemini(args, rpcRequestId = null) {
             }
             const shouldNudgeAfterGen = sawGenerating && idleAfterGenCount >= 3; // ~13.5s idle after generating
             const shouldNudgeFastFinish = !sawGenerating && elapsedSinceSent >= 20_000;
-            if ((shouldNudgeAfterGen || shouldNudgeFastFinish) && !nudged) {
+            if (!st.awaitingApproval && (shouldNudgeAfterGen || shouldNudgeFastFinish) && !nudged) {
               nudged = true;
               idleAfterGenCount = 0;
-              const nudgePrompt = `提醒：任务 ${taskId} 尚未检测到回执文件。请立即调用 Gemini Local Master Hub 的 write_file 工具（filePath="${receiptFile}", content=最终简明结论, append=false）写入回执。`;
+              const nudgePrompt = `提醒：任务 ${taskId} 尚未检测到回执文件。请立即调用 Gemini Local Master Hub 的 write_file 工具（filePath="${promptPath(receiptFile)}", content=最终简明结论, append=false）写入回执。`;
               await injectPromptToGemini(win, nudgePrompt, { newChat: false, maxWaitIdleSec: 15, isCancelled }).catch(() => null);
             }
           }
@@ -962,7 +851,7 @@ const TOOLS = [
   {
     name: "gemini_bridge_status",
     description:
-      "Check local Gemini Desktop (Gemini.exe) window readiness, receipt dir safety, and gemini-local-master-hub (:28790) health & writability.",
+      "Check local Gemini Desktop (Windows Gemini.exe via UIA / macOS Gemini.app via AXUIElement) window readiness, receipt dir safety, and gemini-local-master-hub (:28790) health & writability.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false }
   },
   {
@@ -1049,7 +938,7 @@ export async function handleRpc(msg) {
         result: {
           protocolVersion: params?.protocolVersion || "2024-11-05",
           capabilities: { tools: {} },
-          serverInfo: { name: "ask-gemini", version: "0.2.4" }
+          serverInfo: { name: "ask-gemini", version: "0.3.1" }
         }
       });
     }
@@ -1132,7 +1021,7 @@ async function runCli(argv) {
       exitCode = 2;
     }
   } finally {
-    await closeCuaBridge().catch(() => {});
+    await desktopAdapter.close().catch(() => {});
   }
   process.exit(exitCode);
 }
@@ -1162,7 +1051,7 @@ if (isDirectEntrypoint()) {
     const shutdown = async () => {
       if (shuttingDown) return;
       shuttingDown = true;
-      await closeCuaBridge().catch(() => {});
+      await desktopAdapter.close().catch(() => {});
       process.exit(0);
     };
 
