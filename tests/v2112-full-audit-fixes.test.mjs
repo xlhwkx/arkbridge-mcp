@@ -26,15 +26,9 @@ import {
   suggestClosestTools,
   validatePolicyPatch,
   applyCorsHeaders
-} from "../hub/lib/openapi-bridge.mjs";
+} from "../hub/core/policy-utils.mjs";
 import { registerPipelineTools } from "../hub/tools/pipeline-tools.mjs";
 import { startAdminConsole } from "../hub/admin-console.mjs";
-import {
-  acquireLock,
-  markLockDetached,
-  releaseLock,
-  checkHubHealth
-} from "../hub/ask-gemini-mcp.mjs";
 import { createTerminalSessionManager } from "../hub/lib/terminal-sessions.mjs";
 import { registerDesktopTools } from "../hub/tools/desktop-tools.mjs";
 import { createOAuth2Manager } from "../hub/oauth2.mjs";
@@ -409,33 +403,7 @@ test("v2.11.2 P1: run_pipeline succeeds on cancel_task and read_file JSON, and r
   assert.match(badJsonParsed.steps[1].error, /Unresolved step reference/i);
 });
 
-test("v2.11.2 P1: ask-gemini-mcp reclaims expired detachedUntil lock and rejects securityProfile=readonly in health check", async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gmh-ask-"));
-  const tmpLock = path.join(tmpDir, "test.lock");
-  let mockHealthSrv = null;
-  try {
-    assert.equal(acquireLock("t_det", 60, tmpLock).ok, true);
-    markLockDetached("t_det", -1000, tmpLock);
-    const reclaimed = acquireLock("t_next", 60, tmpLock);
-    assert.equal(reclaimed.ok, true, "Expired detachedUntil must be reclaimed even while owner PID is alive");
-    releaseLock("t_next", tmpLock);
-
-    mockHealthSrv = http.createServer((req, res) => {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true, readOnlyMode: false, pauseWrites: false, securityProfile: "readonly", version: "2.11.1" }));
-    });
-    await new Promise((r) => mockHealthSrv.listen(0, "127.0.0.1", r));
-    const port = mockHealthSrv.address().port;
-    const h = await checkHubHealth(`http://127.0.0.1:${port}`);
-    assert.equal(h.reachable, true);
-    assert.equal(h.writable, false, "securityProfile='readonly' must mark Hub non-writable");
-  } finally {
-    if (mockHealthSrv) mockHealthSrv.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test("v2.11.2 P1/Opt: Admin Console CSP nonce, Origin guard, computeEndpoints, strict /api/policy, and client route CRUD", async () => {
+test("v2.11.2 P1/Opt: Admin Console CSP nonce, Origin guard, computeEndpoints & strict /api/policy", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gmh-admin-"));
   fs.writeFileSync(path.join(tmpDir, "current-public-url.txt"), "https://pc.tail1234.ts.net/mcp-abc", "utf8");
   const clients = {};
@@ -508,25 +476,6 @@ test("v2.11.2 P1/Opt: Admin Console CSP nonce, Origin guard, computeEndpoints, s
       body: JSON.stringify({ authMode: "bogus" })
     });
     assert.equal(badPol.status, 400);
-
-    // Client route CRUD
-    const created = await fetch(`${base}/api/clients/create`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-CSRF-Token": handle.csrfToken },
-      body: JSON.stringify({ clientId: "muse", securityProfile: "standard" })
-    });
-    assert.equal(created.status, 200);
-    const createdJson = await created.json();
-    assert.equal(createdJson.ok, true);
-    assert.equal(createdJson.secretPath, "/mcp-muse-deadbeef");
-
-    const deleted = await fetch(`${base}/api/clients/delete`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-CSRF-Token": handle.csrfToken },
-      body: JSON.stringify({ clientId: "muse" })
-    });
-    assert.equal(deleted.status, 200);
-    assert.equal((await deleted.json()).ok, true);
   } finally {
     handle.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -891,17 +840,6 @@ test("v2.11.2 Gemini cross-audit #9, #10, #12, #14: terminal unreadChars, vision
     assert.equal(handled, true);
     assert.equal(statusCode, 200);
     assert.ok(auditEvents.some((e) => e.tool === "oauth_authorize_page" && e.detail?.clientId === regClientId), "GET /oauth/authorize must emit oauth_authorize_page audit event");
-
-    // 4. checkHubHealth() treats disabled 'core' tool group as non-writable
-    healthSrv = http.createServer((req, res) => {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true, readOnlyMode: false, pauseWrites: false, securityProfile: "power", enabledToolGroups: ["desktop", "browser"], version: "2.11.2" }));
-    });
-    await new Promise((r) => healthSrv.listen(0, "127.0.0.1", r));
-    const h = await checkHubHealth(`http://127.0.0.1:${healthSrv.address().port}`);
-    assert.equal(h.reachable, true);
-    assert.equal(h.writable, false, "Missing 'core' tool group must mark Hub non-writable");
-    assert.equal(h.coreEnabled, false);
   } finally {
     if (visionSrv) visionSrv.close();
     if (healthSrv) healthSrv.close();
@@ -934,11 +872,6 @@ test("v2.11.2 Gemini cross-audit #1, #4, #5, #6, #7, #8, #13, #14 source invaria
   assert.match(srvSrc, /typeof res\.totalLines === "number" \? Math\.min\(res\.totalLines, rawNextLine\) : rawNextLine/);
   assert.match(srvSrc, /truncated at \$\{maxOut\} chars; next startLine=\$\{nextLine\}/);
   assert.match(atSrc, /const maxOut = Number\(config\.maxOutputChars\) > 0 \? Number\(config\.maxOutputChars\) : 32000;/);
-
-  // #6 OpenAPI ngrok.dev, oauthAllowedPublicHosts, and non-loopback https default
-  assert.ok(srvSrc.includes("ngrok\\.dev|ngrok\\.io|ts\\.net"));
-  assert.match(srvSrc, /config\.oauthAllowedPublicHosts/);
-  assert.match(srvSrc, /isLoopbackReq \? "http" : "https"/);
 
   // #8 summarizeToolHandoff field names
   assert.match(srvSrc, /cwd=\$\{args\?\.workspaceDir \|\| args\?\.cwd \|\| DEFAULT_CWD\}/);
@@ -985,10 +918,7 @@ test("v2.11.2 Gemini cross-audit #1, #4, #5, #6, #7, #8, #13, #14 source invaria
     const st = await stRes.json();
     assert.equal(st.endpoints.oauthUrl, "https://my-pc.tail9999.ts.net/mcp", "Must use valid publicDomain when current-public-url.txt is absent");
     const html = await (await fetch(`${base}/`)).text();
-    assert.match(html, /data-global-enabled/);
-    assert.match(html, /data-orig-groups/);
-    assert.match(html, /const rawRoots =/);
-    assert.match(html, /全局已关/);
+    assert.match(html, /最近执行/);
   } finally {
     handle.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

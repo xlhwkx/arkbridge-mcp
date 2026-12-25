@@ -3,6 +3,95 @@ import path from "node:path";
 import { z } from "zod";
 import { sanitizeChildEnv } from "../security-core.mjs";
 
+const LIST_CONVERSATIONS_SCHEMA = {
+  limit: z.number().int().min(1).max(50).optional().default(20)
+};
+
+const READ_TRANSCRIPT_SCHEMA = {
+  conversationId: z.string().describe("Antigravity conversation UUID"),
+  tailLines: z.number().int().min(1).max(60).optional().default(15)
+};
+
+const DISPATCH_AGY_SCHEMA_BY_MODE = new Map();
+function getDispatchAgySchema(defaultMode) {
+  let s = DISPATCH_AGY_SCHEMA_BY_MODE.get(defaultMode);
+  if (!s) {
+    s = {
+      prompt: z.string().describe("Task instruction for Antigravity"),
+      workspaceDir: z.string().optional().describe("Target workspace directory"),
+      tier: z.enum(["standard", "heavy"]).optional().default("standard"),
+      model: z.string().optional().describe("Explicit model ID override"),
+      mode: z.enum(["plan", "accept-edits", "auto"]).optional().default(defaultMode),
+      effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
+      fullPermissions: z.boolean().optional().default(true),
+      conversationId: z.string().optional(),
+      timeoutSec: z.number().int().min(30).max(1800).optional().default(600)
+    };
+    DISPATCH_AGY_SCHEMA_BY_MODE.set(defaultMode, s);
+  }
+  return s;
+}
+
+const DISPATCH_GEMINI_CLI_SCHEMA = {
+  prompt: z.string().describe("Prompt for Gemini CLI"),
+  workspaceDir: z.string().optional(),
+  model: z.string().optional().describe("Optional Gemini model override"),
+  timeoutSec: z.number().int().min(15).max(900).optional().default(180)
+};
+
+const DISPATCH_AGENT_SCHEMA = {
+  action: z.enum(["list", "run", "list_skills", "read_skill"]).default("list"),
+  agent: z.string().optional().describe("Agent ID (action='run') or skill name (action='read_skill')"),
+  prompt: z.string().optional().describe("Task prompt (action='run')"),
+  workspaceDir: z.string().optional(),
+  model: z.string().optional(),
+  timeoutSec: z.number().int().min(15).max(1800).optional(),
+  extraArgs: z.array(z.string()).max(12).optional()
+};
+
+const GET_TASK_STATUS_SCHEMA = {
+  taskId: z.string().describe("Async task ID"),
+  raw: z.boolean().optional().default(false),
+  stdoutOffset: z.number().int().min(0).optional().default(0),
+  stderrOffset: z.number().int().min(0).optional().default(0),
+  includeGitChanges: z.boolean().optional().default(false)
+};
+
+const LIST_TASKS_SCHEMA = {
+  limit: z.number().int().min(1).max(100).optional().default(20),
+  status: z.enum(["all", "running", "done", "failed", "cancelled", "timeout", "orphaned"]).optional().default("all"),
+  prefix: z.string().optional()
+};
+
+const CANCEL_TASK_SCHEMA = {
+  taskId: z.string().describe("Async task ID to terminate")
+};
+
+const LOCAL_MEMORY_SCHEMA = {
+  action: z.enum(["read", "search", "append"]).default("read"),
+  query: z.string().optional(),
+  entry: z.string().optional().describe("Concise note (<=10 lines) for append"),
+  maxChars: z.number().int().min(1000).max(48000).optional().default(12000),
+  tailLines: z.number().int().min(0).max(500).optional().default(0)
+};
+
+const WAIT_TASK_SCHEMA = {
+  taskId: z.string().optional().describe("Single task ID"),
+  taskIds: z.array(z.string()).min(1).max(10).optional().describe("Multiple task IDs"),
+  waitMode: z.enum(["any", "all"]).optional().default("any"),
+  maxWaitSec: z.number().int().min(1).max(55).optional().default(15),
+  pollMs: z.number().int().min(200).max(5000).optional().default(1000),
+  raw: z.boolean().optional().default(false),
+  stdoutOffset: z.number().int().min(0).optional().default(0),
+  stderrOffset: z.number().int().min(0).optional().default(0),
+  offsets: z.record(z.string(), z.object({
+    stdoutOffset: z.number().int().min(0).optional(),
+    stderrOffset: z.number().int().min(0).optional()
+  })).optional(),
+  sendInput: z.string().optional().describe("Text to write to single running task stdin"),
+  includeGitChanges: z.boolean().optional().default(false)
+};
+
 export function registerAgentTaskTools(server, ctx) {
   const {
     BRAIN_DIR,
@@ -77,10 +166,8 @@ export function registerAgentTaskTools(server, ctx) {
   // 5. List all Antigravity conversations on this machine
   server.tool(
     "list_antigravity_conversations",
-    "List recent Antigravity conversations stored on this machine (IDs and last modified times).",
-    {
-      limit: z.number().int().min(1).max(50).optional().default(20)
-    },
+    "List recent local Antigravity conversations (IDs and timestamps).",
+    LIST_CONVERSATIONS_SCHEMA,
     async ({ limit }) => {
       audit("list_antigravity_conversations", { limit });
       if (typeof hasRestrictedClientRoots === "function" && hasRestrictedClientRoots()) {
@@ -111,11 +198,8 @@ export function registerAgentTaskTools(server, ctx) {
   // 6. Read any Antigravity conversation transcript
   server.tool(
     "read_conversation_transcript",
-    "Read the latest messages/steps from a specific Antigravity conversation transcript.",
-    {
-      conversationId: z.string().describe("UUID of the Antigravity conversation"),
-      tailLines: z.number().int().min(1).max(60).optional().default(15)
-    },
+    "Read the latest lines from a local Antigravity conversation transcript.",
+    READ_TRANSCRIPT_SCHEMA,
     async ({ conversationId, tailLines }) => {
       audit("read_conversation_transcript", { conversationId, tailLines });
       if (!isValidTaskId(conversationId)) {
@@ -145,21 +229,11 @@ export function registerAgentTaskTools(server, ctx) {
     }
   );
 
-  // 7. Dispatch task asynchronously to Antigravity (agy.exe) with full permissions (Plan B for heavy GUI & coding)
+  // 7. Dispatch task asynchronously to Antigravity (agy.exe)
   server.tool(
     "dispatch_antigravity",
-    "Dispatch a task asynchronously to local Antigravity (agy.exe). Automatically omits conflicting --effort when the selected model already embeds an effort suffix (e.g. -medium), and falls back from --mode auto to accept-edits on Windows builds without sandbox support. Note: mode='plan' exits after generating a plan (use accept-edits for autonomous execution).",
-    {
-      prompt: z.string().describe("Clear task instruction for Antigravity"),
-      workspaceDir: z.string().optional().describe("Target project directory"),
-      tier: z.enum(["standard", "heavy"]).optional().default("standard").describe("standard = config.agyStandardModel; heavy = config.agyHeavyModel"),
-      model: z.string().optional().describe("Optional explicit Antigravity model ID override"),
-      mode: z.enum(["plan", "accept-edits", "auto"]).optional().default(supportsWindowsSandbox() ? "auto" : "accept-edits").describe("Execution mode ('accept-edits' recommended on Win10; 'plan' stops after outputting a plan)"),
-      effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional().describe("Optional reasoning effort (auto-omitted if model name already ends with an effort suffix)"),
-      fullPermissions: z.boolean().optional().default(true).describe("Pass --dangerously-skip-permissions for autonomous execution"),
-      conversationId: z.string().optional().describe("Optional conversation ID to resume"),
-      timeoutSec: z.number().int().min(30).max(1800).optional().default(600).describe("Max runtime before automatic process-tree termination (default 600s)")
-    },
+    "Dispatch an async task to local Antigravity (agy.exe). Auto-handles model effort suffixes and Windows sandbox fallback.",
+    getDispatchAgySchema(supportsWindowsSandbox() ? "auto" : "accept-edits"),
     async ({ prompt, workspaceDir, tier, model, mode, effort, fullPermissions, conversationId, timeoutSec }) => {
       const reg = buildAgentRegistry();
       if (reg?.entries?.agy && !reg.entries.agy.enabled) {
@@ -191,16 +265,11 @@ export function registerAgentTaskTools(server, ctx) {
     }
   );
 
-  // 8. Dispatch task asynchronously to official Gemini CLI (supports both Google OAuth and API key)
+  // 8. Dispatch task asynchronously to official Gemini CLI
   server.tool(
     "dispatch_gemini_cli",
-    "Dispatch a task asynchronously to local official Gemini CLI (supports Google OAuth login or GEMINI_API_KEY via geminiCliAuthMode='auto'|'oauth'|'api_key', with automatic JS bundle resolution and timeout circuit-breaker).",
-    {
-      prompt: z.string().describe("Prompt for Gemini CLI"),
-      workspaceDir: z.string().optional(),
-      model: z.string().optional().describe("Optional Gemini model override (e.g. gemini-3.5-flash-lite)"),
-      timeoutSec: z.number().int().min(15).max(900).optional().default(180).describe("Max runtime before automatic process-tree termination (default 180s)")
-    },
+    "Dispatch an async task to local Gemini CLI (OAuth or API key).",
+    DISPATCH_GEMINI_CLI_SCHEMA,
     async ({ prompt, workspaceDir, model, timeoutSec }) => {
       const reg = buildAgentRegistry();
       if (reg?.entries?.gemini && !reg.entries.gemini.enabled) {
@@ -224,19 +293,11 @@ export function registerAgentTaskTools(server, ctx) {
     }
   );
 
-  // 8b. Pluggable user-selectable multi-agent dispatcher (Claude Code, Codex, Cline, OpenCode, Aider, DSH, Antigravity, Gemini CLI, or any custom CLI in config.json)
+  // 8b. Pluggable multi-agent dispatcher
   server.tool(
     "dispatch_agent",
-    "Dispatch async tasks to local CLI agents the user enabled in config.json 'agents' (claude, codex, cline, opencode, aider, dsh, agy, gemini, custom). action: list | run | list_skills | read_skill.",
-    {
-      action: z.enum(["list", "run", "list_skills", "read_skill"]).default("list").describe("'list' agents, 'run' an async task, 'list_skills' local SKILL.md skills, 'read_skill' by skill name"),
-      agent: z.string().optional().describe("Agent ID from action='list' (required when action='run'); skill name when action='read_skill'"),
-      prompt: z.string().optional().describe("Task prompt for the agent (required when action='run')"),
-      workspaceDir: z.string().optional().describe("Target workspace directory"),
-      model: z.string().optional().describe("Optional model override for the chosen agent"),
-      timeoutSec: z.number().int().min(15).max(1800).optional().describe("Optional timeout override in seconds"),
-      extraArgs: z.array(z.string()).max(12).optional().describe("Optional extra CLI flags (only honored when allowExtraArgs=true for that agent in config.json)")
-    },
+    "Dispatch async tasks to enabled local CLI agents (claude, codex, cline, opencode, aider, dsh, agy, gemini, custom) or read local SKILL.md skills.",
+    DISPATCH_AGENT_SCHEMA,
     async ({ action, agent, prompt, workspaceDir, model, timeoutSec, extraArgs }) => {
       if (action === "list_skills" || action === "read_skill") {
         const restrictedClient = typeof hasRestrictedClientRoots === "function" && hasRestrictedClientRoots();
@@ -475,17 +536,11 @@ export function registerAgentTaskTools(server, ctx) {
     }
   );
 
-  // 9. Check async task status & output (supports incremental stdoutOffset/stderrOffset)
+  // 9. Check async task status & output
   server.tool(
     "get_task_status",
-    "Get live status and output of any async task. Supports incremental stdoutOffset/stderrOffset to avoid repeating prior logs. Set includeGitChanges=true to optionally attach 'git status --short' on finished tasks.",
-    {
-      taskId: z.string().describe("Task ID returned by dispatch_* / run_shell(asyncMode=true) / run_script(asyncMode=true)"),
-      raw: z.boolean().optional().default(false).describe("If true, return uncompacted stdout/stderr"),
-      stdoutOffset: z.number().int().min(0).optional().default(0).describe("Pass previous nextStdoutOffset to read only new output"),
-      stderrOffset: z.number().int().min(0).optional().default(0).describe("Pass previous nextStderrOffset to read only new errors"),
-      includeGitChanges: z.boolean().optional().default(false).describe("If true and task finished in a git repo, attach up to 20 lines of 'git status --short' (default false for fast polling)")
-    },
+    "Get status & output of an async task (supports incremental stdoutOffset/stderrOffset).",
+    GET_TASK_STATUS_SCHEMA,
     async ({ taskId, raw = false, stdoutOffset = 0, stderrOffset = 0, includeGitChanges = false }) => {
       audit("get_task_status", { taskId, raw, stdoutOffset, stderrOffset, includeGitChanges });
       const task = loadTask(taskId);
@@ -533,15 +588,11 @@ export function registerAgentTaskTools(server, ctx) {
     }
   );
 
-  // 10. List recent tasks (sorted by startedAt / mtimeMs descending, with optional filters)
+  // 10. List recent tasks
   server.tool(
     "list_tasks",
-    "List recent background tasks dispatched through this hub, sorted newest-first by start time (never truncated alphabetically). Supports optional status, prefix, and limit filters.",
-    {
-      limit: z.number().int().min(1).max(100).optional().default(20).describe("Max number of recent tasks to return (default 20)"),
-      status: z.enum(["all", "running", "done", "failed", "cancelled", "timeout", "orphaned"]).optional().default("all").describe("Optional task status filter"),
-      prefix: z.string().optional().describe("Optional task ID prefix filter (e.g. 'cocos', 'agy', 'gcli', 'sh', 'script')")
-    },
+    "List recent background tasks sorted newest-first, with optional status/prefix filters.",
+    LIST_TASKS_SCHEMA,
     async ({ limit, status, prefix }) => {
       audit("list_tasks", { limit, status, prefix: prefix || null });
       const normPrefix = prefix ? prefix.trim().toLowerCase() : "";
@@ -586,10 +637,8 @@ export function registerAgentTaskTools(server, ctx) {
   // 11. Cancel a running async task
   server.tool(
     "cancel_task",
-    "Cancel/terminate a running background task (and its child process tree) by taskId.",
-    {
-      taskId: z.string().describe("Task ID returned by dispatch_* / run_shell(asyncMode=true) / run_script(asyncMode=true)")
-    },
+    "Terminate a running background task and its child process tree.",
+    CANCEL_TASK_SCHEMA,
     async ({ taskId }) => {
       audit("cancel_task", { taskId });
       let task = loadTask(taskId);
@@ -639,14 +688,8 @@ export function registerAgentTaskTools(server, ctx) {
 
   server.tool(
     "local_memory",
-    "Share project memory with local Antigravity MEMORY.md + MEMORY.gemini.md (bounded read returning newest tail by default to protect context, keyword search, or guarded append <=10 lines).",
-    {
-      action: z.enum(["read", "search", "append"]).default("read"),
-      query: z.string().optional().describe("Keyword for action='search'"),
-      entry: z.string().optional().describe("Concise note (<=10 lines) for action='append'"),
-      maxChars: z.number().int().min(1000).max(48000).optional().default(12000).describe("Max chars returned for action='read' (default 12000; keeps newest tail)"),
-      tailLines: z.number().int().min(0).max(500).optional().default(0).describe("Optional newest line limit per memory file for action='read' (0 = auto by maxChars)")
-    },
+    "Read, search, or append shared project memory (MEMORY.md + MEMORY.gemini.md).",
+    LOCAL_MEMORY_SCHEMA,
     async ({ action, query, entry, maxChars, tailLines }) => {
       audit("local_memory", { action, query: query?.slice(0, 80), entryLen: entry?.length || 0, maxChars, tailLines });
       try {
@@ -701,26 +744,11 @@ export function registerAgentTaskTools(server, ctx) {
     });
   }
 
-  // 38. Blocking wait for single or multiple async tasks (supports incremental offsets, sendInput, AbortSignal early exit, and taskIds[] any/all)
+  // 38. Blocking wait for single or multiple async tasks
   server.tool(
     "wait_task",
-    "Wait up to maxWaitSec (default 15s) for one async task (taskId) OR multiple async tasks (taskIds[], waitMode='any'|'all') to finish. Exits early on client disconnect. Supports optional sendInput (single-task stdin), incremental stdoutOffset/stderrOffset, and includeGitChanges (default false).",
-    {
-      taskId: z.string().optional().describe("Single Task ID returned by dispatch_* / run_shell(asyncMode=true) / run_script(asyncMode=true)"),
-      taskIds: z.array(z.string()).min(1).max(10).optional().describe("Multiple Task IDs to wait on in a single call"),
-      waitMode: z.enum(["any", "all"]).optional().default("any").describe("For taskIds[]: 'any' returns as soon as any task completes; 'all' waits until all tasks finish or maxWaitSec elapses"),
-      maxWaitSec: z.number().int().min(1).max(55).optional().default(15).describe("Max seconds to wait before returning progress (default 15s)"),
-      pollMs: z.number().int().min(200).max(5000).optional().default(1000),
-      raw: z.boolean().optional().default(false),
-      stdoutOffset: z.number().int().min(0).optional().default(0),
-      stderrOffset: z.number().int().min(0).optional().default(0),
-      offsets: z.record(z.string(), z.object({
-        stdoutOffset: z.number().int().min(0).optional(),
-        stderrOffset: z.number().int().min(0).optional()
-      })).optional().describe("Optional per-task incremental offsets keyed by taskId for taskIds[] batch polling"),
-      sendInput: z.string().optional().describe("Optional text to write to a single running task's stdin before waiting (include \\n if needed)"),
-      includeGitChanges: z.boolean().optional().default(false).describe("If true and task finished in a git repo, attach up to 20 lines of 'git status --short' (default false for fast polling)")
-    },
+    "Wait up to maxWaitSec (default 15s) for taskId or taskIds[] (any/all) with incremental offsets & optional stdin.",
+    WAIT_TASK_SCHEMA,
     async ({
       taskId,
       taskIds,

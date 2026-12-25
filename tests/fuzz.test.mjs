@@ -10,7 +10,7 @@ import {
   resolvePathWithSecurity,
   evaluateToolPolicy
 } from "../hub/security-core.mjs";
-import { validatePolicyPatch } from "../hub/lib/openapi-bridge.mjs";
+import { validatePolicyPatch } from "../hub/core/policy-utils.mjs";
 import { stripPowershellClixml } from "../hub/lib/exec-utils.mjs";
 
 const requireFromHub = createRequire(new URL("../hub/package.json", import.meta.url));

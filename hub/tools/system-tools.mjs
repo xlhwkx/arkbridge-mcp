@@ -55,6 +55,88 @@ function jsonSchemaToZod(propDef, depth = 0) {
   return schema;
 }
 
+const EXT_ZOD_SCHEMA_CACHE = new Map();
+const MAX_EXT_ZOD_CACHE = 256;
+
+function compileExternalToolZodShape(mcpName, inputSchema) {
+  let cacheKey;
+  try {
+    cacheKey = `${mcpName}:${JSON.stringify(inputSchema || {})}`;
+  } catch {
+    cacheKey = null;
+  }
+  if (cacheKey && EXT_ZOD_SCHEMA_CACHE.has(cacheKey)) {
+    const hit = EXT_ZOD_SCHEMA_CACHE.get(cacheKey);
+    EXT_ZOD_SCHEMA_CACHE.delete(cacheKey);
+    EXT_ZOD_SCHEMA_CACHE.set(cacheKey, hit);
+    return hit;
+  }
+  const props = (inputSchema && typeof inputSchema.properties === "object") ? inputSchema.properties : {};
+  const requiredSet = new Set(Array.isArray(inputSchema?.required) ? inputSchema.required : []);
+  const zodShape = {};
+  for (const [k, propDef] of Object.entries(props)) {
+    const desc = propDef && typeof propDef.description === "string" ? propDef.description.slice(0, 200) : undefined;
+    let field = jsonSchemaToZod(propDef, 0);
+    if (desc) field = field.describe(desc);
+    if (!requiredSet.has(k)) field = field.optional();
+    zodShape[k] = field;
+  }
+  if (cacheKey) {
+    if (EXT_ZOD_SCHEMA_CACHE.size >= MAX_EXT_ZOD_CACHE) {
+      const oldest = EXT_ZOD_SCHEMA_CACHE.keys().next().value;
+      if (oldest !== undefined) EXT_ZOD_SCHEMA_CACHE.delete(oldest);
+    }
+    EXT_ZOD_SCHEMA_CACHE.set(cacheKey, zodShape);
+  }
+  return zodShape;
+}
+
+const MANAGE_PROCESS_SCHEMA = {
+  action: z.enum(["list_ports", "start_detached", "stop_pid", "safe_cleanup"]),
+  ports: z.array(z.number().int()).optional().describe("Port filter for list_ports"),
+  commandLine: z.string().optional().describe("Command line for start_detached"),
+  cwd: z.string().optional().describe("Working directory for start_detached"),
+  pid: z.number().int().optional().describe("PID to terminate for stop_pid")
+};
+
+const FS_MANAGE_SCHEMA = {
+  action: z.enum(["move", "copy", "delete", "mkdir", "restore_backup", "list_checkpoints", "restore_checkpoint"]),
+  sourcePath: z.string().optional().describe("Source path (or backupPath for restore_backup)"),
+  destPath: z.string().optional().describe("Destination path (move/copy/restore_backup)"),
+  checkpointId: z.string().optional().describe("Checkpoint ID for restore_checkpoint"),
+  overwrite: z.boolean().optional().default(false),
+  backupOnDelete: z.boolean().optional().default(true).describe("Move to hub trash on delete (default true)")
+};
+
+const MCP_HUB_SCHEMA = {
+  action: z.enum(["list_servers", "scan", "search", "call", "reconnect"]).default("list_servers"),
+  query: z.string().optional().describe("Search query for action='search'"),
+  server: z.string().optional().describe("External MCP server ID"),
+  tool: z.string().optional().describe("Tool name for action='call'"),
+  arguments: z.record(z.string(), z.any()).optional().describe("Arguments for action='call'"),
+  limit: z.number().int().min(1).max(50).optional().default(20)
+};
+
+const SYSTEM_INSPECT_SCHEMA = {
+  action: z.enum([
+    "disk_space",
+    "dir_size",
+    "file_stat",
+    "toolchains",
+    "processes",
+    "listening_ports",
+    "scheduled_tasks",
+    "services_and_tasks",
+    "machine_overview"
+  ]).describe("Read-only inspection action"),
+  dirPath: z.string().optional().describe("Absolute directory path for dir_size"),
+  filePath: z.string().optional().describe("Absolute file path for file_stat"),
+  filePaths: z.array(z.string()).max(30).optional().describe("Up to 30 file paths for file_stat"),
+  query: z.string().optional().describe("Case-insensitive substring/OR filter ('a|b')"),
+  maxResults: z.number().int().min(1).max(150).optional().default(50),
+  includeSha256: z.boolean().optional().default(false).describe("Include SHA-256 for files <=20MB (file_stat)")
+};
+
 export function registerSystemTools(server, ctx) {
   const {
     IS_WIN,
@@ -81,17 +163,11 @@ export function registerSystemTools(server, ctx) {
   } = ctx;
   const config = new Proxy({}, { get: (_, prop) => getConfig()?.[prop] });
 
-  // 29. Persistent process & port manager (list_ports / start_detached via WMI / stop_pid / safe_cleanup)
+  // 29. Persistent process & port manager
   server.tool(
     "manage_process",
-    "Inspect listening ports/processes, launch detached persistent background services via WMI Win32_Process Create (survives shell exit), stop a specific PID, or run safe browser cleanup.",
-    {
-      action: z.enum(["list_ports", "start_detached", "stop_pid", "safe_cleanup"]),
-      ports: z.array(z.number().int()).optional().describe("Optional port filter for action='list_ports'"),
-      commandLine: z.string().optional().describe("Exact command line to launch detached via WMI (for action='start_detached')"),
-      cwd: z.string().optional().describe("Working directory for action='start_detached'"),
-      pid: z.number().int().optional().describe("Exact PID to terminate (for action='stop_pid')")
-    },
+    "List listening ports, launch detached background services (WMI), stop a PID tree, or run safe_cleanup.",
+    MANAGE_PROCESS_SCHEMA,
     async ({ action, ports, commandLine, cwd, pid }) => {
       audit("manage_process", { action, ports, pid, commandLine: commandLine?.slice(0, 150) });
       try {
@@ -212,18 +288,11 @@ export function registerSystemTools(server, ctx) {
     }
   );
 
-  // 39. Safe filesystem management (move / copy / delete with trash backup / mkdir)
+  // 39. Safe filesystem management
   server.tool(
     "fs_manage",
-    "Safely move, copy, delete (to hub trash by default), mkdir, restore_backup, or list_checkpoints / restore_checkpoint.",
-    {
-      action: z.enum(["move", "copy", "delete", "mkdir", "restore_backup", "list_checkpoints", "restore_checkpoint"]),
-      sourcePath: z.string().optional().describe("Absolute source path (directory for mkdir; backupPath for restore_backup)"),
-      destPath: z.string().optional().describe("Destination (required for move/copy; optional for restore_backup, defaults to original file)"),
-      checkpointId: z.string().optional().describe("Checkpoint ID for action='restore_checkpoint'"),
-      overwrite: z.boolean().optional().default(false),
-      backupOnDelete: z.boolean().optional().default(true).describe("When action='delete', move to hub trash directory instead of permanent unlink")
-    },
+    "Move, copy, delete (to trash by default), mkdir, restore_backup, or list/restore checkpoints.",
+    FS_MANAGE_SCHEMA,
     async ({ action, sourcePath, destPath, checkpointId, overwrite, backupOnDelete }) => {
       audit("fs_manage", { action, sourcePath, destPath, checkpointId, overwrite, backupOnDelete });
       try {
@@ -266,18 +335,11 @@ export function registerSystemTools(server, ctx) {
     }
   );
 
-  // 40. External stdio MCP Hub Aggregator (Catalog / Direct / Scan)
+  // 40. External MCP Hub Aggregator
   server.tool(
     "mcp_hub",
-    "Aggregate external local stdio MCP servers configured in config.json -> externalMcpServers. Supports 'list_servers', 'scan' (discover IDE MCPs), 'search' (find tools in catalog mode), 'call' (invoke an external MCP tool), and 'reconnect'.",
-    {
-      action: z.enum(["list_servers", "scan", "search", "call", "reconnect"]).default("list_servers"),
-      query: z.string().optional().describe("Search query for action='search'"),
-      server: z.string().optional().describe("External MCP server ID (required for action='call', optional for 'search'/'reconnect')"),
-      tool: z.string().optional().describe("Tool name on external MCP server (required for action='call')"),
-      arguments: z.record(z.string(), z.any()).optional().describe("Arguments object for action='call'"),
-      limit: z.number().int().min(1).max(50).optional().default(20)
-    },
+    "Manage & invoke external MCP servers configured in config.json (list_servers, scan, search, call, reconnect).",
+    MCP_HUB_SCHEMA,
     async ({ action, query, server: srvId, tool, arguments: toolArgs, limit }) => {
       audit("mcp_hub", { action, server: srvId || null, tool: tool || null, query: query?.slice(0, 60) });
       try {
@@ -316,29 +378,11 @@ export function registerSystemTools(server, ctx) {
     }
   );
 
-  // 47. Read-only system, disk, file stat, toolchain, process & hardware inspector (zero shell required)
+  // 47. Read-only system inspector
   server.tool(
     "system_inspect",
-    "Read-only system & environment inspector (zero shell required, readOnlyHint=true): check disk_space (all drives), dir_size (folder bytes + top files), file_stat (exact bytes/mtime/encoding/lines/sha256 for 1-30 deduplicated files), toolchains (CLI tools + WebView2/MSVC/browsers with separate cliInstalledCount & browsersInstalledCount), processes, listening_ports (fast ports-only query), scheduled_tasks (Windows tasks-only query), services_and_tasks (combined), or machine_overview (OS/CPU/RAM/GPU/proxy/disks).",
-    {
-      action: z.enum([
-        "disk_space",
-        "dir_size",
-        "file_stat",
-        "toolchains",
-        "processes",
-        "listening_ports",
-        "scheduled_tasks",
-        "services_and_tasks",
-        "machine_overview"
-      ]).describe("Read-only inspection action"),
-      dirPath: z.string().optional().describe("Target directory absolute path (required for action='dir_size')"),
-      filePath: z.string().optional().describe("Single file absolute path (for action='file_stat')"),
-      filePaths: z.array(z.string()).max(30).optional().describe("Up to 30 file absolute paths (for action='file_stat')"),
-      query: z.string().optional().describe("Optional case-insensitive substring/OR filter ('a|b') for toolchains, processes, listening_ports, scheduled_tasks, or services_and_tasks"),
-      maxResults: z.number().int().min(1).max(150).optional().default(50).describe("Max entries returned for processes / listening_ports / scheduled_tasks / services_and_tasks"),
-      includeSha256: z.boolean().optional().default(false).describe("Include SHA-256 hash for files <=20MB (for action='file_stat')")
-    },
+    "Read-only system inspector (no shell): disk_space, dir_size, file_stat, toolchains, processes, listening_ports, scheduled_tasks, services_and_tasks, machine_overview.",
+    SYSTEM_INSPECT_SCHEMA,
     async ({ action, dirPath, filePath, filePaths, query, maxResults, includeSha256 }) => {
       audit("system_inspect", { action, dirPath: dirPath || null, filePath: filePath || null, count: Array.isArray(filePaths) ? filePaths.length : 0, query: query || null });
       try {
@@ -363,18 +407,9 @@ export function registerSystemTools(server, ctx) {
     }
   );
 
-  // Register warmed direct-mode external MCP tools (mode: "direct")
+  // Register warmed direct-mode external MCP tools (mode: "direct", cached compiled Zod schemas)
   for (const dt of mcpHub.getDirectTools()) {
-    const props = (dt.inputSchema && typeof dt.inputSchema.properties === "object") ? dt.inputSchema.properties : {};
-    const requiredSet = new Set(Array.isArray(dt.inputSchema?.required) ? dt.inputSchema.required : []);
-    const zodShape = {};
-    for (const [k, propDef] of Object.entries(props)) {
-      const desc = propDef && typeof propDef.description === "string" ? propDef.description.slice(0, 200) : undefined;
-      let field = jsonSchemaToZod(propDef, 0);
-      if (desc) field = field.describe(desc);
-      if (!requiredSet.has(k)) field = field.optional();
-      zodShape[k] = field;
-    }
+    const zodShape = compileExternalToolZodShape(dt.mcpName, dt.inputSchema);
     server.tool(
       dt.mcpName,
       dt.description,

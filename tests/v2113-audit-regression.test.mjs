@@ -20,11 +20,10 @@ import {
   closeDevtoolsBridge,
   getDevtoolsStatus
 } from "../hub/devtools-bridge.mjs";
-import { validatePolicyPatch } from "../hub/lib/openapi-bridge.mjs";
+import { validatePolicyPatch } from "../hub/core/policy-utils.mjs";
 import { startAdminConsole } from "../hub/admin-console.mjs";
 import { registerDesktopTools } from "../hub/tools/desktop-tools.mjs";
 import { registerSystemTools } from "../hub/tools/system-tools.mjs";
-import { isDirAllowedByHubConfig } from "../hub/ask-gemini-mcp.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
@@ -221,7 +220,7 @@ test("v2.11.3 #3: project_bootstrap & _sharedMemorySync enforce allowedRoots, me
   });
   assert.deepEqual(unitBoot.memoryHits, []);
 
-  // 2. End-to-end HTTP MCP check with restricted clientPaths sub-client
+  // 2. End-to-end HTTP MCP check with restricted allowedRoots & disabled memory tool group
   const port = 29500 + Math.floor(Math.random() * 400);
   const guestSecret = "/mcp-guest-0123456789abcdef0123456789";
   fs.writeFileSync(path.join(tmpDir, "config.json"), JSON.stringify({
@@ -231,18 +230,12 @@ test("v2.11.3 #3: project_bootstrap & _sharedMemorySync enforce allowedRoots, me
     disableAdminConsole: true,
     disableUpdateCheck: true,
     authMode: "legacy",
-    secretPath: "/mcp-owner-0123456789abcdef0123456789",
-    allowAllPaths: true,
+    secretPath: guestSecret,
+    allowAllPaths: false,
+    allowedRoots: [guestRoot],
+    enabledToolGroups: ["core", "git"],
     sharedMemorySync: true,
-    memoryFilePath: memPath,
-    clientPaths: {
-      guest: {
-        path: guestSecret,
-        securityProfile: "standard",
-        enabledToolGroups: ["core", "git"],
-        allowedRoots: [guestRoot]
-      }
-    }
+    memoryFilePath: memPath
   }, null, 2));
 
   const child = spawn(process.execPath, [path.join(HUB_DIR, "server.mjs")], {
@@ -469,13 +462,6 @@ test("v2.11.3 #7, #9, #10: win32 worker guard, ask-gemini fail-closed empty allo
   const win32Src = fs.readFileSync(path.join(HUB_DIR, "core", "win32-worker-client.mjs"), "utf8");
   assert.match(win32Src, /win32-desktop worker emitted malformed JSON frame/);
   assert.match(win32Src, /msg && msg\.ok === false && w\.pending\.size === 1/);
-
-  // #9: ask-gemini-mcp isDirAllowedByHubConfig fails closed when allowAllPaths=false and allowedRoots=[]
-  const rootSample = path.join(os.tmpdir(), "gmh-projects-sample");
-  const childSample = path.join(rootSample, "demo");
-  assert.equal(isDirAllowedByHubConfig(childSample, { allowAllPaths: false, allowedRoots: [] }), false);
-  assert.equal(isDirAllowedByHubConfig(childSample, { allowAllPaths: true, allowedRoots: [] }), true);
-  assert.equal(isDirAllowedByHubConfig(childSample, { allowAllPaths: false, allowedRoots: [rootSample] }), true);
 
   // #10a: manage_process(action="safe_cleanup") enforces resolvePathSafe
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gmh-cleanup-guard-"));
@@ -852,20 +838,6 @@ test("v2.11.3 Bug 4 & Bug 5: symlinked sensitive memoryPath blocked under allowA
       const bootTxt = bootRes.json.result.content.map((c) => c.text || "").join("\n");
       assert.doesNotMatch(bootTxt, /SUPER_SECRET_HUB_TOKEN_BUG4_SENTINEL/);
     }
-
-    // Bug 5: Explicit clientPaths.locked.allowedRoots=[] must fail closed even when global allowAllPaths=true
-    const lockedSid = await initClient(lockedSecret, "locked-bug5");
-    const lockedList = await callMcp(lockedSecret, "tools/call", { name: "list_dir", arguments: { dirPath: workDir } }, lockedSid);
-    assert.equal(Boolean(lockedList.json.result.isError), true, "clientPaths.locked with allowedRoots=[] must deny list_dir");
-    assert.match(lockedList.json.result.content[0].text, /outside allowedRoots|Access denied/i);
-
-    const lockedRead = await callMcp(lockedSecret, "tools/call", { name: "read_file", arguments: { filePath: path.join(workDir, "readme.txt") } }, lockedSid);
-    assert.equal(Boolean(lockedRead.json.result.isError), true, "clientPaths.locked with allowedRoots=[] must deny read_file");
-
-    // Meanwhile, clientPaths.inherit (no allowedRoots key) still inherits global allowAllPaths=true
-    const inheritSid = await initClient(inheritSecret, "inherit-bug5");
-    const inheritList = await callMcp(inheritSecret, "tools/call", { name: "list_dir", arguments: { dirPath: workDir } }, inheritSid);
-    assert.equal(Boolean(inheritList.json.result.isError), false, "clientPaths.inherit without allowedRoots must inherit global policy");
   } finally {
     child.kill("SIGTERM");
     await new Promise((r) => setTimeout(r, 250));

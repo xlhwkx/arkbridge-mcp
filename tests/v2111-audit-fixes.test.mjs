@@ -13,7 +13,6 @@ import {
   pruneHubStorage
 } from "../hub/local-tools.mjs";
 import { systemInspectSafe } from "../hub/lib/system-inspect.mjs";
-import { buildOpenApiSpec } from "../hub/lib/openapi-bridge.mjs";
 import { startAdminConsole } from "../hub/admin-console.mjs";
 import { TOOL_GROUPS } from "../hub/tools/tool-groups.mjs";
 
@@ -116,19 +115,12 @@ test("v2.11.1 audit fixes: pruneHubStorage prunes stale top-level tmp_captures f
   }
 });
 
-test("v2.11.1 audit fixes: OpenAPI dual & requireBearerHeader emit bearerAuth, and Admin Console renders Permission Center UI", async () => {
-  const dualSpec = buildOpenApiSpec({ tools: [], authMode: "dual" });
-  assert.ok(dualSpec.components?.securitySchemes?.bearerAuth);
-  const bearerLegacySpec = buildOpenApiSpec({ tools: [], authMode: "legacy", requireBearerHeader: true });
-  assert.ok(bearerLegacySpec.components?.securitySchemes?.bearerAuth);
-  const plainLegacySpec = buildOpenApiSpec({ tools: [], authMode: "legacy", requireBearerHeader: false });
-  assert.equal(plainLegacySpec.components, undefined);
-
+test("v2.11.1 audit fixes: Admin Console renders 360px Side-Card UI and project_bootstrap stays read-only", async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gmh-v2111-adm-"));
   const handle = startAdminConsole({
     port: 0,
     mcpPort: 29992,
-    version: "2.11.0-test",
+    version: "4.0.0-test",
     dataDir: tmp,
     getConfig: () => ({ secretPath: "/mcp-test1234567890", authMode: "legacy", allowedRoots: [tmp] }),
     updateConfig: (p) => p,
@@ -136,10 +128,6 @@ test("v2.11.1 audit fixes: OpenAPI dual & requireBearerHeader emit bearerAuth, a
     rotatePin: () => "AAAA-BBBB-CCCC",
     revokeAllTokens: () => 0,
     revokeToken: () => false,
-    getAgents: () => [],
-    setAgentEnabled: () => {},
-    readAuditRecent: () => [],
-    toolGroupsCatalog: TOOL_GROUPS,
     maskSecretPath: (p) => p
   });
   await new Promise((r) => handle.server.once("listening", r));
@@ -147,64 +135,12 @@ test("v2.11.1 audit fixes: OpenAPI dual & requireBearerHeader emit bearerAuth, a
   try {
     const htmlRes = await fetch(`http://127.0.0.1:${port}/`);
     const html = await htmlRes.text();
-    assert.ok(html.includes("permissionCenterCard"), "Expected Permission Center card in Admin Console HTML");
-    assert.ok(html.includes("/api/clients/permissions"), "Expected /api/clients/permissions wiring in Admin Console JS");
-  } finally {
-    handle.close();
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-});
-
-test("v2.11.1 audit fixes: ask-gemini-mcp symlink bin, CLI --result exitCode=1 on missing receipt, stdio EOF async drain & Dockerfile parity", async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gmh-v2111-ask-"));
-  try {
-    const realBin = path.join(REPO_ROOT, "hub", "ask-gemini-mcp.mjs");
-    const symBin = path.join(tmp, process.platform === "win32" ? "ask-gemini-link.mjs" : "ask-gemini-mcp");
-    let targetToRun = realBin;
-    try {
-      fs.symlinkSync(realBin, symBin);
-      targetToRun = symBin;
-    } catch {
-      // Windows non-elevated environments without Developer Mode may disallow file symlinks
-      targetToRun = realBin;
-    }
-
-    // 1. CLI --result returns exit code 1 when receipt is pending_or_missing (and works via symlink when supported)
-    const miss = spawnSync(process.execPath, [targetToRun, "--result", "missing_task_999"], {
-      env: { ...process.env, ASK_GEMINI_TASKS_DIR: tmp, GEMINI_HUB_DATA_DIR: tmp },
-      encoding: "utf8",
-      timeout: 8000
-    });
-    assert.equal(miss.status, 1, `Expected exitCode 1 on missing receipt, got ${miss.status} (stderr: ${miss.stderr})`);
-    const missJson = JSON.parse(miss.stdout);
-    assert.equal(missJson.ok, false);
-    assert.equal(missJson.status, "pending_or_missing");
-
-    // 2. stdio EOF waits for async handleRpc(gemini_bridge_status) before exiting
-    const stdioRes = await new Promise((resolve) => {
-      const child = spawn(process.execPath, [targetToRun], {
-        env: { ...process.env, ASK_GEMINI_TASKS_DIR: tmp, GEMINI_HUB_DATA_DIR: tmp, GEMINI_HUB_URL: "http://127.0.0.1:29999" },
-        stdio: ["pipe", "pipe", "pipe"]
-      });
-      let out = "";
-      child.stdout.on("data", (d) => { out += d.toString("utf8"); });
-      child.on("close", (code) => resolve({ code, out }));
-      child.stdin.end(
-        JSON.stringify({ jsonrpc: "2.0", id: 77, method: "tools/call", params: { name: "gemini_bridge_status", arguments: {} } }) + "\n"
-      );
-    });
-    assert.equal(stdioRes.code, 0);
-    assert.ok(stdioRes.out.trim().length > 0, "stdio response must not be lost when stdin closes immediately");
-    const rpcMsg = JSON.parse(stdioRes.out.trim().split(/\r?\n/)[0]);
-    assert.equal(rpcMsg.id, 77);
-    assert.ok(rpcMsg.result?.content?.[0]?.text);
-
-    // 3. setup.ps1 includes ngrok + dual and project_bootstrap stays read-only
-    const setupPs1 = fs.readFileSync(path.join(REPO_ROOT, "scripts", "setup.ps1"), "utf8");
-    assert.ok(setupPs1.includes('"ngrok"') && setupPs1.includes('"dual"'));
+    assert.equal(htmlRes.status, 200);
+    assert.ok(html.includes("/api/live"), "Expected /api/live wiring in Admin Console Side-Card");
     const serverSrc = fs.readFileSync(path.join(REPO_ROOT, "hub", "server.mjs"), "utf8");
     assert.ok(!serverSrc.includes('toolName === "project_bootstrap"'), "project_bootstrap must not prematurely call markClientSynced");
   } finally {
+    handle.close();
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
@@ -244,7 +180,7 @@ test("v2.11.1 round-2 fixes: OAuth2 trusts ngrok-free.app forwarded host without
   }
 });
 
-test("v2.11.1 round-2 fixes: scanLocalMcpConfigs discovers .gemini/config/mcp_config.json and filters ask-gemini recursion", () => {
+test("v2.11.1 round-2 fixes: scanLocalMcpConfigs discovers .gemini/config/mcp_config.json", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gmh-v2111-mcpscan-"));
   try {
     const cfgDir = path.join(tmp, ".gemini", "config");
@@ -253,8 +189,7 @@ test("v2.11.1 round-2 fixes: scanLocalMcpConfigs discovers .gemini/config/mcp_co
       path.join(cfgDir, "mcp_config.json"),
       JSON.stringify({
         mcpServers: {
-          "ask-gemini_bridge": { command: "npx", args: ["-y", "--package=gemini-local-master-hub", "ask-gemini-mcp"] },
-          "self-bridge": { command: "node", args: ["E:/gemini-hub/ask-gemini-mcp.mjs"] },
+          "self-hub": { command: "npx", args: ["-y", "gemini-local-master-hub"] },
           "context7": { command: "npx", args: ["-y", "@upstash/context7-mcp"] }
         }
       }),

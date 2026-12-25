@@ -8,7 +8,7 @@ const WIN32_NUMERIC_FLAGS = new Set([
   "TargetPid", "WindowId", "OnScreenOnly", "MaxDimension",
   "X", "Y", "ToX", "ToY", "DurationMs", "Steps", "HasPoint",
   "Count", "Amount", "IncludeText",
-  "Quality", "CropX", "CropY", "CropW", "CropH",
+  "Quality", "CropX", "CropY", "CropW", "CropH", "NoCache",
   "MaxResults", "Threshold", "Grayscale", "Enable", "KeepDisplay", "ParentPid"
 ]);
 
@@ -25,7 +25,7 @@ export const IDEMPOTENT_WIN32_ACTIONS = new Set([
   "prepare-image"
 ]);
 
-const WIN32_WORKER_IDLE_MS = 180_000;
+const WIN32_WORKER_IDLE_MS = 1_800_000;
 const WIN32_MAX_BUFFER_BYTES = 32 * 1024 * 1024;
 
 export function psArgsToWorkerPayload(psArgs) {
@@ -35,7 +35,13 @@ export function psArgsToWorkerPayload(psArgs) {
     if (!flag.startsWith("-")) continue;
     const key = flag.slice(1);
     const val = i + 1 < psArgs.length ? psArgs[++i] : "";
-    payload[key] = WIN32_NUMERIC_FLAGS.has(key) ? Number(val) : String(val);
+    if (WIN32_NUMERIC_FLAGS.has(key)) {
+      payload[key] = Number(val);
+    } else if (val && typeof val === "object") {
+      payload[key] = JSON.stringify(val);
+    } else {
+      payload[key] = String(val);
+    }
   }
   return payload;
 }
@@ -43,8 +49,7 @@ export function psArgsToWorkerPayload(psArgs) {
 export function createWin32WorkerClient({
   win32Script,
   tmpCapturesDir,
-  getCuaStatus,
-  callCuaTool,
+  dataDir: _dataDir,
   canUseWin32DesktopFallback
 }) {
   let win32Worker = null;
@@ -301,72 +306,39 @@ export function createWin32WorkerClient({
   }
 
   async function captureToTempPng({ pid, window_id }) {
+    if (typeof canUseWin32DesktopFallback === "function" && !canUseWin32DesktopFallback()) {
+      throw new Error("Win32 desktop capture is unavailable on this host.");
+    }
     const file = path.join(tmpCapturesDir, `cap_${Date.now()}_${crypto.randomBytes(3).toString("hex")}.png`);
-    if (!getCuaStatus().binaryExists && canUseWin32DesktopFallback()) {
-      const psArgs = ["-Action", "capture", "-OutPath", file];
-      if (pid) psArgs.push("-TargetPid", String(pid));
-      if (window_id) psArgs.push("-WindowId", String(window_id));
-      const info = await runWin32DesktopFallback(psArgs, 20000);
-      if (!fs.existsSync(file)) {
-        throw new Error("Win32 native screenshot capture completed without producing output image");
-      }
-      return {
-        file,
-        originX: Number.isFinite(Number(info?.originX)) ? Number(info.originX) : 0,
-        originY: Number.isFinite(Number(info?.originY)) ? Number(info.originY) : 0
-      };
+    const psArgs = ["-Action", "capture", "-OutPath", file];
+    if (pid) psArgs.push("-TargetPid", String(pid));
+    if (window_id) psArgs.push("-WindowId", String(window_id));
+    const info = await runWin32DesktopFallback(psArgs, 20000);
+    if (!fs.existsSync(file)) {
+      throw new Error("Win32 native screenshot capture completed without producing output image");
     }
-    let res;
-    if (pid && window_id) {
-      res = await callCuaTool("get_window_state", {
-        pid,
-        window_id,
-        include_accessibility_tree: false,
-        include_screenshot: true,
-        max_image_dimension: 0,
-        screenshot_out_file: file
-      });
-    } else if (pid || window_id) {
-      throw new Error("CUA window capture requires both pid and window_id (call desktop_list_windows first; refusing silent full-desktop fallback).");
-    } else {
-      res = await callCuaTool("get_desktop_state", {
-        max_image_dimension: 0,
-        screenshot_out_file: file
-      });
-    }
-    if (res.isError || !fs.existsSync(file)) {
-      const errText = res.content?.map((c) => c.text).filter(Boolean).join(" ") || "Screenshot capture failed";
-      throw new Error(errText);
-    }
-    return { file, originX: 0, originY: 0 };
+    return {
+      file,
+      originX: Number.isFinite(Number(info?.originX)) ? Number(info.originX) : 0,
+      originY: Number.isFinite(Number(info?.originY)) ? Number(info.originY) : 0
+    };
   }
 
-  async function clickWithFallback({ pid, window_id, x, y, delivery_mode }) {
-    const isWindow = Boolean(pid && window_id);
-    const hasAnyWindowTarget = Boolean(pid || window_id);
-    if (!getCuaStatus().binaryExists && canUseWin32DesktopFallback()) {
-      try {
-        const psArgs = ["-Action", "click", "-X", String(Math.round(x)), "-Y", String(Math.round(y))];
-        if (hasAnyWindowTarget) {
-          if (pid) psArgs.push("-TargetPid", String(pid));
-          if (window_id) psArgs.push("-WindowId", String(window_id));
-        }
-        const res = await runWin32DesktopFallback(psArgs, 15000);
-        return { content: [{ type: "text", text: JSON.stringify(res) }] };
-      } catch (err) {
-        return { content: [{ type: "text", text: `[win32-desktop click error] ${err?.message || err}` }], isError: true };
+  async function clickWithFallback({ pid, window_id, x, y }) {
+    if (typeof canUseWin32DesktopFallback === "function" && !canUseWin32DesktopFallback()) {
+      return { content: [{ type: "text", text: "[win32-desktop click error] Win32 desktop backend is unavailable on this host." }], isError: true };
+    }
+    try {
+      const psArgs = ["-Action", "click", "-X", String(Math.round(x)), "-Y", String(Math.round(y))];
+      if (pid || window_id) {
+        if (pid) psArgs.push("-TargetPid", String(pid));
+        if (window_id) psArgs.push("-WindowId", String(window_id));
       }
+      const res = await runWin32DesktopFallback(psArgs, 15000);
+      return { content: [{ type: "text", text: JSON.stringify(res) }] };
+    } catch (err) {
+      return { content: [{ type: "text", text: `[win32-desktop click error] ${err?.message || err}` }], isError: true };
     }
-    const baseArgs = isWindow
-      ? { pid, window_id, x, y, scope: "window", delivery_mode: delivery_mode || "background" }
-      : { x, y, scope: "desktop", delivery_mode: delivery_mode || "foreground" };
-
-    let clickRes = await callCuaTool("click", baseArgs);
-    const msg = clickRes.content?.map((c) => c.text).filter(Boolean).join(" ") || "";
-    if (clickRes.isError && !delivery_mode && /background_unavailable/i.test(msg)) {
-      clickRes = await callCuaTool("click", { ...baseArgs, delivery_mode: "foreground" });
-    }
-    return clickRes;
   }
 
   return {

@@ -165,6 +165,167 @@ function truncateTextCap(str, cap) {
   return `${s.slice(0, cap)}\n...[truncated at ${cap} chars]`;
 }
 
+const LIST_DIR_SCHEMA = {
+  dirPath: z.string().describe("Absolute directory path"),
+  maxEntries: z.number().int().min(1).max(300).optional().default(100)
+};
+
+const READ_FILE_SCHEMA = {
+  filePath: z.string().describe("Absolute file path"),
+  startLine: z.number().int().min(1).optional().default(1),
+  endLine: z.number().int().min(1).optional().describe("Inclusive end line (default startLine+249)")
+};
+
+const WRITE_FILE_SCHEMA = {
+  filePath: z.string().describe("Absolute file path"),
+  content: z.string().describe("Full UTF-8 content"),
+  append: z.boolean().optional().default(false),
+  idempotencyKey: z.string().optional().describe("Optional deduplication key")
+};
+
+const RUN_SHELL_SCHEMA = {
+  command: z.string().describe("PowerShell command"),
+  cwd: z.string().optional().describe("Working directory"),
+  asyncMode: z.boolean().optional().default(false),
+  timeoutSec: z.number().int().min(5).max(60).optional().default(30),
+  asyncTimeoutSec: z.number().int().min(0).max(3600).optional().default(0)
+};
+
+const RUN_SCRIPT_SCHEMA = {
+  runtime: z.enum(["node", "python"]),
+  code: z.string().min(1).describe("UTF-8 script source"),
+  args: z.array(z.string()).optional().default([]),
+  cwd: z.string().optional(),
+  esm: z.boolean().optional().default(false).describe("Node ES module (.mjs)"),
+  asyncMode: z.boolean().optional().default(false),
+  timeoutSec: z.number().int().min(5).max(120).optional().default(30)
+};
+
+const EDIT_FILE_SCHEMA = {
+  filePath: z.string().describe("Absolute file path"),
+  target: z.string().describe("Text block to replace"),
+  replacement: z.string().describe("Replacement text"),
+  replaceAll: z.boolean().optional().default(false),
+  dryRun: z.boolean().optional().default(false),
+  fuzzyMatch: z.boolean().optional().default(true).describe("Allow unique trimmed-whitespace match"),
+  returnDiff: z.boolean().optional().default(false),
+  expectedSha256: z.string().optional(),
+  idempotencyKey: z.string().optional()
+};
+
+const FIND_FILES_SCHEMA = {
+  rootDir: z.string().describe("Absolute root directory"),
+  pattern: z.string().optional().default("*").describe("Wildcard pattern (* and ?)"),
+  maxResults: z.number().int().min(1).max(300).optional().default(100),
+  excludeDirs: z.array(z.string()).optional().default([])
+};
+
+const GREP_SEARCH_SCHEMA = {
+  rootDir: z.string().describe("Absolute root directory"),
+  query: z.string().describe("Text or regex pattern"),
+  isRegex: z.boolean().optional(),
+  caseSensitive: z.boolean().optional().default(false),
+  fileGlob: z.string().optional().default("*"),
+  maxResults: z.number().int().min(1).max(200).optional().default(80),
+  excludeDirs: z.array(z.string()).optional().default([]),
+  contextLines: z.number().int().min(0).max(5).optional().default(0),
+  filesOnly: z.boolean().optional().default(false)
+};
+
+const GIT_INSPECT_SCHEMA = {
+  repoDir: z.string().describe("Absolute git repo path"),
+  mode: z.enum(["status", "diff_stat", "diff", "log"]).optional().default("status"),
+  filePath: z.string().optional().describe("Relative file path for mode='diff'"),
+  limit: z.number().int().min(1).max(50).optional().default(10)
+};
+
+const CODE_OUTLINE_SCHEMA = {
+  filePath: z.string().describe("Absolute file path"),
+  maxItems: z.number().int().min(10).max(500).optional().default(200)
+};
+
+const BATCH_READ_SCHEMA = {
+  items: z.array(z.object({
+    filePath: z.string().describe("Absolute file path"),
+    startLine: z.number().int().min(1).optional().default(1),
+    endLine: z.number().int().min(1).optional()
+  })).min(1).max(10),
+  maxTotalChars: z.number().int().min(1000).max(32000).optional().default(16000)
+};
+
+const BATCH_EDIT_SCHEMA = {
+  edits: z.array(z.object({
+    filePath: z.string().describe("Absolute file path"),
+    target: z.string().describe("Text block to replace"),
+    replacement: z.string().describe("Replacement text"),
+    replaceAll: z.boolean().optional().default(false),
+    fuzzyMatch: z.boolean().optional().default(true),
+    expectedSha256: z.string().optional()
+  })).min(1).max(20),
+  dryRun: z.boolean().optional().default(false),
+  returnDiff: z.boolean().optional().default(false),
+  rollbackOnFail: z.boolean().optional().default(false),
+  verify: z.object({
+    command: z.string().describe("Post-edit verification command"),
+    cwd: z.string().optional(),
+    timeoutSec: z.number().int().min(5).max(55).optional().default(30)
+  }).optional()
+};
+
+const GIT_ACTION_SCHEMA = {
+  repoDir: z.string().describe("Absolute git repo path"),
+  action: z.enum(["add", "commit", "push", "pull", "stash", "checkout", "branch"]),
+  paths: z.array(z.string()).optional(),
+  message: z.string().optional(),
+  remote: z.string().optional().default("origin"),
+  branchName: z.string().optional(),
+  extraArgs: z.array(z.string()).optional().default([])
+};
+
+const PROJECT_DIAGNOSTICS_SCHEMA = {
+  projectDir: z.string().describe("Absolute project root"),
+  kind: z.enum(["auto", "tsc", "eslint", "node_syntax"]).optional().default("auto"),
+  timeoutSec: z.number().int().min(5).max(55).optional().default(45)
+};
+
+const BATCH_OUTLINE_SCHEMA = {
+  filePaths: z.array(z.string()).min(1).max(40),
+  maxItemsPerFile: z.number().int().min(5).max(200).optional().default(60),
+  maxTotalChars: z.number().int().min(1000).max(24000).optional().default(16000)
+};
+
+const BATCH_SEARCH_SCHEMA = {
+  queries: z.array(z.object({
+    kind: z.enum(["grep", "find", "git"]),
+    rootDir: z.string().describe("Absolute root directory"),
+    query: z.string().optional(),
+    pattern: z.string().optional(),
+    fileGlob: z.string().optional(),
+    isRegex: z.boolean().optional(),
+    caseSensitive: z.boolean().optional(),
+    contextLines: z.number().int().min(0).max(5).optional(),
+    filesOnly: z.boolean().optional(),
+    mode: z.enum(["status", "diff_stat", "log"]).optional(),
+    maxResults: z.number().int().min(1).max(100).optional()
+  })).min(1).max(10),
+  maxTotalChars: z.number().int().min(1000).max(24000).optional().default(16000)
+};
+
+const RUN_CHECKS_SCHEMA = {
+  checks: z.array(z.object({
+    name: z.string().optional(),
+    command: z.string().describe("PowerShell command"),
+    cwd: z.string().optional(),
+    timeoutSec: z.number().int().min(5).max(55).optional()
+  })).min(1).max(6),
+  timeoutSec: z.number().int().min(5).max(55).optional().default(45)
+};
+
+const PROJECT_BOOTSTRAP_SCHEMA = {
+  projectDir: z.string().describe("Absolute project directory"),
+  maxChars: z.number().int().min(2000).max(24000).optional().default(14000)
+};
+
 export function registerCoreFsGitTools(server, ctx) {
   const {
     IS_WIN,
@@ -195,11 +356,8 @@ export function registerCoreFsGitTools(server, ctx) {
   // 1. Full filesystem: list
   server.tool(
     "list_dir",
-    "List files and subdirectories in any local directory with exact file sizes (human + bytes) and last-modified timestamps.",
-    {
-      dirPath: z.string().describe("Absolute directory path"),
-      maxEntries: z.number().int().min(1).max(300).optional().default(100)
-    },
+    "List files and subdirectories with sizes and modified timestamps.",
+    LIST_DIR_SCHEMA,
     async ({ dirPath, maxEntries }) => {
       const resolved = resolvePathSafe(dirPath);
       audit("list_dir", resolved);
@@ -232,12 +390,8 @@ export function registerCoreFsGitTools(server, ctx) {
   // 2. Full filesystem: read
   server.tool(
     "read_file",
-    "Read any local text file with optional line range (safely streams oversized >10MB files without OOM; returns helpful vision/stat guidance for images or binary files).",
-    {
-      filePath: z.string().describe("Absolute file path"),
-      startLine: z.number().int().min(1).optional().default(1),
-      endLine: z.number().int().min(1).optional().describe("Inclusive end line (defaults to startLine + 249; must be >= startLine)")
-    },
+    "Read a text file with optional line range (streams >10MB files safely).",
+    READ_FILE_SCHEMA,
     async ({ filePath, startLine, endLine }) => {
       const resolved = resolvePathSafe(filePath);
       const effectiveEndLine = endLine !== undefined ? endLine : (startLine + 249);
@@ -274,16 +428,11 @@ export function registerCoreFsGitTools(server, ctx) {
     }
   );
 
-  // 3. Full filesystem: write (with idempotency receipt & duplicate-append protection)
+  // 3. Full filesystem: write
   server.tool(
     "write_file",
-    "Create or overwrite any local text file (creates parent directories automatically). Includes SHA-256 receipt logging and automatic 60s duplicate-append protection (or explicit idempotencyKey).",
-    {
-      filePath: z.string().describe("Absolute file path"),
-      content: z.string().describe("Full UTF-8 content to write"),
-      append: z.boolean().optional().default(false),
-      idempotencyKey: z.string().optional().describe("Optional caller-supplied deduplication key to prevent accidental double-writes on network retry")
-    },
+    "Create, overwrite, or append a UTF-8 file with SHA-256 receipt & retry deduplication.",
+    WRITE_FILE_SCHEMA,
     async ({ filePath, content, append, idempotencyKey }) => {
       const resolved = resolvePathSafe(filePath);
       audit("write_file", { resolved, len: content.length, append, ...(idempotencyKey ? { idempotencyKey } : {}) });
@@ -350,17 +499,11 @@ export function registerCoreFsGitTools(server, ctx) {
     }
   );
 
-  // 4. Local shell execution (Windows PowerShell via UTF-16LE -EncodedCommand)
+  // 4. Local shell execution
   server.tool(
     "run_shell",
-    "Execute a PowerShell command on Windows (UTF-16LE -EncodedCommand). For Node.js or Python code, prefer run_script. Set asyncMode=true for long-running builds/scripts.",
-    {
-      command: z.string().describe("PowerShell command to execute"),
-      cwd: z.string().optional().describe("Working directory"),
-      asyncMode: z.boolean().optional().default(false),
-      timeoutSec: z.number().int().min(5).max(60).optional().default(30).describe("Sync timeout in seconds (5-60, default 30)"),
-      asyncTimeoutSec: z.number().int().min(0).max(3600).optional().default(0).describe("Optional max runtime for asyncMode=true (0 = no auto-timeout)")
-    },
+    "Run a PowerShell command (UTF-16LE -EncodedCommand). Prefer run_script for Node/Python; use asyncMode=true for long jobs.",
+    RUN_SHELL_SCHEMA,
     async ({ command, cwd, asyncMode, timeoutSec, asyncTimeoutSec }, extra) => {
       const resolvedCwd = resolvePathSafe(cwd || getEffectiveDefaultCwd());
       audit("run_shell", { cwd: resolvedCwd, asyncMode, command: command.slice(0, 300) });
@@ -401,19 +544,11 @@ export function registerCoreFsGitTools(server, ctx) {
     }
   );
 
-  // 5. Native Node.js / Python script execution without any shell quoting layer
+  // 5. Native Node.js / Python script execution
   server.tool(
     "run_script",
-    "Execute Node.js or Python source code directly via a temporary UTF-8 script file with zero PowerShell/cmd quote stripping. Supports args, CJS (.cjs) or ESM (.mjs) for Node, UTF-8 I/O for Python, and sync or async execution.",
-    {
-      runtime: z.enum(["node", "python"]).describe("Target script runtime: 'node' or 'python'"),
-      code: z.string().min(1).describe("Full UTF-8 script source code"),
-      args: z.array(z.string()).optional().default([]).describe("Optional CLI arguments passed to the script"),
-      cwd: z.string().optional().describe("Working directory"),
-      esm: z.boolean().optional().default(false).describe("For runtime='node': run as ES module (.mjs) instead of CommonJS (.cjs)"),
-      asyncMode: z.boolean().optional().default(false).describe("Run asynchronously and return taskId"),
-      timeoutSec: z.number().int().min(5).max(120).optional().default(30).describe("Timeout in seconds (5-120, default 30)")
-    },
+    "Run Node.js or Python code directly via temp UTF-8 file (zero shell quoting issues).",
+    RUN_SCRIPT_SCHEMA,
     async ({ runtime, code, args, cwd, esm, asyncMode, timeoutSec }, extra) => {
       const resolvedCwd = resolvePathSafe(cwd || getEffectiveDefaultCwd());
       audit("run_script", { runtime, cwd: resolvedCwd, esm, asyncMode, argCount: args.length, codeLen: code.length });
@@ -480,21 +615,11 @@ export function registerCoreFsGitTools(server, ctx) {
     }
   );
 
-  // 6. Surgical edit_file (preserves CRLF/LF and UTF-8 BOM, supports fuzzyMatch, dryRun, returnDiff & idempotency receipts)
+  // 6. Surgical edit_file
   server.tool(
     "edit_file",
-    "Perform substring replacement in a local text file while preserving CRLF/LF and UTF-8 BOM. Auto-backs up to .bak, supports unique indentation-tolerant fuzzyMatch fallback (default true), dryRun preview, returnDiff compact Unified Diff, replaceAll, and optional idempotencyKey.",
-    {
-      filePath: z.string().describe("Absolute file path"),
-      target: z.string().describe("Text block to replace"),
-      replacement: z.string().describe("Replacement text"),
-      replaceAll: z.boolean().optional().default(false).describe("Replace all occurrences (default false; errors if target matches >1 time)"),
-      dryRun: z.boolean().optional().default(false).describe("If true, validate match count and byte diff without modifying the file"),
-      fuzzyMatch: z.boolean().optional().default(true).describe("If exact match fails and replaceAll=false, allow unique trimmed-whitespace block match while preserving real indentation (default true)"),
-      returnDiff: z.boolean().optional().default(false).describe("If true, include compact Unified Diff of the change"),
-      expectedSha256: z.string().optional().describe("Optional expected SHA-256 hex of the file before editing (aborts with conflict if file changed on disk)"),
-      idempotencyKey: z.string().optional().describe("Optional deduplication key to avoid repeating edits on retry")
-    },
+    "Replace a substring in a file preserving CRLF/LF & BOM, with backup, fuzzyMatch, dryRun & optional diff.",
+    EDIT_FILE_SCHEMA,
     async ({ filePath, target, replacement, replaceAll, dryRun, fuzzyMatch, returnDiff, expectedSha256, idempotencyKey }) => {
       const resolved = resolvePathSafe(filePath);
       audit("edit_file", { resolved, replaceAll, dryRun, fuzzyMatch, returnDiff, targetLen: target.length, repLen: replacement.length });
@@ -557,16 +682,11 @@ export function registerCoreFsGitTools(server, ctx) {
     }
   );
 
-  // 7. Fast recursive find_files (prefers async rg --files smart scanner when available)
+  // 7. Fast recursive find_files
   server.tool(
     "find_files",
-    "Recursively search for files by wildcard pattern (e.g. '*.ts', '*Main*'). Uses async ripgrep when available and automatically excludes library/, temp/, node_modules/, build/, dist/, _backup/, and .git/.",
-    {
-      rootDir: z.string().describe("Absolute root directory to search"),
-      pattern: z.string().optional().default("*").describe("Wildcard pattern (* and ?), matched against filename or relative path"),
-      maxResults: z.number().int().min(1).max(300).optional().default(100),
-      excludeDirs: z.array(z.string()).optional().default([]).describe("Extra directory names to exclude")
-    },
+    "Recursively find files by wildcard pattern (uses ripgrep when available; skips node_modules/.git/dist).",
+    FIND_FILES_SCHEMA,
     async ({ rootDir, pattern, maxResults, excludeDirs }) => {
       const resolved = resolvePathSafe(rootDir);
       audit("find_files", { resolved, pattern, maxResults });
@@ -589,21 +709,11 @@ export function registerCoreFsGitTools(server, ctx) {
     }
   );
 
-  // 8. High-speed grep_search (ripgrep async streaming + pure Node fallback, supports contextLines & filesOnly)
+  // 8. High-speed grep_search
   server.tool(
     "grep_search",
-    "Search text or regex across project files (uses ripgrep when available, auto-falls back to pure Node.js). If isRegex is omitted and literal search finds 0 matches on a regex-like query (e.g. 'foo|bar'), automatically retries as regex.",
-    {
-      rootDir: z.string().describe("Absolute root directory to search"),
-      query: z.string().describe("Text or regex pattern to find"),
-      isRegex: z.boolean().optional().describe("Treat query as regular expression (explicit false forces literal; omitted auto-retries regex on 0 literal matches for regex-like patterns)"),
-      caseSensitive: z.boolean().optional().default(false),
-      fileGlob: z.string().optional().default("*").describe("Optional filename wildcard filter, e.g. '*.ts' or '*.mjs'"),
-      maxResults: z.number().int().min(1).max(200).optional().default(80),
-      excludeDirs: z.array(z.string()).optional().default([]),
-      contextLines: z.number().int().min(0).max(5).optional().default(0).describe("Optional surrounding context lines (0-5)"),
-      filesOnly: z.boolean().optional().default(false).describe("If true, return matching relative file paths only")
-    },
+    "Search text or regex across files (ripgrep + Node fallback; auto-retries regex if literal finds 0 matches).",
+    GREP_SEARCH_SCHEMA,
     async ({ rootDir, query, isRegex, caseSensitive, fileGlob, maxResults, excludeDirs, contextLines, filesOnly }) => {
       const resolved = resolvePathSafe(rootDir);
       audit("grep_search", { resolved, query, isRegex: isRegex ?? "auto", fileGlob, maxResults, contextLines, filesOnly });
@@ -629,16 +739,11 @@ export function registerCoreFsGitTools(server, ctx) {
     }
   );
 
-  // 9. Read-only git_inspect (status / diff_stat / diff / log, never commits or mutates)
+  // 9. Read-only git_inspect
   server.tool(
     "git_inspect",
-    "Read-only git inspection (status, diff_stat, diff, log). Never modifies git state or commits.",
-    {
-      repoDir: z.string().describe("Absolute path to git repository"),
-      mode: z.enum(["status", "diff_stat", "diff", "log"]).optional().default("status"),
-      filePath: z.string().optional().describe("Optional relative file path for mode='diff'"),
-      limit: z.number().int().min(1).max(50).optional().default(10).describe("Commit count for mode='log'")
-    },
+    "Read-only git inspection (status, diff_stat, diff, log).",
+    GIT_INSPECT_SCHEMA,
     async ({ repoDir, mode, filePath, limit }, extra) => {
       const resolved = resolvePathSafe(repoDir);
       const normGitCmp = (p) => (IS_WIN ? p.toLowerCase() : p);
@@ -691,11 +796,8 @@ export function registerCoreFsGitTools(server, ctx) {
   // 10. Structural code outline
   server.tool(
     "code_outline",
-    "Extract structural outline (classes, functions, methods, headings, JSON keys with line numbers) from a file without reading the whole file. Saves 80-90% context.",
-    {
-      filePath: z.string().describe("Absolute file path"),
-      maxItems: z.number().int().min(10).max(500).optional().default(200)
-    },
+    "Extract structural outline (classes, functions, headings, JSON keys) with line numbers.",
+    CODE_OUTLINE_SCHEMA,
     async ({ filePath, maxItems }) => {
       const resolved = resolvePathSafe(filePath);
       audit("code_outline", { resolved, maxItems });
@@ -711,15 +813,8 @@ export function registerCoreFsGitTools(server, ctx) {
   // 11. Batch read multiple files
   server.tool(
     "batch_read",
-    "Read multiple files or specific line ranges in a single MCP round-trip (up to 10 items, default 16000 chars total with max-min fair per-item quota so early large files never starve later entries).",
-    {
-      items: z.array(z.object({
-        filePath: z.string().describe("Absolute file path"),
-        startLine: z.number().int().min(1).optional().default(1),
-        endLine: z.number().int().min(1).optional()
-      })).min(1).max(10).describe("List of files/ranges to read"),
-      maxTotalChars: z.number().int().min(1000).max(32000).optional().default(16000)
-    },
+    "Read up to 10 files/line ranges in one call with fair per-item char budgeting.",
+    BATCH_READ_SCHEMA,
     async ({ items, maxTotalChars }) => {
       audit("batch_read", { count: items.length, maxTotalChars });
       try {
@@ -731,28 +826,11 @@ export function registerCoreFsGitTools(server, ctx) {
     }
   );
 
-  // 12. Atomic multi-file batch_edit with optional verify, auto-rollback & returnDiff
+  // 12. Atomic multi-file batch_edit
   server.tool(
     "batch_edit",
-    "Apply multiple exact substring replacements across one or more files atomically (validates all edits in memory first; preserves CRLF/LF & UTF-8 BOM). Optional returnDiff and verify command with auto-rollback.",
-    {
-      edits: z.array(z.object({
-        filePath: z.string().describe("Absolute file path"),
-        target: z.string().describe("Exact text block to replace"),
-        replacement: z.string().describe("Replacement text"),
-        replaceAll: z.boolean().optional().default(false),
-        fuzzyMatch: z.boolean().optional().default(true).describe("Allow unique trimmed line-block match when exact match fails (default true; set false for strict exact match)"),
-        expectedSha256: z.string().optional().describe("Optional expected SHA-256 hex before editing")
-      })).min(1).max(20).describe("Ordered list of edits to apply atomically"),
-      dryRun: z.boolean().optional().default(false).describe("Preview validation without writing files"),
-      returnDiff: z.boolean().optional().default(false).describe("If true, attach compact Unified Diff per modified file"),
-      rollbackOnFail: z.boolean().optional().default(false).describe("If verify command exits non-zero, automatically restore all modified files from pre-edit backups"),
-      verify: z.object({
-        command: z.string().describe("PowerShell verification command to run after edits (e.g. 'npm test' or 'node --check server.mjs')"),
-        cwd: z.string().optional().describe("Working directory for verify command"),
-        timeoutSec: z.number().int().min(5).max(55).optional().default(30)
-      }).optional().describe("Optional post-edit verification command (runs only when dryRun=false)")
-    },
+    "Apply atomic multi-file replacements with optional returnDiff, post-edit verify & auto-rollback.",
+    BATCH_EDIT_SCHEMA,
     async ({ edits, dryRun, returnDiff, rollbackOnFail, verify }) => {
       audit("batch_edit", { count: edits.length, dryRun, returnDiff, hasVerify: Boolean(verify), rollbackOnFail });
       try {
@@ -878,19 +956,11 @@ export function registerCoreFsGitTools(server, ctx) {
     }
   );
 
-  // 13. Structured Git write operations (with maxOutputChars truncation)
+  // 13. Structured Git write operations
   server.tool(
     "git_action",
-    "Run structured Git write operations (add, commit, push, pull, stash, checkout, branch) safely via execFile without PowerShell quoting or encoding issues.",
-    {
-      repoDir: z.string().describe("Absolute path to git repository"),
-      action: z.enum(["add", "commit", "push", "pull", "stash", "checkout", "branch"]),
-      paths: z.array(z.string()).optional().describe("File paths for action='add' (defaults to ['-A'])"),
-      message: z.string().optional().describe("Commit or stash message"),
-      remote: z.string().optional().default("origin"),
-      branchName: z.string().optional().describe("Target branch name for push/pull/checkout/branch"),
-      extraArgs: z.array(z.string()).optional().default([])
-    },
+    "Run structured Git mutations (add, commit, push, pull, stash, checkout, branch) safely via execFile.",
+    GIT_ACTION_SCHEMA,
     async ({ repoDir, action, paths, message, remote, branchName, extraArgs }, extra) => {
       const resolved = resolvePathSafe(repoDir);
       audit("git_action", { resolved, action, branchName });
@@ -1073,15 +1143,11 @@ export function registerCoreFsGitTools(server, ctx) {
     }
   );
 
-  // 14. Project diagnostics (tsc --noEmit / eslint / node --check)
+  // 14. Project diagnostics
   server.tool(
     "project_diagnostics",
-    "Run static diagnostics on a project directory (auto-detects tsconfig.json -> tsc --noEmit, eslint, or node --check on JS/MJS files) and return structured error lines.",
-    {
-      projectDir: z.string().describe("Absolute path to project root"),
-      kind: z.enum(["auto", "tsc", "eslint", "node_syntax"]).optional().default("auto"),
-      timeoutSec: z.number().int().min(5).max(55).optional().default(45)
-    },
+    "Run static project diagnostics (auto-detects tsc --noEmit, eslint, or node --check).",
+    PROJECT_DIAGNOSTICS_SCHEMA,
     async ({ projectDir, kind, timeoutSec }) => {
       const resolved = resolvePathSafe(projectDir);
       audit("project_diagnostics", { resolved, kind });
@@ -1094,15 +1160,11 @@ export function registerCoreFsGitTools(server, ctx) {
     }
   );
 
-  // 15. Batch structural outline across up to 40 files
+  // 15. Batch structural outline
   server.tool(
     "batch_outline",
-    "Extract structural code outlines across up to 40 files in one MCP round-trip (capped at maxTotalChars to keep context lean).",
-    {
-      filePaths: z.array(z.string()).min(1).max(40).describe("List of absolute file paths"),
-      maxItemsPerFile: z.number().int().min(5).max(200).optional().default(60),
-      maxTotalChars: z.number().int().min(1000).max(24000).optional().default(16000)
-    },
+    "Extract structural code outlines across up to 40 files in one call.",
+    BATCH_OUTLINE_SCHEMA,
     async ({ filePaths, maxItemsPerFile, maxTotalChars }) => {
       audit("batch_outline", { count: filePaths.length, maxTotalChars });
       try {
@@ -1114,26 +1176,11 @@ export function registerCoreFsGitTools(server, ctx) {
     }
   );
 
-  // 16. Batch read-only search (pack up to 10 grep / find / git queries)
+  // 16. Batch read-only search
   server.tool(
     "batch_search",
-    "Run up to 10 read-only queries (grep, find, git status/diff_stat/log) in a single MCP round-trip, capped at maxTotalChars.",
-    {
-      queries: z.array(z.object({
-        kind: z.enum(["grep", "find", "git"]),
-        rootDir: z.string().describe("Absolute root directory"),
-        query: z.string().optional().describe("Pattern for kind='grep'"),
-        pattern: z.string().optional().describe("Wildcard for kind='find'"),
-        fileGlob: z.string().optional(),
-        isRegex: z.boolean().optional(),
-        caseSensitive: z.boolean().optional(),
-        contextLines: z.number().int().min(0).max(5).optional(),
-        filesOnly: z.boolean().optional(),
-        mode: z.enum(["status", "diff_stat", "log"]).optional().describe("Mode for kind='git'"),
-        maxResults: z.number().int().min(1).max(100).optional()
-      })).min(1).max(10),
-      maxTotalChars: z.number().int().min(1000).max(24000).optional().default(16000)
-    },
+    "Run up to 10 read-only queries (grep, find, git) in a single call.",
+    BATCH_SEARCH_SCHEMA,
     async ({ queries, maxTotalChars }) => {
       audit("batch_search", { count: queries.length, maxTotalChars });
       try {
@@ -1149,19 +1196,11 @@ export function registerCoreFsGitTools(server, ctx) {
     }
   );
 
-  // 17. Parallel verification checks (up to 6 commands concurrently)
+  // 17. Parallel verification checks
   server.tool(
     "run_checks",
-    "Run up to 6 verification commands concurrently (UTF-8 PowerShell) and return a compact pass/fail summary.",
-    {
-      checks: z.array(z.object({
-        name: z.string().optional(),
-        command: z.string().describe("PowerShell command to execute"),
-        cwd: z.string().optional(),
-        timeoutSec: z.number().int().min(5).max(55).optional()
-      })).min(1).max(6),
-      timeoutSec: z.number().int().min(5).max(55).optional().default(45)
-    },
+    "Run up to 6 verification commands concurrently and return pass/fail summary.",
+    RUN_CHECKS_SCHEMA,
     async ({ checks, timeoutSec }) => {
       audit("run_checks", { count: checks.length });
       try {
@@ -1179,11 +1218,8 @@ export function registerCoreFsGitTools(server, ctx) {
   // 18. One-shot project context bootstrap
   server.tool(
     "project_bootstrap",
-    "One-shot project context snapshot: top-level files, git status/recent commits, package.json scripts, AGENTS.md/README.md excerpts, and matching MEMORY.md notes.",
-    {
-      projectDir: z.string().describe("Absolute path to project directory"),
-      maxChars: z.number().int().min(2000).max(24000).optional().default(14000)
-    },
+    "One-shot project snapshot: files, git status/log, package scripts, README/AGENTS excerpts & memory.",
+    PROJECT_BOOTSTRAP_SCHEMA,
     async ({ projectDir, maxChars }) => {
       const resolved = resolvePathSafe(projectDir);
       audit("project_bootstrap", { resolved });

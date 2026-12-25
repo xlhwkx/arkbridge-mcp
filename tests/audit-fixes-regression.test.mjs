@@ -15,12 +15,11 @@ import {
   assertSafeRegex,
   validateToolPathArgs
 } from "../hub/security-core.mjs";
-import { validatePolicyPatch } from "../hub/lib/openapi-bridge.mjs";
+import { validatePolicyPatch } from "../hub/core/policy-utils.mjs";
 import { sanitizeChildEnv } from "../hub/mcp-hub.mjs";
 import { findFilesSafe, grepSearchSafe, fsManageSafe } from "../hub/local-tools.mjs";
 import { createOAuth2Manager } from "../hub/oauth2.mjs";
 import { normalizeToolGroups, isToolEnabledForGroups } from "../hub/tools/tool-groups.mjs";
-import { runDoctor } from "../hub/doctor.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
@@ -267,10 +266,6 @@ test("v2.10.2 hardening: mixed-slash UNC, \\\\?\\ prefix, parent sensitive dirs,
     evaluateToolPolicy("browser_devtools", { action: "lighthouse_audit", args: {} }, { readOnlyMode: true }).allowed,
     false
   );
-  assert.equal(
-    evaluateToolPolicy("desktop_window_control", { action: "replay_trajectory", args: {} }, { disableShell: true }).allowed,
-    false
-  );
 });
 
 test("v2.10.2 hardening: tool-groups fail-closed on invalid/none, recursive search & fs_manage parent guard", () => {
@@ -345,11 +340,6 @@ test("v2.10.2 hardening: OAuth2 CSP allows approved redirect origin, notifyDeskt
 
     const storageSrc = fs.readFileSync(path.join(REPO_ROOT, "hub", "lib", "storage-memory.mjs"), "utf8");
     assert.ok(storageSrc.includes("$env:HUB_NOTIFY_TITLE") && storageSrc.includes("$env:HUB_NOTIFY_MSG"));
-
-    fs.writeFileSync(path.join(tmpDir, "config.json"), "null", "utf8");
-    const doc = await runDoctor({ dataDir: tmpDir, rootDir: tmpDir });
-    assert.equal(doc.ok, false);
-    assert.ok(Array.isArray(doc.checks));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

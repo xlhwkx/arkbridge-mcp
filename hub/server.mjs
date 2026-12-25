@@ -4,12 +4,12 @@ import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import util from "node:util";
 import crypto from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { configureCuaBridge, callCuaTool, getCuaStatus, closeCuaBridge } from "./cua-bridge.mjs";
 import { configureDevtoolsBridge, callDevtoolsTool, getDevtoolsStatus, closeDevtoolsBridge, reconnectDevtoolsBridge } from "./devtools-bridge.mjs";
 import {
   visionInspectGemini, detectProxyUrl, compactLogSafe, localMemorySafe,
@@ -24,7 +24,7 @@ import {
 } from "./security-core.mjs";
 import { createOAuth2Manager } from "./oauth2.mjs";
 import { startAdminConsole } from "./admin-console.mjs";
-import { ALL_TOOL_GROUP_NAMES, TOOL_GROUPS, normalizeToolGroups, isToolEnabledForGroups, getToolGroup } from "./tools/tool-groups.mjs";
+import { ALL_TOOL_GROUP_NAMES, normalizeToolGroups, isToolEnabledForGroups, getToolGroup } from "./tools/tool-groups.mjs";
 import { registerCoreFsGitTools, readTailLinesSafe } from "./tools/core-fs-git-tools.mjs";
 import { registerDesktopTools } from "./tools/desktop-tools.mjs";
 import { registerBrowserTools } from "./tools/browser-tools.mjs";
@@ -34,26 +34,26 @@ import { registerPipelineTools } from "./tools/pipeline-tools.mjs";
 import { registerTerminalTools } from "./tools/terminal-tools.mjs";
 import { execFileAsync, execPowershellAsync, killProcessTreeBestEffort } from "./lib/exec-utils.mjs";
 import { createTerminalSessionManager } from "./lib/terminal-sessions.mjs";
-import { suggestClosestTools, computeToolMetrics, validatePolicyPatch, applyCorsHeaders, buildOpenApiSpec } from "./lib/openapi-bridge.mjs";
+import { suggestClosestTools, applyCorsHeaders } from "./core/policy-utils.mjs";
 import {
   IS_WIN, DEVTOOLS_CONFIG_KEYS, maskSecretPath, resolveEffectiveAuthMode,
   timingSafeEqualStr, deriveOAuthClientBucketId, createAuthRateLimiter,
   sendCompressedJson, attachMcpResponseCompression, readJsonBody,
-  getUpdateStatus as buildUpdateStatus, collapseTextBlocks, injectSharedMemoryNote,
-  resolveSpecToolGroups, getClientsStateFromConfig, createConfigStore
+  collapseTextBlocks, injectSharedMemoryNote, createConfigStore
 } from "./core/config-store.mjs";
 import { createWin32WorkerClient, IDEMPOTENT_WIN32_ACTIONS } from "./core/win32-worker-client.mjs";
-import { createTaskEngine, createLiveTelemetry } from "./core/task-engine.mjs";
+import { createTaskEngine, createLiveTelemetry, isPidAlive } from "./core/task-engine.mjs";
+import { createTunnelSupervisor } from "./core/tunnel-supervisor.mjs";
 
 const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
-let HUB_VERSION = "3.0.0";
+let HUB_VERSION = "4.0.0";
 try {
   const pkgJson = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8").replace(/^\uFEFF/, ""));
   if (pkgJson?.version) HUB_VERSION = String(pkgJson.version);
 } catch {}
 
 const IS_STDIO_MODE = process.argv.includes("--stdio") || process.env.MCP_TRANSPORT === "stdio";
-const PRIVATE_REPO_URL = "https://github.com/xlhwkx/gemini-local-master-hub";
+const WITH_TUNNEL = !IS_STDIO_MODE && (process.argv.includes("--with-tunnel") || process.env.GEMINI_HUB_WITH_TUNNEL === "1");
 const USER_HOME = process.env.USERPROFILE || process.env.HOME || os.homedir() || "";
 const LOCAL_APPDATA = process.env.LOCALAPPDATA || path.join(USER_HOME, "AppData", "Local");
 const IS_NPM_PKG = ROOT_DIR.split(path.sep).includes("node_modules");
@@ -69,6 +69,7 @@ const AUDIT_LOG = path.join(DATA_DIR, "audit.log");
 const AUDIT_JSONL_PATH = path.join(DATA_DIR, "audit.jsonl");
 const BRAIN_DIR = path.join(USER_HOME, ".gemini", "antigravity", "brain");
 const SPILL_DIR = path.join(TMP_CAPTURES_DIR, "spills");
+const DAEMON_LOCK_FILE = path.join(DATA_DIR, "hub-daemon.lock");
 const EADDRINUSE_EXIT_CODE = 42;
 const WIN32_DESKTOP_SCRIPT = path.join(ROOT_DIR, "win32-desktop.ps1");
 
@@ -76,6 +77,66 @@ fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(TASKS_DIR, { recursive: true });
 fs.mkdirSync(TMP_CAPTURES_DIR, { recursive: true });
 configureEditBackupDir(path.join(DATA_DIR, "edit_backups"));
+
+// ---- Optional 5MB x 3 internal rotating log writer (--log-file=<path> or GEMINI_HUB_LOG_FILE) ----
+function resolveLogFileArg() {
+  const eq = process.argv.find((a) => typeof a === "string" && a.startsWith("--log-file="));
+  if (eq) return eq.slice("--log-file=".length).trim();
+  const idx = process.argv.indexOf("--log-file");
+  if (idx !== -1 && idx + 1 < process.argv.length) return String(process.argv[idx + 1] || "").trim();
+  return String(process.env.GEMINI_HUB_LOG_FILE || "").trim();
+}
+
+function createRotatingLogWriter(filePath, maxBytes = 5 * 1024 * 1024, maxBackups = 3) {
+  if (!filePath) return null;
+  const resolved = path.resolve(filePath);
+  try { fs.mkdirSync(path.dirname(resolved), { recursive: true }); } catch {}
+  let approxBytes = 0;
+  try { approxBytes = fs.statSync(resolved).size; } catch { approxBytes = 0; }
+  return (text) => {
+    if (!text) return;
+    const chunk = String(text);
+    const bytes = Buffer.byteLength(chunk, "utf8");
+    if (approxBytes + bytes > maxBytes) {
+      try {
+        for (let i = maxBackups; i >= 1; i--) {
+          const src = i === 1 ? resolved : `${resolved}.${i - 1}`;
+          const dst = `${resolved}.${i}`;
+          if (fs.existsSync(src)) {
+            try { fs.rmSync(dst, { force: true }); } catch {}
+            try { fs.renameSync(src, dst); } catch {}
+          }
+        }
+      } catch {}
+      approxBytes = 0;
+    }
+    try {
+      fs.appendFileSync(resolved, chunk, "utf8");
+      approxBytes += bytes;
+    } catch {}
+  };
+}
+
+const appendRotatedLog = IS_STDIO_MODE ? null : createRotatingLogWriter(resolveLogFileArg());
+if (appendRotatedLog) {
+  const origLog = console.log.bind(console);
+  const origErr = console.error.bind(console);
+  const tsNow = () => {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, "0");
+    return `[${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}]`;
+  };
+  console.log = (...args) => {
+    const ts = tsNow();
+    origLog(ts, ...args);
+    appendRotatedLog(`${ts} ${util.format(...args)}\n`);
+  };
+  console.error = (...args) => {
+    const ts = tsNow();
+    origErr(ts, ...args);
+    appendRotatedLog(`${ts} ${util.format(...args)}\n`);
+  };
+}
 
 function canUseWin32DesktopFallback() {
   return IS_WIN && fs.existsSync(WIN32_DESKTOP_SCRIPT);
@@ -87,8 +148,7 @@ const {
 } = createWin32WorkerClient({
   win32Script: WIN32_DESKTOP_SCRIPT,
   tmpCapturesDir: TMP_CAPTURES_DIR,
-  getCuaStatus,
-  callCuaTool,
+  dataDir: DATA_DIR,
   canUseWin32DesktopFallback
 });
 
@@ -96,11 +156,10 @@ const toolsListCache = new Map();
 const MAX_TOOLS_LIST_CACHE = 64;
 let mcpHub = null;
 let adminConsoleHandle = null;
+let telemetry = null;
+let daemonLockOwned = false;
 
 function reconfigureBridgesFromConfig(cfg, prevCfg = null) {
-  if (!prevCfg || prevCfg.cuaDriverPath !== cfg.cuaDriverPath || prevCfg.cuaSocketPath !== cfg.cuaSocketPath) {
-    configureCuaBridge(cfg.cuaDriverPath, cfg.cuaSocketPath);
-  }
   if (!prevCfg || DEVTOOLS_CONFIG_KEYS.some((k) => prevCfg[k] !== cfg[k])) {
     configureDevtoolsBridge({
       scriptPath: cfg.chromeDevtoolsScript || "",
@@ -129,6 +188,16 @@ const configStore = createConfigStore({
   onConfigChanged: (nextCfg, prevCfg) => {
     toolsListCache.clear();
     reconfigureBridgesFromConfig(nextCfg, prevCfg);
+  },
+  onPolicyUpdated: (cfg) => {
+    telemetry?.emitLiveEvent("policy_update", {
+      pauseWrites: Boolean(cfg.pauseWrites),
+      securityProfile: cfg.securityProfile || "power",
+      allowAllPaths: Boolean(cfg.allowAllPaths),
+      allowedRoots: Array.isArray(cfg.allowedRoots) ? cfg.allowedRoots : [],
+      authMode: resolveEffectiveAuthMode(cfg),
+      tunnelMode: cfg.tunnelMode || ""
+    });
   },
   onPauseWritesEnabled: (cfg) => {
     if (!IS_STDIO_MODE && cfg.desktopNotifications !== false) {
@@ -173,6 +242,26 @@ const oauth2 = createOAuth2Manager({
     auditLogger.log(tool, detail, meta);
     if (!IS_STDIO_MODE && config.desktopNotifications !== false && (tool === "oauth_authorize_page" || tool === "oauth_token_issued")) {
       notifyDesktop("Gemini Hub OAuth 2.1", `OAuth event: ${tool}`);
+    }
+  }
+});
+const tunnelSupervisor = createTunnelSupervisor({
+  dataDir: DATA_DIR,
+  rootDir: ROOT_DIR,
+  getConfig: () => configStore.getConfig(),
+  argv: process.argv,
+  onStatusChange: (status) => telemetry?.emitLiveEvent("tunnel_status", status),
+  onLog: (level, text) => {
+    if (level === "raw-out") {
+      if (appendRotatedLog) appendRotatedLog(text);
+      else process.stdout.write(text);
+    } else if (level === "raw-err") {
+      if (appendRotatedLog) appendRotatedLog(text);
+      else process.stderr.write(text);
+    } else if (level === "error") {
+      console.error(text);
+    } else {
+      console.log(text);
     }
   }
 });
@@ -229,15 +318,12 @@ function formatReadFileRangeOutput(res) {
   return { rangeNote, out };
 }
 
-const getUpdateStatus = () => buildUpdateStatus(HUB_VERSION, PRIVATE_REPO_URL);
-
 function audit(tool, detail, meta = {}) {
   const activeCall = mcpCallContext.getStore();
   if (activeCall && activeCall.toolName === tool) { activeCall.detail = detail; return null; }
   return auditLogger.log(tool, detail, meta);
 }
 
-let telemetry = null;
 const taskEngine = createTaskEngine({
   tasksDir: TASKS_DIR,
   spillDir: SPILL_DIR,
@@ -250,6 +336,7 @@ const taskEngine = createTaskEngine({
   isSensitivePathSafe,
   getCallStore: () => mcpCallContext.getStore(),
   emitLiveEvent: (t, p) => telemetry?.emitLiveEvent(t, p),
+  onCallProgress: (callId, tail) => telemetry?.recordCallProgress(callId, tail),
   detectProxyUrl,
   execFileAsync
 });
@@ -261,19 +348,21 @@ const {
   buildAgentRegistry, collectLocalSkills, launchAntigravityTask, launchGeminiCliTask
 } = taskEngine;
 
+const onClientActivity = (id, ev, tn) => adminConsoleHandle?.notifyClientActivity?.(id, ev, tn);
+
 telemetry = createLiveTelemetry({
   dataDir: DATA_DIR,
   getConfig: () => configStore.getConfig(),
   resourceLocker,
   listLiveTasks,
   buildAgentRegistry,
-  getCuaStatus,
   getDevtoolsStatus,
   canUseWin32DesktopFallback,
   idempotentWin32Count: IDEMPOTENT_WIN32_ACTIONS.size,
   resolveRipgrepPath,
   mcpHub,
-  onClientActivity: (id, ev, tn) => adminConsoleHandle?.notifyClientActivity?.(id, ev, tn)
+  getTunnelStatus: () => tunnelSupervisor.getStatus(),
+  onClientActivity
 });
 
 reconcileOrphanedTasks();
@@ -306,7 +395,7 @@ function getExtToolsSignature() {
   try {
     const direct = mcpHub.getDirectTools();
     if (!Array.isArray(direct) || !direct.length) return "0";
-    return direct.map((t) => `${t.serverId || ""}:${t.name || ""}:${t.description?.length || 0}`).join(";");
+    return direct.map((t) => `${t.server || ""}:${t.mcpName || t.tool || ""}:${t.description?.length || 0}`).join(";");
   } catch {
     return "0";
   }
@@ -329,6 +418,17 @@ function summarizeToolHandoff(toolName, args = {}) {
   if (toolName === "dispatch_antigravity" || toolName === "dispatch_gemini_cli") return `cwd=${args?.workspaceDir || args?.cwd || DEFAULT_CWD} prompt="${String(args?.prompt || "").slice(0, 70)}"`;
   if (toolName === "local_memory" && action === "append") return `appended shared note (${String(args?.entry || "").slice(0, 80)})`;
   return null;
+}
+
+function extractFirstNonEmptyLine(result, maxLen = 160) {
+  if (!Array.isArray(result?.content)) return "";
+  for (const block of result.content) {
+    if (block?.type === "text" && typeof block.text === "string" && block.text.trim()) {
+      const line = block.text.split(/\r?\n/).map((l) => l.trim()).find(Boolean) || "";
+      if (line) return line.length > maxLen ? line.slice(0, maxLen - 1) + "…" : line;
+    }
+  }
+  return "";
 }
 
 function createMcpServer(requestContext = {}) {
@@ -367,7 +467,7 @@ function createMcpServer(requestContext = {}) {
     { name: "gemini-local-master-hub", version: HUB_VERSION },
     {
       instructions:
-        "Tool routing policy: Prefer dedicated local tools (system_inspect, find_files, grep_search, batch_search, read_file, batch_read, code_outline, write_file, edit_file, batch_edit, fs_manage, run_script, run_checks, git_inspect, git_action, mcp_hub, etc.) and single-call multi-step run_pipeline over run_shell. Remote MCP timeout guard: When waiting on long-running or CPU-heavy background tasks, keep wait_task maxWaitSec within 10-15s (avoid >=45s blocking calls over remote MCP), or poll with get_task_status."
+        "Prefer dedicated local tools (system_inspect, find_files, grep_search, batch_search, read_file, batch_read, code_outline, write_file, edit_file, batch_edit, fs_manage, run_script, run_checks, git_inspect, git_action, mcp_hub, run_pipeline) over run_shell. Keep wait_task maxWaitSec within 10-15s over remote MCP."
     }
   );
   const _origRegisterTool = server.tool.bind(server);
@@ -416,8 +516,6 @@ function createMcpServer(requestContext = {}) {
     supportsWindowsSandbox,
     isValidTaskId,
     detectProxyUrl,
-    callCuaTool,
-    getCuaStatus,
     canUseWin32DesktopFallback,
     runWin32DesktopFallback,
     runWin32WorkerAction,
@@ -519,7 +617,7 @@ function createMcpServer(requestContext = {}) {
     if (!registeredToolNames.includes(toolName)) {
       const isKnownHubTool = Boolean(getToolGroup(toolName));
       if (isKnownHubTool && !isToolAllowedForRequest(toolName)) {
-        const msg = `[Permission denied] Tool "${toolName}" is not enabled for client "${requestClientId}". Enable it in the Permission Center to allow access.`;
+        const msg = `[Permission denied] Tool "${toolName}" is not enabled in current toolGroups.`;
         auditLogger.log(toolName, { blocked: msg, clientId: requestClientId }, { ok: false, durationMs: Date.now() - t0, blockedBy: "client_permission", principal: requestPrincipal });
         return { content: [{ type: "text", text: msg }], isError: true };
       }
@@ -529,7 +627,7 @@ function createMcpServer(requestContext = {}) {
       return { content: [{ type: "text", text: msg }], isError: true };
     }
     if (!isToolAllowedForRequest(toolName)) {
-      const msg = `[Permission denied] Tool "${toolName}" is not enabled for client "${requestClientId}". Enable it in the Permission Center to allow access.`;
+      const msg = `[Permission denied] Tool "${toolName}" is not enabled in current toolGroups.`;
       auditLogger.log(toolName, { blocked: msg, clientId: requestClientId }, { ok: false, durationMs: Date.now() - t0, blockedBy: "client_permission", principal: requestPrincipal });
       return { content: [{ type: "text", text: msg }], isError: true };
     }
@@ -551,6 +649,7 @@ function createMcpServer(requestContext = {}) {
       auditLogger.log(toolName, { lockSlot, owner: lockLease.owner, ownerTool: lockLease.ownerTool }, { ok: false, durationMs: Date.now() - t0, blockedBy: "resource_lock", principal: requestPrincipal });
       return { content: [{ type: "text", text: lockLease.message }], isError: true };
     }
+    if (lockSlot) telemetry.emitLiveEvent("locks_update", { activeLocks: resourceLocker.getLocks() });
 
     const callId = `c_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
     const argsSummary = telemetry.summarizeLiveArgs(toolName, toolArgs);
@@ -566,18 +665,32 @@ function createMcpServer(requestContext = {}) {
         : await mcpCallContext.run(callCtx, () => origCall(request, extra));
     } catch (err) {
       const durationMs = Date.now() - t0;
-      telemetry.recordCallEnd({ callId, clientId: requestClientId, principal: requestPrincipal, toolName, argsSummary, ok: false, durationMs });
+      const errMsg = String(err?.message || err).slice(0, 160);
+      telemetry.recordCallEnd({ callId, clientId: requestClientId, principal: requestPrincipal, toolName, argsSummary, ok: false, durationMs, errorSummary: errMsg, resultSummary: "" });
       auditLogger.log(toolName, callCtx.detail ?? { argKeys: Object.keys(toolArgs).slice(0, 12), error: String(err?.message || err).slice(0, 300) }, { ok: false, durationMs, redactedCount: 0, principal: requestPrincipal });
       throw err;
     } finally {
       lockLease.release();
+      if (lockSlot) telemetry.emitLiveEvent("locks_update", { activeLocks: resourceLocker.getLocks() });
     }
 
     const shieldOn = config.secretShield !== false;
     const { result, redactedCount } = redactMcpToolResult(rawRes, { enabled: shieldOn });
     const durationMs = Date.now() - t0;
     const callOk = !result?.isError;
-    telemetry.recordCallEnd({ callId, clientId: requestClientId, principal: requestPrincipal, toolName, argsSummary, ok: callOk, durationMs, redactedCount });
+    const firstLine = extractFirstNonEmptyLine(result, 160);
+    telemetry.recordCallEnd({
+      callId,
+      clientId: requestClientId,
+      principal: requestPrincipal,
+      toolName,
+      argsSummary,
+      ok: callOk,
+      durationMs,
+      redactedCount,
+      errorSummary: callOk ? "" : firstLine,
+      resultSummary: callOk ? firstLine : ""
+    });
     auditLogger.log(toolName, callCtx.detail ?? { argKeys: Object.keys(toolArgs).slice(0, 12) }, { ok: callOk, durationMs, redactedCount, principal: requestPrincipal });
 
     collapseTextBlocks(result);
@@ -615,63 +728,39 @@ const authRateLimiter = createAuthRateLimiter();
 
 function resolveAuthorizedClient(req, pathname) {
   const authHeader = req.headers["authorization"] || "";
-  const clientPaths = (config.clientPaths && typeof config.clientPaths === "object") ? config.clientPaths : null;
-  let matched = null;
-  let pathMatchedAnyClient = false;
-
-  if (clientPaths) {
-    for (const [rawId, entry] of Object.entries(clientPaths)) {
-      const clientId = String(rawId || "").trim();
-      if (!clientId) continue;
-      const clientPath = typeof entry === "string" ? entry : (entry && typeof entry.path === "string" ? entry.path : "");
-      if (!clientPath) continue;
-      const pathOk = timingSafeEqualStr(pathname, clientPath);
-      if (pathOk) pathMatchedAnyClient = true;
-      if (pathOk && !matched) {
-        const expectedBearer = (typeof entry === "object" && entry?.bearerToken) ? entry.bearerToken : config.bearerToken;
-        const needBearer = (typeof entry === "object" && typeof entry?.requireBearerHeader === "boolean")
-          ? entry.requireBearerHeader
-          : Boolean(config.requireBearerHeader);
-        if (!needBearer || timingSafeEqualStr(authHeader, `Bearer ${expectedBearer}`)) {
-          const isObj = typeof entry === "object" && entry !== null;
-          const expMs = isObj && entry.expiresAt ? Date.parse(entry.expiresAt) : NaN;
-          const isExpired = Number.isFinite(expMs) && expMs <= Date.now();
-          if (isExpired) {
-            matched = {
-              authorized: false,
-              clientId,
-              principal: `client:${clientId}`,
-              policyOverrides: {},
-              expired: true
-            };
-          } else {
-            matched = {
-              authorized: true,
-              clientId,
-              principal: `client:${clientId}`,
-              policyOverrides: isObj ? {
-                readOnlyMode: Boolean(entry.readOnlyMode),
-                disableShell: Boolean(entry.disableShell),
-                ...(entry.securityProfile ? { securityProfile: String(entry.securityProfile) } : {}),
-                ...(entry.pauseWrites !== undefined ? { pauseWrites: Boolean(entry.pauseWrites) } : {}),
-                ...(Array.isArray(entry.enabledToolGroups) ? { enabledToolGroups: entry.enabledToolGroups } : {}),
-                ...(Array.isArray(entry.enabledTools) ? { enabledTools: entry.enabledTools } : {}),
-                ...(Array.isArray(entry.allowedRoots) ? { allowedRoots: entry.allowedRoots } : {})
-              } : {}
-            };
-          }
-        }
-      }
-    }
-  }
-  if (matched) return matched;
-  if (pathMatchedAnyClient) return { authorized: false, clientId: null, principal: null, policyOverrides: {} };
   if (timingSafeEqualStr(pathname, config.secretPath)) {
     if (!config.requireBearerHeader || timingSafeEqualStr(authHeader, `Bearer ${config.bearerToken}`)) {
       return { authorized: true, clientId: "legacy", principal: "legacy:secretPath", policyOverrides: {} };
     }
   }
   return { authorized: false, clientId: null, principal: null, policyOverrides: {} };
+}
+
+function getEndpoints() {
+  const cfg = configStore.getConfig();
+  const listenPort = cfg.port || 28790;
+  const tStatus = tunnelSupervisor.getStatus();
+  let baseOrigin = `http://127.0.0.1:${listenPort}`;
+  if (tStatus.mode !== "local" && tStatus.mode !== "none") {
+    if (tStatus.publicDomain) {
+      baseOrigin = `https://${tStatus.publicDomain}`;
+    } else {
+      const urlFile = path.join(DATA_DIR, "current-public-url.txt");
+      if (fs.existsSync(urlFile)) {
+        try {
+          const raw = fs.readFileSync(urlFile, "utf8").trim();
+          if (raw) baseOrigin = new URL(raw).origin;
+        } catch {}
+      }
+    }
+  }
+  return {
+    baseOrigin,
+    oauthUrl: `${baseOrigin}/mcp`,
+    legacyMasked: `${baseOrigin}${maskSecretPath(cfg.secretPath)}`,
+    legacyFull: `${baseOrigin}${cfg.secretPath || ""}`,
+    localUrl: `http://127.0.0.1:${listenPort}${cfg.secretPath || ""}`
+  };
 }
 
 const httpServer = http.createServer(async (req, res) => {
@@ -710,8 +799,8 @@ const httpServer = http.createServer(async (req, res) => {
       readOnlyMode: Boolean(config.readOnlyMode), disableShell: Boolean(config.disableShell),
       securityProfile: config.securityProfile || "power", pauseWrites: Boolean(config.pauseWrites),
       enabledToolGroups: normalizeToolGroups(config.enabledToolGroups) || ALL_TOOL_GROUP_NAMES,
-      cuaSocket: getCuaStatus().attachedSocket || null, win32DesktopFallback: canUseWin32DesktopFallback(),
-      multiClientCount: (config.clientPaths && typeof config.clientPaths === "object") ? Object.keys(config.clientPaths).length : 0,
+      win32DesktopFallback: canUseWin32DesktopFallback(),
+      tunnel: tunnelSupervisor.getStatus(),
       sharedMemorySync: config.sharedMemorySync !== false, activeLocks: resourceLocker.getLocks(),
       adminPort: config.disableAdminConsole ? null : (config.adminPort || (mcpPort + 1))
     }));
@@ -746,28 +835,11 @@ const httpServer = http.createServer(async (req, res) => {
     }
   }
 
-  let effectivePathname = url.pathname;
-  let openApiSubRoute = null;
-  if (effectivePathname.endsWith("/openapi.json") && effectivePathname.length > "/openapi.json".length) {
-    effectivePathname = effectivePathname.slice(0, -"/openapi.json".length);
-    openApiSubRoute = { kind: "spec" };
-  } else {
-    const restIdx = effectivePathname.lastIndexOf("/rest/");
-    if (restIdx > 0) {
-      let restTool = "";
-      try { restTool = decodeURIComponent(effectivePathname.slice(restIdx + "/rest/".length).trim()); } catch {}
-      if (restTool && /^[a-zA-Z0-9._-]{1,80}$/.test(restTool)) {
-        effectivePathname = effectivePathname.slice(0, restIdx);
-        openApiSubRoute = { kind: "call", toolName: restTool };
-      }
-    }
-  }
-
   let requestPrincipal = null;
   let requestClientId = "legacy";
   let requestPolicyOverrides = {};
-  if (authMode === "oauth2" || (authMode === "dual" && effectivePathname === "/mcp")) {
-    if (effectivePathname === "/mcp") {
+  if (authMode === "oauth2" || (authMode === "dual" && url.pathname === "/mcp")) {
+    if (url.pathname === "/mcp") {
       const oauthCheck = oauth2.verifyBearerToken(req.headers["authorization"]);
       if (!oauthCheck.ok) {
         authRateLimiter.recordFailure(clientIp);
@@ -784,97 +856,16 @@ const httpServer = http.createServer(async (req, res) => {
       return;
     }
   } else {
-    const authRes = resolveAuthorizedClient(req, effectivePathname);
+    const authRes = resolveAuthorizedClient(req, url.pathname);
     if (!authRes.authorized) {
-      if (authRes.expired) auditLogger.log("client_expired", { clientId: authRes.clientId }, { ok: false, blockedBy: "client_expired", principal: authRes.principal });
       const limited = authRateLimiter.recordFailure(clientIp);
       res.writeHead(limited ? 429 : 403, limited ? { "Content-Type": "application/json", "Retry-After": "60" } : { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: limited ? "Too Many Requests" : (authRes.expired ? "Client credential expired" : "Forbidden") }));
+      res.end(JSON.stringify({ error: limited ? "Too Many Requests" : "Forbidden" }));
       return;
     }
     requestPrincipal = authRes.principal;
     requestClientId = authRes.clientId;
     requestPolicyOverrides = authRes.policyOverrides;
-  }
-
-  if (openApiSubRoute?.kind === "spec" && req.method === "GET") {
-    const { specOverrides, emptyIntersection } = resolveSpecToolGroups(configStore.getConfig(), requestPolicyOverrides, url.searchParams.get("groups"));
-    const server = createMcpServer({ principal: requestPrincipal, clientId: requestClientId, policyOverrides: specOverrides });
-    try {
-      const listHandler = server.server?._requestHandlers?.get("tools/list");
-      const listRes = emptyIntersection ? { tools: [] } : (typeof listHandler === "function" ? await listHandler({ method: "tools/list", params: {} }, {}) : { tools: [] });
-      const rawHost = String(req.headers.host || "").split(",")[0].trim();
-      const configuredPublicDomain = String(config.publicDomain || "").trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
-      const validPublicDomain = configuredPublicDomain && configuredPublicDomain.toLowerCase() !== "mcp.example.com" ? configuredPublicDomain : "";
-      const isValidHostSyntax = rawHost && !/[\s/\\@]/.test(rawHost) && /^(?:\[[0-9a-f:]+\]|[a-z0-9.-]+)(?::\d{1,5})?$/i.test(rawHost);
-      const extraAllowedSpecHosts = Array.isArray(config.oauthAllowedPublicHosts)
-        ? config.oauthAllowedPublicHosts.map((h) => String(h || "").trim().toLowerCase()).filter(Boolean)
-        : [];
-      const rawHostLower = rawHost.toLowerCase();
-      const rawHostNoPort = rawHostLower.replace(/:\d+$/, "");
-      const validDomainLower = validPublicDomain ? validPublicDomain.toLowerCase() : "";
-      const isTrustedSpecHost = isValidHostSyntax && (
-        /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(rawHost) ||
-        (validDomainLower && (rawHostLower === validDomainLower || rawHostNoPort === validDomainLower)) ||
-        extraAllowedSpecHosts.includes(rawHostLower) ||
-        extraAllowedSpecHosts.includes(rawHostNoPort) ||
-        /\.(?:trycloudflare\.com|ngrok-free\.app|ngrok-free\.dev|ngrok\.app|ngrok\.dev|ngrok\.io|ts\.net)(?::\d+)?$/i.test(rawHost)
-      );
-      const safeHost = isTrustedSpecHost ? rawHost : (validPublicDomain || `127.0.0.1:${config.port || 28790}`);
-      const isLoopbackReq = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(safeHost);
-      const trustedForwardedProto = (!isLoopbackReq && isTrustedSpecHost) ? req.headers["x-forwarded-proto"] : "";
-      const rawProto = String(trustedForwardedProto || (isLoopbackReq ? "http" : "https")).split(",")[0].trim().toLowerCase();
-      const proto = (rawProto === "https" || rawProto === "http") ? rawProto : "https";
-      const clientEntryForSpec = config.clientPaths?.[requestClientId];
-      const needBearerForSpec = (typeof clientEntryForSpec === "object" && typeof clientEntryForSpec?.requireBearerHeader === "boolean")
-        ? clientEntryForSpec.requireBearerHeader
-        : Boolean(config.requireBearerHeader);
-      const spec = buildOpenApiSpec({
-        tools: listRes?.tools || [],
-        serverUrl: `${proto}://${safeHost}${effectivePathname}/rest`,
-        version: HUB_VERSION,
-        maxOps: Number(url.searchParams.get("maxOps") || 30),
-        authMode,
-        requireBearerHeader: needBearerForSpec
-      });
-      sendCompressedJson(req, res, 200, JSON.stringify(spec), { "Cache-Control": "no-store" });
-    } finally {
-      server.close().catch(() => {});
-    }
-    return;
-  }
-
-  if (openApiSubRoute?.kind === "call" && req.method === "POST") {
-    const parsed = await readJsonBody(req, res, { allowEmpty: true });
-    if (!parsed.ok) return;
-    if (!parsed.body || typeof parsed.body !== "object" || Array.isArray(parsed.body)) {
-      res.writeHead(400, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: false, error: "JSON body must be an object" }));
-      return;
-    }
-    const server = createMcpServer({ principal: requestPrincipal, clientId: requestClientId, policyOverrides: requestPolicyOverrides });
-    const ac = new AbortController();
-    res.on("close", () => { if (!res.writableEnded) ac.abort(); });
-    try {
-      const callHandler = server.server?._requestHandlers?.get("tools/call");
-      const out = await callHandler({ method: "tools/call", params: { name: openApiSubRoute.toolName, arguments: parsed.body || {} } }, { signal: ac.signal });
-      const text = (out?.content || []).filter((c) => c?.type === "text").map((c) => c.text).join("\n");
-      const status = out?.isError ? (text.includes("423 Locked") ? 423 : 400) : 200;
-      sendCompressedJson(req, res, status, JSON.stringify({ ok: !out?.isError, tool: openApiSubRoute.toolName, text, content: out?.content || [] }), { "Cache-Control": "no-store" });
-    } catch (err) {
-      audit("openapi_rest_error", err?.message || String(err), { ok: false });
-      res.writeHead(500, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: false, error: "Internal tool execution error" }));
-    } finally {
-      server.close().catch(() => {});
-    }
-    return;
-  }
-
-  if (openApiSubRoute) {
-    res.writeHead(405, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ error: "Method Not Allowed for OpenAPI/REST route" }));
-    return;
   }
 
   if (req.method === "POST") {
@@ -904,12 +895,67 @@ httpServer.keepAliveTimeout = 65_000;
 httpServer.headersTimeout = 66_000;
 httpServer.requestTimeout = 620_000;
 
+function acquireDaemonLock(listenPort, adminPort) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      fs.writeFileSync(DAEMON_LOCK_FILE, JSON.stringify({
+        pid: process.pid,
+        execPath: process.execPath,
+        port: listenPort,
+        adminPort,
+        startedAt: new Date().toISOString()
+      }), { encoding: "utf8", flag: "wx" });
+      daemonLockOwned = true;
+      return true;
+    } catch (err) {
+      if (err?.code !== "EEXIST") {
+        console.error(`[gemini-local-master-hub] Failed to acquire daemon lock (${DAEMON_LOCK_FILE}): ${err?.message || err}`);
+        return false;
+      }
+      let existingPid = 0;
+      try { existingPid = Number(JSON.parse(fs.readFileSync(DAEMON_LOCK_FILE, "utf8"))?.pid || 0); } catch {}
+      if (existingPid && existingPid !== process.pid && isPidAlive(existingPid)) {
+        console.log(`[gemini-local-master-hub] Another daemon instance is already running (pid=${existingPid}). Exiting cleanly.`);
+        return false;
+      }
+      try { fs.rmSync(DAEMON_LOCK_FILE, { force: true }); } catch {}
+    }
+  }
+  return false;
+}
+
+function releaseDaemonLock() {
+  if (!daemonLockOwned) return;
+  daemonLockOwned = false;
+  try {
+    if (fs.existsSync(DAEMON_LOCK_FILE)) {
+      const raw = JSON.parse(fs.readFileSync(DAEMON_LOCK_FILE, "utf8"));
+      if (!raw?.pid || Number(raw.pid) === process.pid) fs.rmSync(DAEMON_LOCK_FILE, { force: true });
+    }
+  } catch {
+    try { fs.rmSync(DAEMON_LOCK_FILE, { force: true }); } catch {}
+  }
+}
+
+async function isHubAlreadyHealthy(portNum) {
+  try {
+    const res = await fetch(`http://127.0.0.1:${portNum}/health`, { signal: AbortSignal.timeout(1200) });
+    if (!res.ok) return false;
+    const data = await res.json();
+    return Boolean(data?.ok && data?.service === "gemini-local-master-hub");
+  } catch {
+    return false;
+  }
+}
+
 let fatalExiting = false;
 process.on("uncaughtException", (err) => {
   console.error("[gemini-local-master-hub] Uncaught exception:", err?.stack || err);
   try { audit("uncaught_exception", err?.message || String(err)); } catch {}
   if (fatalExiting) return;
   fatalExiting = true;
+  try { tunnelSupervisor.stop(); } catch {}
+  releaseDaemonLock();
   for (const [taskId, child] of taskProcesses.entries()) {
     try { killProcessTreeBestEffort(child?.pid, child); } catch {}
     taskProcesses.delete(taskId);
@@ -918,7 +964,6 @@ process.on("uncaughtException", (err) => {
     Promise.resolve().then(() => mcpHub.closeAll()),
     Promise.resolve().then(() => terminalSessions.closeAll()),
     Promise.resolve().then(() => closeWin32DesktopWorker()),
-    Promise.resolve().then(() => closeCuaBridge()),
     Promise.resolve().then(() => closeDevtoolsBridge())
   ]);
   const exitTimer = setTimeout(() => process.exit(1), 450);
@@ -931,6 +976,7 @@ process.on("unhandledRejection", (reason) => {
   console.error("[gemini-local-master-hub] Unhandled rejection:", msg);
   try { audit("unhandled_rejection", msg.slice(0, 500)); } catch {}
 });
+process.on("exit", () => releaseDaemonLock());
 
 if (IS_STDIO_MODE) {
   (async () => {
@@ -945,8 +991,21 @@ if (IS_STDIO_MODE) {
 } else {
   const listenHost = config.host || "127.0.0.1";
   const listenPort = config.port || 28790;
+  const adminPort = config.adminPort || (listenPort + 1);
+
+  if (WITH_TUNNEL) {
+    if (await isHubAlreadyHealthy(listenPort)) {
+      console.log(`[gemini-local-master-hub] Healthy hub is already listening on 127.0.0.1:${listenPort}. Exiting cleanly.`);
+      process.exit(0);
+    }
+    if (!acquireDaemonLock(listenPort, adminPort)) {
+      process.exit(0);
+    }
+  }
+
   httpServer.on("error", (err) => {
     try { audit("http_server_error", { code: err?.code, message: err?.message }); } catch {}
+    releaseDaemonLock();
     if (err?.code === "EADDRINUSE") {
       console.error(`[gemini-local-master-hub] Port ${listenHost}:${listenPort} is already in use. Exiting with code ${EADDRINUSE_EXIT_CODE}.`);
       process.exit(EADDRINUSE_EXIT_CODE);
@@ -954,6 +1013,7 @@ if (IS_STDIO_MODE) {
     console.error(`[gemini-local-master-hub] HTTP server error (${err?.code || "UNKNOWN"}): ${err?.message || err}`);
     process.exit(1);
   });
+
   httpServer.listen(listenPort, listenHost, () => {
     const mode = resolveEffectiveAuthMode(config);
     if (mode === "oauth2") {
@@ -967,84 +1027,31 @@ if (IS_STDIO_MODE) {
     }
     console.log(`[gemini-local-master-hub] Health check: http://${listenHost}:${listenPort}/health`);
     mcpHub.warmDirectServers().catch(() => {});
+    if (WITH_TUNNEL) tunnelSupervisor.start();
   });
 
   if (!config.disableAdminConsole) {
-    const adminPort = config.adminPort || (listenPort + 1);
     adminConsoleHandle = startAdminConsole({
       port: adminPort,
       mcpPort: listenPort,
       version: HUB_VERSION,
       dataDir: DATA_DIR,
       getConfig: () => configStore.getConfig(),
-      updateConfig: updateConfigLive,
-      rotateSecretPath: () => {
-        const rotated = configStore.rotateSecretPath();
-        auditLogger.log("secret_path_rotated", { masked: rotated.masked });
-        return rotated;
-      },
-      getOAuthStatus: () => oauth2.getStatus(),
-      rotatePin: () => oauth2.rotatePin(),
-      revokeAllTokens: () => oauth2.revokeAllTokens(),
-      revokeToken: (id) => oauth2.revokeTokenByHash(id),
-      getAgents: () => Object.values(buildAgentRegistry().entries),
-      setAgentEnabled: (id, enabled) => {
-        const curAgents = (config.agents && typeof config.agents === "object") ? { ...config.agents } : {};
-        curAgents[id] = { ...(curAgents[id] || {}), enabled: Boolean(enabled) };
-        updateConfigLive({ agents: curAgents });
-      },
-      readAuditRecent: (opts) => auditLogger.readRecent(opts),
-      getMetrics: () => computeToolMetrics({ dataDir: DATA_DIR }),
-      validatePolicyPatch: (patch, cur) => validatePolicyPatch(patch, cur),
-      getCheckpoints: (limit) => checkpointStore.listCheckpoints({ limit }),
-      restoreCheckpoint: (id) => checkpointStore.restoreCheckpoint(id, { resolvePathSafe }),
-      getMcpHubStatus: () => mcpHub.listServers(),
-      scanMcpHub: () => scanLocalMcpConfigs(),
-      reconnectMcpHub: (id) => mcpHub.reconnect(id),
-      toolGroupsCatalog: TOOL_GROUPS,
-      getClientsState: () => getClientsStateFromConfig(configStore.getConfig(), resourceLocker),
-      releaseLock: (slot) => resourceLocker.forceRelease(slot),
-      getClientPermissions: () => configStore.getClientPermissions(),
-      saveClientPermission: (clientId, patch = {}) => {
-        const res = configStore.saveClientPermission(clientId, patch);
-        if (res.ok) {
-          auditLogger.log("client_permission_updated", { clientId: res.clientId, securityProfile: res.securityProfile, pauseWrites: res.pauseWrites, policyEpoch: res.policyEpoch });
-          telemetry.emitLiveEvent("client_permission_updated", { clientId: res.clientId, policyEpoch: res.policyEpoch });
-          return { ok: true, clientId: res.clientId, policyEpoch: res.policyEpoch };
-        }
-        return res;
-      },
-      createClientPath: (clientId, opts = {}) => {
-        const res = configStore.createClientPath(clientId, opts);
-        if (res.ok) {
-          auditLogger.log("client_path_created", { clientId: res.clientId, securityProfile: res.securityProfile, masked: res.masked });
-          telemetry.emitLiveEvent("client_permission_updated", { clientId: res.clientId, policyEpoch: 1 });
-          return { ok: true, clientId: res.clientId, secretPath: res.secretPath, masked: res.masked };
-        }
-        return res;
-      },
-      deleteClientPath: (clientId) => {
-        const res = configStore.deleteClientPath(clientId);
-        if (res.ok) {
-          auditLogger.log("client_path_deleted", { clientId: res.clientId });
-          telemetry.emitLiveEvent("client_permission_updated", { clientId: res.clientId, deleted: true });
-        }
-        return res;
-      },
+      updateConfigLive,
+      getEndpoints,
       getLiveSnapshot: () => telemetry.getLiveSnapshot(),
-      getHealthMatrix: () => telemetry.buildHealthMatrix(),
-      getTasksList: (limit) => listLiveTasks(limit),
-      cancelTask: (id) => cancelLiveTask(id),
-      getUpdateStatus,
-      checkUpdateNow: async () => getUpdateStatus(),
-      snoozeUpdate: () => getUpdateStatus(),
-      skipUpdate: () => getUpdateStatus(),
-      simulateUpdate: () => getUpdateStatus(),
-      runSelfUpdate: async () => ({ ok: false, error: "Remote self-update disabled in private self-hosted build" }),
-      subscribeLive: (fn) => telemetry.subscribeLive(fn),
-      tunnelModeOverride: String(process.env.GEMINI_HUB_TUNNEL_MODE_OVERRIDE || "").trim().toLowerCase()
-        || (process.argv.includes("--local") || process.argv.includes("--no-tunnel") ? "none" : ""),
-      maskSecretPath
+      subscribeLiveEvents: (fn) => telemetry.subscribeLive(fn),
+      cancelLiveTask,
+      getLocks: () => resourceLocker.getLocks(),
+      releaseLock: (slot) => {
+        const res = resourceLocker.forceRelease(slot);
+        telemetry.emitLiveEvent("locks_update", { activeLocks: resourceLocker.getLocks() });
+        return res;
+      },
+      mcpHub,
+      getTunnelStatus: () => tunnelSupervisor.getStatus(),
+      oauth2,
+      onClientActivity
     });
   }
 }
@@ -1053,8 +1060,10 @@ let shuttingDown = false;
 function gracefulShutdown(exitCode = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
+  try { tunnelSupervisor.stop(); } catch {}
   try { adminConsoleHandle?.close(); } catch {}
   try { httpServer?.close(); } catch {}
+  releaseDaemonLock();
   for (const [taskId, child] of taskProcesses.entries()) {
     try { killProcessTreeBestEffort(child?.pid, child); } catch {}
     taskProcesses.delete(taskId);
@@ -1063,7 +1072,6 @@ function gracefulShutdown(exitCode = 0) {
     Promise.resolve().then(() => mcpHub.closeAll()),
     Promise.resolve().then(() => terminalSessions.closeAll()),
     Promise.resolve().then(() => closeWin32DesktopWorker()),
-    Promise.resolve().then(() => closeCuaBridge()),
     Promise.resolve().then(() => closeDevtoolsBridge())
   ]);
   const timer = setTimeout(() => process.exit(exitCode), 2000);

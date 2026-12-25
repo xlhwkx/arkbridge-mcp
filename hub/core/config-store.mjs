@@ -8,7 +8,6 @@ import {
   checkContainsSensitivePath,
   resolvePathWithSecurity
 } from "../security-core.mjs";
-import { ALL_TOOL_GROUP_NAMES, TOOL_GROUPS, normalizeToolGroups } from "../tools/tool-groups.mjs";
 
 export const IS_WIN = process.platform === "win32";
 
@@ -26,8 +25,6 @@ export const DEVTOOLS_CONFIG_KEYS = [
 ];
 
 export const BRIDGE_CONFIG_KEYS = [
-  "cuaDriverPath",
-  "cuaSocketPath",
   ...DEVTOOLS_CONFIG_KEYS,
   "externalMcpServers"
 ];
@@ -368,7 +365,7 @@ export function atomicWriteJsonWithRetry(destPath, dataObj, mode = 0o600) {
   }
 }
 
-export function getUpdateStatus(version = "3.0.0", repoUrl = "https://github.com/xlhwkx/gemini-local-master-hub") {
+export function getUpdateStatus(version = "4.0.0", repoUrl = "https://github.com/xlhwkx/gemini-local-master-hub") {
   return {
     current: version, latest: version, updateAvailable: false, disabled: true,
     reason: "self_hosted_private_fork", releaseUrl: repoUrl, releaseNotes: "",
@@ -416,49 +413,13 @@ export function injectSharedMemoryNote(result, syncNote) {
     : [...result.content, { type: "text", text: syncNote }];
 }
 
-export function resolveSpecToolGroups(cfg, requestPolicyOverrides, reqGroupsRaw) {
-  const specOverrides = { ...requestPolicyOverrides };
-  const globalSpecGroups = normalizeToolGroups(cfg?.enabledToolGroups);
-  let baseAllowed = globalSpecGroups;
-  if (requestPolicyOverrides.enabledToolGroups !== undefined) {
-    const gBase = globalSpecGroups !== null ? globalSpecGroups : ALL_TOOL_GROUP_NAMES;
-    const clientSpecGroups = normalizeToolGroups(requestPolicyOverrides.enabledToolGroups);
-    baseAllowed = clientSpecGroups ? clientSpecGroups.filter((g) => gBase.includes(g)) : [];
-  }
-  let emptyIntersection = Array.isArray(baseAllowed) && baseAllowed.length === 0;
-  if (!emptyIntersection && reqGroupsRaw && reqGroupsRaw.trim()) {
-    const requested = normalizeToolGroups(reqGroupsRaw.split(","));
-    if (!requested || requested.length === 0) emptyIntersection = true;
-    else if (baseAllowed !== null) {
-      const inter = requested.filter((g) => baseAllowed.includes(g));
-      if (!inter.length) emptyIntersection = true;
-      else specOverrides.enabledToolGroups = inter;
-    } else specOverrides.enabledToolGroups = requested;
-  }
-  return { specOverrides, emptyIntersection };
-}
-
-export function getClientsStateFromConfig(cfg, resourceLocker) {
-  const raw = (cfg?.clientPaths && typeof cfg.clientPaths === "object") ? cfg.clientPaths : {};
-  return {
-    clients: Object.entries(raw).map(([id, entry]) => ({
-      id,
-      readOnlyMode: Boolean(typeof entry === "object" && entry?.readOnlyMode),
-      disableShell: Boolean(typeof entry === "object" && entry?.disableShell),
-      securityProfile: (typeof entry === "object" && entry?.securityProfile) || null,
-      pauseWrites: Boolean(typeof entry === "object" && entry?.pauseWrites),
-      enabledToolGroups: (typeof entry === "object" && Array.isArray(entry?.enabledToolGroups)) ? entry.enabledToolGroups : null
-    })),
-    activeLocks: resourceLocker.getLocks()
-  };
-}
-
 export function createConfigStore({
   dataDir,
   configPath = path.join(dataDir, "config.json"),
   userHome = process.env.USERPROFILE || process.env.HOME || os.homedir() || "",
   localAppData = process.env.LOCALAPPDATA || path.join(userHome, "AppData", "Local"),
   onConfigChanged = null,
+  onPolicyUpdated = null,
   onPauseWritesEnabled = null
 }) {
   function loadOrCreateConfig() {
@@ -503,7 +464,6 @@ export function createConfigStore({
       geminiCliAuthMode: "auto",
       geminiCliDefaultModel: "",
       agents: {},
-      cuaDriverPath: path.join(localAppData, "Programs", "Cua", "cua-driver", "bin", "cua-driver.exe"),
       chromeDevtoolsBrowserUrl: "auto",
       safeCleanupScript: "",
       disableUpdateCheck: true,
@@ -547,6 +507,9 @@ export function createConfigStore({
         if (typeof onConfigChanged === "function") {
           onConfigChanged(config, prevCfg);
         }
+        if (typeof onPolicyUpdated === "function") {
+          onPolicyUpdated(config);
+        }
       }
     } catch {}
     return config;
@@ -566,6 +529,9 @@ export function createConfigStore({
     }
     if (typeof onConfigChanged === "function" && BRIDGE_CONFIG_KEYS.some((k) => Object.prototype.hasOwnProperty.call(patch, k))) {
       onConfigChanged(config, prevCfg);
+    }
+    if (typeof onPolicyUpdated === "function") {
+      onPolicyUpdated(config);
     }
     return config;
   }
@@ -669,207 +635,9 @@ export function createConfigStore({
     });
   }
 
-  function validateAllowedRootsList(roots) {
-    if (!Array.isArray(roots)) {
-      return { ok: false, error: "allowedRoots must be an array of absolute paths or null" };
-    }
-    if (roots.length === 0) return { ok: true, cleaned: [] };
-    const cleaned = [];
-    for (const item of roots) {
-      if (typeof item !== "string" || !item.trim()) {
-        return { ok: false, error: "allowedRoots entries must be non-empty strings" };
-      }
-      const trimmed = item.trim();
-      if (!path.isAbsolute(trimmed)) {
-        return { ok: false, error: `allowedRoots entry must be an absolute path: "${trimmed}"` };
-      }
-      if (!cleaned.includes(trimmed)) cleaned.push(trimmed);
-    }
-    return { ok: true, cleaned };
-  }
-
-  function getClientPermissions() {
-    syncConfigFromDiskIfChanged();
-    const raw = (config.clientPaths && typeof config.clientPaths === "object") ? config.clientPaths : {};
-    const now = Date.now();
-    const clients = Object.entries(raw).map(([id, entry]) => {
-      const isObj = typeof entry === "object" && entry !== null;
-      const expMs = isObj && entry.expiresAt ? Date.parse(entry.expiresAt) : NaN;
-      const expired = Number.isFinite(expMs) && expMs <= now;
-      const inferredProfile = (isObj && entry.securityProfile)
-        || (isObj && entry.readOnlyMode ? "readonly" : (isObj && entry.disableShell ? "standard" : "power"));
-      return {
-        id,
-        securityProfile: inferredProfile,
-        pauseWrites: Boolean(isObj && entry.pauseWrites),
-        readOnlyMode: Boolean(isObj && entry.readOnlyMode),
-        disableShell: Boolean(isObj && entry.disableShell),
-        enabledToolGroups: (isObj && Array.isArray(entry.enabledToolGroups)) ? entry.enabledToolGroups : null,
-        enabledTools: (isObj && Array.isArray(entry.enabledTools)) ? entry.enabledTools : null,
-        allowedRoots: (isObj && Array.isArray(entry.allowedRoots)) ? entry.allowedRoots : null,
-        expiresAt: (isObj && entry.expiresAt) || null,
-        expired,
-        policyEpoch: (isObj && Number(entry.policyEpoch)) || 1
-      };
-    });
-    return {
-      clients,
-      toolGroups: TOOL_GROUPS,
-      allToolsCount: Object.values(TOOL_GROUPS).reduce((a, b) => a + b.length, 0),
-      globalDefaults: {
-        securityProfile: config.securityProfile || "power",
-        allowAllPaths: Boolean(config.allowAllPaths),
-        allowedRoots: Array.isArray(config.allowedRoots) ? config.allowedRoots : [],
-        pauseWrites: Boolean(config.pauseWrites),
-        enabledToolGroups: normalizeToolGroups(config.enabledToolGroups) || ALL_TOOL_GROUP_NAMES
-      }
-    };
-  }
-
-  function saveClientPermission(clientId, patch = {}) {
-    syncConfigFromDiskIfChanged();
-    const id = String(clientId || "").trim();
-    const raw = (config.clientPaths && typeof config.clientPaths === "object") ? { ...config.clientPaths } : {};
-    if (!id || !Object.prototype.hasOwnProperty.call(raw, id)) {
-      return { ok: false, error: `Unknown client "${id}"` };
-    }
-    const cur = raw[id];
-    const baseObj = typeof cur === "string" ? { path: cur } : { ...(cur || {}) };
-    const prevProfile = String(
-      baseObj.securityProfile
-        || (baseObj.readOnlyMode ? "readonly" : (baseObj.disableShell ? "standard" : "power"))
-    ).trim().toLowerCase();
-    const wasReadonly = prevProfile === "readonly";
-    const wasStandard = prevProfile === "standard";
-    if (patch.pauseWrites !== undefined) baseObj.pauseWrites = Boolean(patch.pauseWrites);
-    if (patch.readOnlyMode !== undefined) baseObj.readOnlyMode = Boolean(patch.readOnlyMode);
-    if (patch.disableShell !== undefined) baseObj.disableShell = Boolean(patch.disableShell);
-    if (patch.securityProfile !== undefined) {
-      const sp = String(patch.securityProfile || "power").trim().toLowerCase();
-      if (!["power", "standard", "readonly"].includes(sp)) {
-        return { ok: false, error: `Invalid securityProfile "${sp}"` };
-      }
-      baseObj.securityProfile = sp;
-      if (sp === "readonly") {
-        baseObj.readOnlyMode = true;
-        baseObj.disableShell = true;
-      } else if (sp === "standard") {
-        if (wasReadonly && patch.readOnlyMode === undefined) baseObj.readOnlyMode = false;
-        if ((!wasStandard || baseObj.disableShell === undefined) && patch.disableShell === undefined) baseObj.disableShell = true;
-      } else {
-        if (wasReadonly && patch.readOnlyMode === undefined) baseObj.readOnlyMode = false;
-        if ((wasReadonly || wasStandard) && patch.disableShell === undefined) baseObj.disableShell = false;
-      }
-    }
-    if (patch.enabledToolGroups !== undefined) {
-      if (patch.enabledToolGroups === null) delete baseObj.enabledToolGroups;
-      else if (Array.isArray(patch.enabledToolGroups)) {
-        const valid = [...new Set(patch.enabledToolGroups.map((g) => String(g || "").trim().toLowerCase()).filter((g) => ALL_TOOL_GROUP_NAMES.includes(g)))];
-        if (valid.length >= ALL_TOOL_GROUP_NAMES.length) delete baseObj.enabledToolGroups;
-        else if (valid.length === 0) baseObj.enabledToolGroups = ["none"];
-        else baseObj.enabledToolGroups = valid;
-      }
-    }
-    if (patch.enabledTools !== undefined) {
-      if (patch.enabledTools === null) delete baseObj.enabledTools;
-      else if (Array.isArray(patch.enabledTools)) {
-        const allValid = new Set(Object.values(TOOL_GROUPS).flat());
-        const clean = [...new Set(patch.enabledTools.map((t) => String(t || "").trim()).filter((t) => allValid.has(t) || /^mcp_ext_[a-zA-Z0-9_-]+$/.test(t)))];
-        const hasExt = clean.some((t) => t.startsWith("mcp_ext_"));
-        if (!hasExt && clean.length >= allValid.size) delete baseObj.enabledTools;
-        else baseObj.enabledTools = clean;
-      }
-    }
-    if (patch.allowedRoots !== undefined) {
-      if (patch.allowedRoots === null) {
-        delete baseObj.allowedRoots;
-      } else {
-        const check = validateAllowedRootsList(patch.allowedRoots);
-        if (!check.ok) return check;
-        baseObj.allowedRoots = check.cleaned;
-      }
-    }
-    if (patch.expiresAt !== undefined) {
-      if (!patch.expiresAt) delete baseObj.expiresAt;
-      else {
-        const ms = Date.parse(String(patch.expiresAt));
-        if (!Number.isFinite(ms)) return { ok: false, error: "Invalid expiresAt timestamp" };
-        baseObj.expiresAt = new Date(ms).toISOString();
-      }
-    }
-    baseObj.policyEpoch = (Number(baseObj.policyEpoch) || 1) + 1;
-    raw[id] = baseObj;
-    updateConfigLive({ clientPaths: raw });
-    return {
-      ok: true,
-      clientId: id,
-      securityProfile: baseObj.securityProfile || "power",
-      pauseWrites: Boolean(baseObj.pauseWrites),
-      policyEpoch: baseObj.policyEpoch
-    };
-  }
-
-  function createClientPath(clientId, opts = {}) {
-    syncConfigFromDiskIfChanged();
-    const id = String(clientId || "").trim();
-    const reserved = new Set(["__proto__", "prototype", "constructor", "local", "stdio", "legacy"]);
-    if (!/^[a-zA-Z0-9_-]{1,32}$/.test(id) || reserved.has(id.toLowerCase())) {
-      return { ok: false, error: "Invalid clientId (use 1-32 letters, digits, '-' or '_')" };
-    }
-    const raw = (config.clientPaths && typeof config.clientPaths === "object") ? { ...config.clientPaths } : {};
-    if (Object.prototype.hasOwnProperty.call(raw, id)) {
-      return { ok: false, error: `Client "${id}" already exists` };
-    }
-    const sp = String(opts.securityProfile || "standard").trim().toLowerCase();
-    if (!["power", "standard", "readonly"].includes(sp)) {
-      return { ok: false, error: `Invalid securityProfile "${sp}"` };
-    }
-    const secretPath = `/mcp-${id.toLowerCase()}-${crypto.randomBytes(12).toString("hex")}`;
-    const entry = {
-      path: secretPath,
-      securityProfile: sp,
-      readOnlyMode: sp === "readonly" ? true : Boolean(opts.readOnlyMode),
-      disableShell: sp === "readonly" ? true : (sp === "standard" ? (opts.disableShell === undefined ? true : Boolean(opts.disableShell)) : Boolean(opts.disableShell)),
-      pauseWrites: Boolean(opts.pauseWrites),
-      policyEpoch: 1
-    };
-    if (opts.allowedRoots !== undefined && opts.allowedRoots !== null) {
-      const check = validateAllowedRootsList(opts.allowedRoots);
-      if (!check.ok) return check;
-      entry.allowedRoots = check.cleaned;
-    }
-    raw[id] = entry;
-    updateConfigLive({ clientPaths: raw });
-    return { ok: true, clientId: id, securityProfile: sp, secretPath, masked: maskSecretPath(secretPath) };
-  }
-
-  function deleteClientPath(clientId) {
-    syncConfigFromDiskIfChanged();
-    const id = String(clientId || "").trim();
-    const raw = (config.clientPaths && typeof config.clientPaths === "object") ? { ...config.clientPaths } : {};
-    if (!id || !Object.prototype.hasOwnProperty.call(raw, id)) {
-      return { ok: false, error: `Unknown client "${id}"` };
-    }
-    delete raw[id];
-    updateConfigLive({ clientPaths: raw });
-    return { ok: true, clientId: id };
-  }
-
   function rotateSecretPath() {
-    const prevSecretPath = config.secretPath;
     const nextSecretPath = `/mcp-${crypto.randomBytes(16).toString("hex")}`;
-    const patch = { secretPath: nextSecretPath };
-    if (config.clientPaths && typeof config.clientPaths === "object" && config.clientPaths.gemini) {
-      const curGemini = config.clientPaths.gemini;
-      const curGeminiPath = typeof curGemini === "string" ? curGemini : curGemini?.path;
-      if (curGeminiPath === prevSecretPath) {
-        patch.clientPaths = {
-          ...config.clientPaths,
-          gemini: typeof curGemini === "string" ? nextSecretPath : { ...curGemini, path: nextSecretPath }
-        };
-      }
-    }
-    updateConfigLive(patch);
+    updateConfigLive({ secretPath: nextSecretPath });
     const urlFile = path.join(dataDir, "current-public-url.txt");
     if (fs.existsSync(urlFile)) {
       try {
@@ -899,10 +667,6 @@ export function createConfigStore({
     assertPathNotSensitiveSafe,
     isSensitivePathSafe,
     checkSensitiveParentSafe,
-    getClientPermissions,
-    saveClientPermission,
-    createClientPath,
-    deleteClientPath,
     rotateSecretPath
   };
 }

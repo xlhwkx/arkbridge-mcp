@@ -58,7 +58,7 @@ jobs:
             }
             const packJson = JSON.parse(execFileSync(process.platform === "win32" ? "npm.cmd" : "npm", ["pack", "--dry-run", "--json"], { cwd: "hub", encoding: "utf8", shell: process.platform === "win32" }));
             const packed = new Set((packJson[0]?.files || []).map((x) => x.path));
-            for (const req of ["README.md", "LICENSE", "server.mjs", "ask-gemini-mcp.mjs"]) {
+            for (const req of ["README.md", "LICENSE", "server.mjs", "run-all.mjs"]) {
               if (!packed.has(req)) throw new Error("npm pack missing required file: " + req);
             }
             console.log(`Packaging check passed (${packed.size} files in tarball)`);

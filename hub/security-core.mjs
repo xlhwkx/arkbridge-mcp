@@ -677,7 +677,7 @@ export function sanitizeChildEnv(extraEnv = {}) {
   return out;
 }
 
-// ---- Runtime Kill-Switch Policy Evaluator (exact 52 registered tool names) ----
+// ---- Runtime Kill-Switch Policy Evaluator ----
 
 const ALWAYS_WRITE_TOOLS = new Set([
   "write_file",
@@ -690,8 +690,7 @@ const ALWAYS_WRITE_TOOLS = new Set([
   "desktop_drag",
   "desktop_type_text",
   "desktop_hotkey",
-  "desktop_scroll",
-  "desktop_run_steps"
+  "desktop_scroll"
 ]);
 
 const ALWAYS_SHELL_TOOLS = new Set([
@@ -701,23 +700,13 @@ const ALWAYS_SHELL_TOOLS = new Set([
   "dispatch_antigravity",
   "dispatch_gemini_cli",
   "project_diagnostics",
-  "git_action",
-  "desktop_run_steps"
+  "git_action"
 ]);
 
 const MUTATING_FS_ACTIONS = new Set(["mkdir", "move", "copy", "delete", "restore_backup", "restore_checkpoint"]);
 const SPAWNING_MCP_HUB_ACTIONS = new Set(["call", "search", "reconnect"]);
 const MUTATING_TERMINAL_ACTIONS = new Set(["start", "send", "interrupt", "close"]);
 const MUTATING_MEMORY_ACTIONS = new Set(["append", "replace_section", "write"]);
-const MUTATING_DESKTOP_WINDOW_ACTIONS = new Set([
-  "launch_app", "kill_app", "bring_to_front", "set_window_frame", "invoke_menu",
-  "clipboard_write", "set_config", "set_value", "move_cursor", "zoom", "page",
-  "start_recording", "stop_recording", "replay_trajectory", "run_steps", "run_script"
-]);
-const SHELL_DESKTOP_WINDOW_ACTIONS = new Set(["launch_app", "kill_app", "run_script", "run_steps", "replay_trajectory", "start_recording"]);
-const MUTATING_BROWSER_CUA_ACTIONS = new Set([
-  "navigate", "click", "type", "select", "dialog", "set_input_files", "download", "pointer", "prepare", "motion_policy"
-]);
 const MUTATING_DEVTOOLS_ACTIONS = new Set([
   "click", "fill", "fill_form", "type_text", "press_key", "drag", "hover",
   "upload_file", "handle_dialog", "navigate_page", "new_page", "close_page", "select_page",
@@ -814,9 +803,7 @@ export function evaluateToolPolicy(toolName, args = {}, policy = {}) {
     (name === "wait_task" && args?.sendInput !== undefined && args?.sendInput !== "") ||
     (name === "fs_manage" && MUTATING_FS_ACTIONS.has(action)) ||
     (name === "local_memory" && MUTATING_MEMORY_ACTIONS.has(action)) ||
-    (name === "desktop_window_control" && MUTATING_DESKTOP_WINDOW_ACTIONS.has(action)) ||
     (name === "desktop_clipboard" && (action === "write" || args?.text !== undefined || args?.image_path || args?.file_path)) ||
-    (name === "browser_cua" && MUTATING_BROWSER_CUA_ACTIONS.has(action)) ||
     (name === "browser_devtools" && (MUTATING_DEVTOOLS_ACTIONS.has(action) || isDevtoolsDiskWriteOrNav || Boolean(args?.reconnect) || Boolean(args?.browserUrl))) ||
     (name === "mcp_hub" && SPAWNING_MCP_HUB_ACTIONS.has(action)) ||
     (name === "terminal_session" && MUTATING_TERMINAL_ACTIONS.has(action)) ||
@@ -833,8 +820,7 @@ export function evaluateToolPolicy(toolName, args = {}, policy = {}) {
       "run_checks",
       "project_diagnostics",
       "dispatch_antigravity",
-      "dispatch_gemini_cli",
-      "desktop_run_steps"
+      "dispatch_gemini_cli"
     ]);
     if (STANDARD_BLOCKED_SHELL.has(name)) {
       return { allowed: false, reason: `Blocked by policy (securityProfile=standard): arbitrary shell/agent execution (${name}) requires securityProfile=power.` };
@@ -850,9 +836,6 @@ export function evaluateToolPolicy(toolName, args = {}, policy = {}) {
     }
     if (name === "manage_process" && MUTATING_MANAGE_PROCESS_ACTIONS.has(action)) {
       return { allowed: false, reason: `Blocked by policy (securityProfile=standard): manage_process(${action}) requires securityProfile=power.` };
-    }
-    if (name === "desktop_window_control" && SHELL_DESKTOP_WINDOW_ACTIONS.has(action)) {
-      return { allowed: false, reason: `Blocked by policy (securityProfile=standard): desktop_window_control(${action}) requires securityProfile=power.` };
     }
     if ((name === "mcp_hub" && SPAWNING_MCP_HUB_ACTIONS.has(action)) || name.startsWith("mcp_ext_")) {
       return { allowed: false, reason: `Blocked by policy (securityProfile=standard): external stdio MCP execution (${name}) requires securityProfile=power.` };
@@ -871,9 +854,6 @@ export function evaluateToolPolicy(toolName, args = {}, policy = {}) {
     }
     if (name === "batch_edit" && (args?.verify || args?.verifyCommand)) {
       return { allowed: false, reason: "Blocked by policy: batch_edit(verify) executes shell commands and is disabled while disableShell=true." };
-    }
-    if (name === "desktop_window_control" && SHELL_DESKTOP_WINDOW_ACTIONS.has(action)) {
-      return { allowed: false, reason: `Blocked by policy: desktop_window_control(${action}) is disabled while disableShell=true.` };
     }
     if (name === "manage_process" && MUTATING_MANAGE_PROCESS_ACTIONS.has(action)) {
       return { allowed: false, reason: `Blocked by policy: manage_process(${action}) is disabled while disableShell=true.` };
@@ -914,14 +894,8 @@ export function evaluateToolPolicy(toolName, args = {}, policy = {}) {
     if (name === "local_memory" && MUTATING_MEMORY_ACTIONS.has(action)) {
       return { allowed: false, reason: `Blocked by policy: Read-Only Mode blocks local_memory(${action}).` };
     }
-    if (name === "desktop_window_control" && MUTATING_DESKTOP_WINDOW_ACTIONS.has(action)) {
-      return { allowed: false, reason: `Blocked by policy: Read-Only Mode blocks desktop_window_control(${action}).` };
-    }
     if (name === "desktop_clipboard" && (action === "write" || args?.text !== undefined || args?.image_path || args?.file_path)) {
       return { allowed: false, reason: "Blocked by policy: Read-Only Mode blocks desktop_clipboard write." };
-    }
-    if (name === "browser_cua" && MUTATING_BROWSER_CUA_ACTIONS.has(action)) {
-      return { allowed: false, reason: `Blocked by policy: Read-Only Mode blocks browser_cua(${action}).` };
     }
     if (name === "browser_devtools" && (MUTATING_DEVTOOLS_ACTIONS.has(action) || isDevtoolsDiskWriteOrNav || Boolean(args?.reconnect) || Boolean(args?.browserUrl))) {
       return { allowed: false, reason: `Blocked by policy: Read-Only Mode blocks browser_devtools(${action || "reconnect"}).` };
@@ -1114,17 +1088,23 @@ export function assertSafeRegex(pattern, { maxLength = 300 } = {}) {
 
 export function createAuditLogger({ dataDir, maxBytes = 5 * 1024 * 1024, getSecretShieldEnabled = () => true } = {}) {
   const jsonlPath = path.join(dataDir, "audit.jsonl");
-  const legacyLogPath = path.join(dataDir, "audit.log");
   fs.mkdirSync(dataDir, { recursive: true });
 
-  function rotateIfOversized(filePath) {
+  let currentBytes = 0;
+  try {
+    currentBytes = fs.statSync(jsonlPath).size;
+  } catch {
+    currentBytes = 0;
+  }
+
+  function rotateIfNeeded(incomingBytes) {
+    if (currentBytes + incomingBytes < maxBytes) return;
     try {
-      if (fs.existsSync(filePath) && fs.statSync(filePath).size > maxBytes) {
-        const bak = `${filePath}.1`;
-        try { fs.rmSync(bak, { force: true }); } catch {}
-        fs.renameSync(filePath, bak);
-      }
+      const bak = `${jsonlPath}.1`;
+      try { fs.rmSync(bak, { force: true }); } catch {}
+      fs.renameSync(jsonlPath, bak);
     } catch {}
+    currentBytes = 0;
   }
 
   function log(tool, detail, meta = {}) {
@@ -1145,14 +1125,11 @@ export function createAuditLogger({ dataDir, maxBytes = 5 * 1024 * 1024, getSecr
     };
 
     try {
-      rotateIfOversized(jsonlPath);
-      fs.appendFileSync(jsonlPath, JSON.stringify(entry) + "\n", "utf8");
-    } catch {}
-
-    try {
-      rotateIfOversized(legacyLogPath);
-      const line = `[${entry.ts}] ${entry.tool}: ${typeof safeDetail === "string" ? safeDetail : JSON.stringify(safeDetail)}\n`;
-      fs.appendFileSync(legacyLogPath, line, "utf8");
+      const line = JSON.stringify(entry) + "\n";
+      const lineBytes = Buffer.byteLength(line, "utf8");
+      rotateIfNeeded(lineBytes);
+      fs.appendFileSync(jsonlPath, line, "utf8");
+      currentBytes += lineBytes;
     } catch {}
 
     return entry;
@@ -1193,7 +1170,7 @@ export function createAuditLogger({ dataDir, maxBytes = 5 * 1024 * 1024, getSecr
     }
   }
 
-  return { jsonlPath, legacyLogPath, log, readRecent };
+  return { jsonlPath, log, readRecent };
 }
 
 // ---- Write Idempotency & File Receipts Ledger (guards cloud retries against double-appends) ----
@@ -1308,8 +1285,7 @@ const ALWAYS_DESKTOP_LOCK_TOOLS = new Set([
   "desktop_drag",
   "desktop_type_text",
   "desktop_hotkey",
-  "desktop_scroll",
-  "desktop_run_steps"
+  "desktop_scroll"
 ]);
 
 export function resolveResourceLockSlot(toolName, args = {}) {
@@ -1320,14 +1296,8 @@ export function resolveResourceLockSlot(toolName, args = {}) {
   if (name === "desktop_clipboard" && (action === "write" || args?.text !== undefined || args?.image_path || args?.file_path)) {
     return "desktop";
   }
-  if (name === "desktop_window_control" && MUTATING_DESKTOP_WINDOW_ACTIONS.has(action)) {
-    return "desktop";
-  }
   if (CLICK_CAPABLE_VISION_TOOLS.has(name) && args?.click === true) {
     return "desktop";
-  }
-  if (name === "browser_cua" && MUTATING_BROWSER_CUA_ACTIONS.has(action)) {
-    return "browser";
   }
   if (name === "browser_devtools" && (MUTATING_DEVTOOLS_ACTIONS.has(action) || action === "select_page" || Boolean(args?.reconnect) || Boolean(args?.browserUrl))) {
     return "browser";

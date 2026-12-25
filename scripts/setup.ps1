@@ -26,7 +26,11 @@ $nodeCmd = Get-Command node -ErrorAction SilentlyContinue | Select-Object -First
 if (-not $nodeCmd) {
   throw "Node.js 20+ not found in PATH. Install Node.js 20+ from https://nodejs.org first."
 }
-$nodeVerStr = (& $nodeCmd.Source -v).Trim()
+$nodeExe = (& $nodeCmd.Source -p "process.execPath").Trim()
+if (-not $nodeExe -or -not (Test-Path $nodeExe)) {
+  $nodeExe = $nodeCmd.Source
+}
+$nodeVerStr = (& $nodeExe -v).Trim()
 $nodeMajor = 0
 if ($nodeVerStr -match '^v(\d+)') { $nodeMajor = [int]$Matches[1] }
 if ($nodeMajor -lt 20) {
@@ -130,7 +134,6 @@ if (-not (Test-Path $ConfigPath)) {
     geminiCliDefaultModel = ""
     geminiCliApiKey = ""
     agents = [ordered]@{}
-    cuaDriverPath = "$env:LOCALAPPDATA\Programs\Cua\cua-driver\bin\cua-driver.exe"
     chromeDevtoolsScript = ""
     chromeDevtoolsBrowserUrl = "auto"
     chromeDevtoolsWsEndpoint = ""
@@ -239,26 +242,18 @@ if ($ScanAgents) {
   return
 }
 
-Write-Host "[3/4] Writing hidden interactive launchers..."
-$cmdFile = Join-Path $HubDir "start-hub-daemon.cmd"
+Write-Host "[3/4] Writing hidden interactive launcher (direct node.exe, zero cmd.exe / zero mise shim)..."
 $vbsFile = Join-Path $HubDir "start-hub-daemon.vbs"
-$cmdLines = @(
-  "@echo off",
-  "chcp 65001 >nul",
-  "cd /d `"$HubDir`"",
-  "if exist `"$HubDir\hub-daemon.log`" for %%A in (`"$HubDir\hub-daemon.log`") do if %%~zA GTR 5242880 move /y `"$HubDir\hub-daemon.log`" `"$HubDir\hub-daemon.log.1`" >nul 2>&1",
-  "node `"$HubDir\run-all.mjs`" >> `"$HubDir\hub-daemon.log`" 2>&1"
-)
-$cmdContent = ($cmdLines -join "`r`n") + "`r`n"
-[System.IO.File]::WriteAllText($cmdFile, $cmdContent, $Utf8NoBom)
-
+$logFile = Join-Path $HubDir "hub-daemon.log"
+$vbsCmd = "`"`"$nodeExe`"`" `"`"$HubDir\server.mjs`"`" --with-tunnel --log-file=`"`"$logFile`"`""
 $vbsLines = @(
   "Set sh = CreateObject(`"WScript.Shell`")",
   "sh.CurrentDirectory = `"$HubDir`"",
-  "sh.Run `"`"`"$cmdFile`"`"`", 0, False"
+  "sh.Run `"$vbsCmd`", 0, False"
 )
 $vbsContent = ($vbsLines -join "`r`n") + "`r`n"
 [System.IO.File]::WriteAllText($vbsFile, $vbsContent, [System.Text.Encoding]::Unicode)
+Write-Host "  Launcher: $vbsFile -> $nodeExe"
 
 if ($RegisterTask) {
   $taskUser = if ($env:USERDOMAIN) { "$env:USERDOMAIN\$env:USERNAME" } else { $env:USERNAME }

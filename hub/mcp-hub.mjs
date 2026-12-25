@@ -22,7 +22,7 @@ const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
 
 function isSelfRecursiveCommand(command, args = []) {
   const joined = `${String(command || "")} ${(args || []).join(" ")}`.toLowerCase();
-  return /gemini-local-master-hub|ask-gemini-mcp|gemini-hub[\\/](?:server|run-all|ask-gemini-mcp)\.mjs/i.test(joined);
+  return /gemini-local-master-hub|gemini-hub[\\/](?:server|run-all)\.mjs/i.test(joined);
 }
 
 function parseValidatedHttpUrl(rawUrl) {
@@ -207,7 +207,7 @@ export function scanLocalMcpConfigs({ userHome = os.homedir() } = {}) {
       const servers = parsed?.mcpServers || parsed?.servers || {};
       for (const [name, cfg] of Object.entries(servers)) {
         if (!cfg || typeof cfg !== "object") continue;
-        if (/gemini-local-master-hub|gemini-hub|ask-gemini/i.test(name)) continue;
+        if (/gemini-local-master-hub|gemini-hub/i.test(name)) continue;
         const id = String(name).trim();
         if (!id || seen.has(id)) continue;
 
@@ -765,7 +765,7 @@ export function createMcpHubManager({
       }
 
       rt.connectingTransport = transport;
-      const client = new Client({ name: "gemini-hub-aggregator", version: "3.0.0" }, { capabilities: {} });
+      const client = new Client({ name: "gemini-hub-aggregator", version: "4.0.0" }, { capabilities: {} });
 
       transport.onclose = () => {
         if (rt.transport === transport) {

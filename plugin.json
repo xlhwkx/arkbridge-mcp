@@ -1,8 +1,8 @@
 {
   "name": "gemini-local-master-hub",
   "displayName": "Gemini Local Master Hub",
-  "version": "3.0.0",
-  "description": "Private self-hosted Windows Streamable HTTP, OpenAPI 3.1 & stdio MCP hub (52 tools, 8 groups) for Gemini Web & cloud AI: multi-client routes & Permission Center, ~9ms persistent Win32 desktop worker, declarative run_pipeline, UTF-8 persistent terminal_session, system_inspect, P95 metrics, OAuth 2.1+PIN, Secret Shield, Nonce CSP Studio UI, dual-stack Chrome DevTools tab isolation, WinRT OCR & pluggable external MCP hub.",
+  "version": "4.0.0",
+  "description": "Private self-hosted Windows Streamable HTTP & stdio MCP hub (49 tools, 8 groups) for Gemini Web & cloud AI: single-process Cloudflare tunnel supervisor, precompiled Win32 desktop worker with ROI OCR & 8x8 frame cache, live process/speed telemetry, declarative run_pipeline, UTF-8 terminal_session, OAuth 2.1+PIN, Secret Shield, Chrome DevTools, pluggable external MCP hub & whisper-quiet Companion Side-Card UI.",
   "logo": "assets/logo.svg",
   "homepage": "https://github.com/xlhwkx/gemini-local-master-hub",
   "repository": "https://github.com/xlhwkx/gemini-local-master-hub",

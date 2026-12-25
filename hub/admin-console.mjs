@@ -1,672 +1,313 @@
 import crypto from "node:crypto";
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-
-// Clean-room local-only Mission Control & Admin Console
-// (loopback-isolated separate port, proxy-header rejection, CSRF token + HttpOnly cookie, SSE live feed)
+import { validatePolicyPatch } from "./core/policy-utils.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const UI_DIR = path.join(__dirname, "ui");
-
-const PROXY_HEADERS = [
-  "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto",
-  "cf-connecting-ip", "x-real-ip", "forwarded", "via"
-];
+const PROXY_HEADERS = ["x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "cf-connecting-ip", "x-real-ip", "forwarded", "via"];
 const MAX_SSE_CLIENTS = 16;
 const SSE_HEARTBEAT_MS = 15000;
-
-const POLICY_ALLOWED_KEYS = [
-  "readOnlyMode", "disableShell", "secretShield", "sensitivePathGuard",
-  "authMode", "allowAllPaths", "strictBuiltInPaths", "allowBuiltInMcpScan",
-  "allowedRoots", "tunnelMode", "securityProfile",
-  "pauseWrites", "externalMcpServers", "enabledToolGroups", "visionProxyUrl",
-  "allowedOrigins", "autoOpenStudio", "studioWindowMode"
+const POLICY_KEYS = [
+  "readOnlyMode", "disableShell", "secretShield", "sensitivePathGuard", "authMode", "allowAllPaths",
+  "strictBuiltInPaths", "allowBuiltInMcpScan", "allowedRoots", "tunnelMode", "securityProfile",
+  "pauseWrites", "externalMcpServers", "enabledToolGroups", "visionProxyUrl", "allowedOrigins", "autoOpenStudio", "studioWindowMode"
 ];
-const POLICY_BOOL_KEYS = new Set([
-  "readOnlyMode", "disableShell", "secretShield", "sensitivePathGuard",
-  "allowAllPaths", "strictBuiltInPaths", "allowBuiltInMcpScan", "pauseWrites"
-]);
-const POLICY_ENUMS = {
+const BOOL_KEYS = new Set(["readOnlyMode", "disableShell", "secretShield", "sensitivePathGuard", "allowAllPaths", "strictBuiltInPaths", "allowBuiltInMcpScan", "pauseWrites"]);
+const ENUMS = {
   authMode: ["legacy", "oauth2", "dual"],
   securityProfile: ["power", "standard", "readonly"],
-  autoOpenStudio: ["on-client", "on-start", "off"],
+  autoOpenStudio: ["on-activity", "on-client", "on-start", "off"],
   studioWindowMode: ["app", "browser"]
 };
 
-let cachedUiBundle = null;
+let uiBundle = null;
+const loadUiBundle = () => uiBundle || (uiBundle = {
+  html: fs.readFileSync(path.join(UI_DIR, "index.html"), "utf8"),
+  css: fs.readFileSync(path.join(UI_DIR, "styles.css"), "utf8"),
+  js: fs.readFileSync(path.join(UI_DIR, "app.js"), "utf8")
+});
 
-function loadUiBundle() {
-  if (cachedUiBundle) return cachedUiBundle;
-  cachedUiBundle = {
-    html: fs.readFileSync(path.join(UI_DIR, "index.html"), "utf8"),
-    css: fs.readFileSync(path.join(UI_DIR, "styles.css"), "utf8"),
-    js: fs.readFileSync(path.join(UI_DIR, "app.js"), "utf8")
-  };
-  return cachedUiBundle;
-}
-
-function renderConsoleHtml(csrfToken, cspNonce = "") {
+function renderHtml(csrfToken, nonce) {
   const { html, css, js } = loadUiBundle();
-  const safeStyle = `<style nonce="${cspNonce}">\n${css}\n</style>`;
-  const safeScript = `<script nonce="${cspNonce}">\nconst CSRF = ${JSON.stringify(csrfToken)};\n${js}\n</script>`;
   return html
-    .replace("<!--__STYLES__-->", () => safeStyle)
-    .replace("<!--__SCRIPT__-->", () => safeScript);
+    .replace("<!--__STYLES__-->", () => `<style nonce="${nonce}">\n${css}\n</style>`)
+    .replace("<!--__SCRIPT__-->", () => `<script nonce="${nonce}">\nconst CSRF = ${JSON.stringify(csrfToken)};\n${js}\n</script>`);
 }
 
-function pickEnum(val, allowed, fallback) {
-  const norm = String(val || "").trim().toLowerCase();
-  return allowed.includes(norm) ? norm : fallback;
-}
-
-function isLoopbackAddress(addr) {
-  const s = String(addr || "");
-  return s === "127.0.0.1" || s === "::1" || s === "::ffff:127.0.0.1";
-}
-
-function isLoopbackHost(hostHeader, port) {
-  const h = String(hostHeader || "").trim().toLowerCase();
-  return h === `127.0.0.1:${port}` || h === `localhost:${port}` || h === `[::1]:${port}`;
-}
+const pickEnum = (v, list, fb) => { const n = String(v || "").trim().toLowerCase(); return list.includes(n) ? n : fb; };
+const isLoopbackAddr = (a) => a === "127.0.0.1" || a === "::1" || a === "::ffff:127.0.0.1";
+const isLoopbackHost = (h, p) => { const v = String(h || "").trim().toLowerCase(); return v === `127.0.0.1:${p}` || v === `localhost:${p}` || v === `[::1]:${p}`; };
 
 function safeEq(a, b) {
-  const ba = Buffer.from(String(a || ""), "utf8");
-  const bb = Buffer.from(String(b || ""), "utf8");
-  if (ba.length !== bb.length) {
-    crypto.timingSafeEqual(ba, ba);
-    return false;
-  }
+  const ba = Buffer.from(String(a || ""), "utf8"), bb = Buffer.from(String(b || ""), "utf8");
+  if (ba.length !== bb.length) { crypto.timingSafeEqual(ba, ba); return false; }
   return crypto.timingSafeEqual(ba, bb);
 }
 
 async function readJsonBody(req, maxBytes = 128 * 1024) {
-  const chunks = [];
-  let total = 0;
-  for await (const c of req) {
-    total += c.length;
-    if (total > maxBytes) throw new Error("Body too large");
-    chunks.push(c);
-  }
+  const chunks = []; let total = 0;
+  for await (const c of req) { total += c.length; if (total > maxBytes) throw new Error("Body too large"); chunks.push(c); }
   const raw = Buffer.concat(chunks).toString("utf8").trim();
   return raw ? JSON.parse(raw) : {};
 }
 
 function writeJson(res, status, obj) {
-  res.writeHead(status, {
-    "Content-Type": "application/json; charset=utf-8",
-    "Cache-Control": "no-store",
-    "X-Content-Type-Options": "nosniff",
-    "Referrer-Policy": "no-referrer"
-  });
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer" });
   res.end(JSON.stringify(obj));
 }
 
-function parseCookies(cookieHeader) {
+function parseCookies(hdr) {
   const out = Object.create(null);
-  for (const part of String(cookieHeader || "").split(";")) {
-    const idx = part.indexOf("=");
-    if (idx <= 0) continue;
-    const k = part.slice(0, idx).trim();
-    if (k) out[k] = part.slice(idx + 1).trim();
+  for (const part of String(hdr || "").split(";")) {
+    const i = part.indexOf("=");
+    if (i > 0) { const k = part.slice(0, i).trim(); if (k) out[k] = part.slice(i + 1).trim(); }
   }
   return out;
 }
 
-function findChromiumAppBinary() {
-  if (process.platform !== "win32") return null;
-  const pf = process.env.ProgramFiles || "C:\\Program Files";
-  const pf86 = process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)";
-  const localApp = process.env.LOCALAPPDATA || "";
-  const candidates = [
-    path.join(pf86, "Microsoft", "Edge", "Application", "msedge.exe"),
-    path.join(pf, "Microsoft", "Edge", "Application", "msedge.exe"),
-    path.join(pf, "Google", "Chrome", "Application", "chrome.exe"),
-    path.join(pf86, "Google", "Chrome", "Application", "chrome.exe"),
-    localApp ? path.join(localApp, "Google", "Chrome", "Application", "chrome.exe") : "",
-    localApp ? path.join(localApp, "Microsoft", "Edge", "Application", "msedge.exe") : ""
-  ].filter(Boolean);
-  for (const p of candidates) {
-    try { if (fs.existsSync(p)) return p; } catch {}
-  }
-  return null;
-}
-
 function openStudioWindow(portNum, mode = "app") {
   try {
-    const safePort = Number.parseInt(String(portNum), 10);
-    if (!Number.isInteger(safePort) || safePort < 1 || safePort > 65535) {
-      return { ok: false, error: "Invalid local port" };
-    }
-    if (process.platform !== "win32") {
-      return { ok: false, error: "Studio window popout is only supported on Windows" };
-    }
-    const url = `http://127.0.0.1:${safePort}`;
-    const wantApp = String(mode || "app").toLowerCase() !== "browser";
-    if (wantApp) {
-      const bin = findChromiumAppBinary();
+    const p = Number.parseInt(String(portNum), 10);
+    if (!Number.isInteger(p) || p < 1 || p > 65535) return { ok: false, error: "Invalid local port" };
+    if (process.platform !== "win32") return { ok: false, error: "Studio window popout is only supported on Windows" };
+    const url = `http://127.0.0.1:${p}`;
+    if (String(mode || "app").toLowerCase() !== "browser") {
+      const pf = process.env.ProgramFiles || "C:\\Program Files", pf86 = process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)", la = process.env.LOCALAPPDATA || "";
+      const bins = [
+        path.join(pf86, "Microsoft", "Edge", "Application", "msedge.exe"),
+        path.join(pf, "Microsoft", "Edge", "Application", "msedge.exe"),
+        path.join(pf, "Google", "Chrome", "Application", "chrome.exe"),
+        path.join(pf86, "Google", "Chrome", "Application", "chrome.exe"),
+        la && path.join(la, "Google", "Chrome", "Application", "chrome.exe"),
+        la && path.join(la, "Microsoft", "Edge", "Application", "msedge.exe")
+      ].filter(Boolean);
+      const bin = bins.find((b) => { try { return fs.existsSync(b); } catch { return false; } });
       if (bin) {
-        const child = spawn(bin, [`--app=${url}`, "--window-size=1280,840"], {
-          detached: true,
-          stdio: "ignore",
-          windowsHide: false
-        });
-        child.on("error", () => {});
-        child.unref();
+        const child = spawn(bin, [`--app=${url}`, "--window-size=380,820"], { detached: true, stdio: "ignore", windowsHide: false });
+        child.on("error", () => {}); child.unref();
         return { ok: true, method: "app-window", binary: path.basename(bin) };
       }
     }
-    const child = spawn("rundll32.exe", ["url.dll,FileProtocolHandler", url], {
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true
-    });
-    child.on("error", () => {});
-    child.unref();
+    const child = spawn("rundll32.exe", ["url.dll,FileProtocolHandler", url], { detached: true, stdio: "ignore", windowsHide: true });
+    child.on("error", () => {}); child.unref();
     return { ok: true, method: "browser" };
-  } catch {
-    return { ok: false, error: "Failed to open local studio window" };
-  }
+  } catch { return { ok: false, error: "Failed to open local studio window" }; }
 }
 
-let pickerInFlight = false;
-
-function pickNativeFolder() {
-  if (process.platform !== "win32") {
-    return Promise.resolve({ cancelled: true, error: "Folder picker is only supported on Windows." });
-  }
-  if (pickerInFlight) {
-    return Promise.resolve({ cancelled: true, error: "Folder picker is already open." });
-  }
-  pickerInFlight = true;
-  return new Promise((resolve) => {
-    const done = (val) => { pickerInFlight = false; resolve(val); };
-    const ps = [
-      "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);",
-      "Add-Type -AssemblyName System.Windows.Forms;",
-      "$owner = New-Object System.Windows.Forms.Form; $owner.TopMost = $true; $owner.StartPosition = 'CenterScreen';",
-      "$d = New-Object System.Windows.Forms.FolderBrowserDialog;",
-      "$d.Description = 'Select workspace folder for Local Master Hub';",
-      "$d.ShowNewFolderButton = $true;",
-      "try { if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.SelectedPath) } } finally { $owner.Dispose(); $d.Dispose() }"
-    ].join(" ");
-    execFile("powershell.exe", ["-NoProfile", "-STA", "-Command", ps], { timeout: 120000, windowsHide: true }, (err, stdout) => {
-      if (err) return done({ cancelled: true, error: "Folder picker unavailable" });
-      const picked = String(stdout || "").trim();
-      done(picked ? { cancelled: false, path: picked } : { cancelled: true });
-    });
-  });
-}
-
-export function startAdminConsole({
-  port,
-  mcpPort,
-  version,
-  dataDir = os.tmpdir(),
-  getConfig,
-  updateConfig,
-  rotateSecretPath,
-  getOAuthStatus,
-  rotatePin,
-  revokeAllTokens,
-  revokeToken,
-  getAgents,
-  setAgentEnabled,
-  readAuditRecent,
-  getMetrics = () => ({ totalEvents: 0, tools: [] }),
-  validatePolicyPatch = () => ({ ok: true, errors: [], restartRequired: [] }),
-  getCheckpoints = () => [],
-  restoreCheckpoint = () => ({ ok: false }),
-  getMcpHubStatus = () => [],
-  scanMcpHub = () => [],
-  reconnectMcpHub = async () => ({ ok: false }),
-  toolGroupsCatalog = {},
-  getClientsState = () => ({ clients: [], activeLocks: {} }),
-  releaseLock = () => ({ released: 0 }),
-  getClientPermissions = () => ({ clients: [], toolGroups: {}, allToolsCount: 0, globalDefaults: {} }),
-  saveClientPermission = () => ({ ok: false, error: "Not configured" }),
-  createClientPath = () => ({ ok: false, error: "Not configured" }),
-  deleteClientPath = () => ({ ok: false, error: "Not configured" }),
-  getLiveSnapshot = () => ({ ts: new Date().toISOString(), uptimeSec: 0, inFlight: [], recentActivity: [], clients: [], activeLocks: {}, tasks: [], runningTasksCount: 0 }),
-  getHealthMatrix = () => ({ summary: {}, subsystems: [], groups: [] }),
-  getTasksList = () => [],
-  cancelTask = async () => ({ ok: false }),
-  getUpdateStatus = () => ({ current: version, latest: null, updateAvailable: false, shouldPrompt: false }),
-  checkUpdateNow = async () => getUpdateStatus(),
-  snoozeUpdate = () => getUpdateStatus(),
-  skipUpdate = () => getUpdateStatus(),
-  subscribeLive = null,
-  tunnelModeOverride = "",
-  maskSecretPath
-}) {
-  // Warm and validate separated UI assets at startup
+export function startAdminConsole(opts = {}) {
   loadUiBundle();
+  const port = opts.port ?? 0, mcpPort = opts.mcpPort ?? 28790, version = opts.version || "4.0.0", dataDir = opts.dataDir || os.tmpdir();
+  const getConfig = opts.getConfig || (() => ({}));
+  const applyUpdate = opts.updateConfigLive || opts.updateConfig || ((p) => ({ ...(getConfig() || {}), ...p }));
+  const subLive = opts.subscribeLiveEvents || opts.subscribeLive;
+  const doCancel = opts.cancelLiveTask || opts.cancelTask || (async () => ({ ok: false, error: "Task cancel not configured" }));
+  const doReconnect = opts.reconnectMcpHub || (opts.mcpHub?.reconnect ? (id) => opts.mcpHub.reconnect(id) : async () => ({ ok: false, error: "MCP Hub not configured" }));
+  const releaseLock = opts.releaseLock || (() => ({ released: 0 }));
+  const maskSecretPath = opts.maskSecretPath || ((p) => String(p || ""));
+  const runValidate = opts.validatePolicyPatch || validatePolicyPatch;
 
   const csrfToken = crypto.randomBytes(24).toString("hex");
   const urlFile = path.join(dataDir, "current-public-url.txt");
-  const autoOpenStampFile = path.join(dataDir, ".studio-auto-open.json");
+  const stampFile = path.join(dataDir, ".studio-auto-open.json");
   const sseClients = new Set();
-  let sseHeartbeatTimer = null;
-  let lastUiHeartbeatMs = 0;
-  let hasAutoOpenedOnce = false;
-  let isListening = false;
-  let unsubscribeLive = null;
+  let hbTimer = null, lastHbMs = 0, autoOpened = false, listening = false, unsubLive = null;
 
-  function wasRecentlyAutoOpenedAcrossRestarts(windowMs = 90000) {
-    try {
-      if (!fs.existsSync(autoOpenStampFile)) return false;
-      const d = JSON.parse(fs.readFileSync(autoOpenStampFile, "utf8"));
-      return Number.isFinite(d?.atMs) && (Date.now() - d.atMs) < windowMs;
-    } catch { return false; }
-  }
-
-  function markAutoOpenedStamp() {
-    try { fs.writeFileSync(autoOpenStampFile, JSON.stringify({ atMs: Date.now() }), "utf8"); } catch {}
-  }
-
-  function isUiOpen() {
-    return sseClients.size > 0 || (Date.now() - lastUiHeartbeatMs) < 15000;
-  }
-
-  function stopSseHeartbeatIfIdle() {
-    if (sseClients.size === 0 && sseHeartbeatTimer) {
-      clearInterval(sseHeartbeatTimer);
-      sseHeartbeatTimer = null;
-    }
-  }
-
-  function dropSseClient(res) {
-    sseClients.delete(res);
-    stopSseHeartbeatIfIdle();
-  }
-
-  function pruneDeadSseClients() {
-    for (const res of [...sseClients]) {
-      if (res.writableEnded || res.destroyed) sseClients.delete(res);
-    }
-    stopSseHeartbeatIfIdle();
-  }
-
-  function ensureSseHeartbeat() {
-    if (sseHeartbeatTimer) return;
-    sseHeartbeatTimer = setInterval(() => {
-      if (sseClients.size === 0) return stopSseHeartbeatIfIdle();
+  const stopHb = () => { if (sseClients.size === 0 && hbTimer) { clearInterval(hbTimer); hbTimer = null; } };
+  const dropSse = (r) => { sseClients.delete(r); stopHb(); };
+  const pruneSse = () => { for (const r of [...sseClients]) if (r.writableEnded || r.destroyed) sseClients.delete(r); stopHb(); };
+  function ensureHb() {
+    if (hbTimer) return;
+    hbTimer = setInterval(() => {
+      if (sseClients.size === 0) return stopHb();
       let alive = 0;
-      for (const res of [...sseClients]) {
-        if (res.writableEnded || res.destroyed) { sseClients.delete(res); continue; }
-        try { res.write(": ping\n\n"); alive++; } catch { sseClients.delete(res); }
+      for (const r of [...sseClients]) {
+        if (r.writableEnded || r.destroyed) { sseClients.delete(r); continue; }
+        try { r.write(": ping\n\n"); alive++; } catch { sseClients.delete(r); }
       }
-      if (alive > 0) lastUiHeartbeatMs = Date.now();
-      stopSseHeartbeatIfIdle();
+      if (alive > 0) lastHbMs = Date.now();
+      stopHb();
     }, SSE_HEARTBEAT_MS);
-    if (typeof sseHeartbeatTimer.unref === "function") sseHeartbeatTimer.unref();
+    hbTimer.unref?.();
   }
-
   function broadcastSse(evt) {
     if (!sseClients.size) return;
     const payload = `data: ${JSON.stringify(evt)}\n\n`;
-    for (const res of [...sseClients]) {
-      if (res.writableEnded || res.destroyed) { dropSseClient(res); continue; }
-      try { res.write(payload); } catch { dropSseClient(res); }
+    for (const r of [...sseClients]) {
+      if (r.writableEnded || r.destroyed) { dropSse(r); continue; }
+      try { r.write(payload); } catch { dropSse(r); }
     }
   }
-
-  if (typeof subscribeLive === "function") {
-    unsubscribeLive = subscribeLive((evt) => broadcastSse(evt));
-  }
+  if (typeof subLive === "function") unsubLive = subLive(broadcastSse);
 
   function maybeAutoOpen(trigger) {
-    if (!isListening || hasAutoOpenedOnce) return;
-    if (process.env.GEMINI_HUB_NO_AUTO_OPEN === "1" || process.env.NODE_ENV === "test") return;
-    const cfg = getConfig() || {};
-    const mode = String(cfg.autoOpenStudio || "on-client").trim().toLowerCase();
-    if (mode === "off") return;
-    if (trigger === "start" && mode !== "on-start") return;
-    if (trigger === "client" && mode !== "on-client") return;
-    if (isUiOpen() || wasRecentlyAutoOpenedAcrossRestarts(90000)) {
-      hasAutoOpenedOnce = true;
-      return;
+    if (!listening || autoOpened || process.env.GEMINI_HUB_NO_AUTO_OPEN === "1" || process.env.NODE_ENV === "test") return;
+    const cfg = getConfig() || {}, mode = String(cfg.autoOpenStudio || "on-activity").trim().toLowerCase();
+    if (mode === "off" || (trigger === "start" && mode !== "on-start") || (trigger === "client" && mode !== "on-activity" && mode !== "on-client")) return;
+    let recent = false;
+    try { if (fs.existsSync(stampFile)) { const d = JSON.parse(fs.readFileSync(stampFile, "utf8")); recent = Number.isFinite(d?.atMs) && (Date.now() - d.atMs) < 90000; } } catch {}
+    if (sseClients.size > 0 || (Date.now() - lastHbMs) < 15000 || recent) { autoOpened = true; return; }
+    autoOpened = true;
+    try { fs.writeFileSync(stampFile, JSON.stringify({ atMs: Date.now() }), "utf8"); } catch {}
+    const out = openStudioWindow(server.address()?.port || port, cfg.studioWindowMode || "app");
+    if (out.ok) console.log(`[admin-console] Auto-opened companion console (${out.method})`);
+  }
+
+  const resolveTunnelMode = (cfg) =>
+    String(opts.tunnelModeOverride || process.env.GEMINI_HUB_TUNNEL_MODE_OVERRIDE || "").trim().toLowerCase()
+    || String(cfg.tunnelMode || "").trim().toLowerCase()
+    || (fs.existsSync(path.join(dataDir, "tunnel-config.yml")) ? "cloudflare-named" : "cloudflare-quick");
+
+  function fallbackEndpoints(cfg) {
+    let origin = `http://127.0.0.1:${mcpPort}`;
+    const tm = resolveTunnelMode(cfg);
+    if (tm !== "none") {
+      const dom = String(cfg.publicDomain || "").trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+      const validDom = dom && dom.toLowerCase() !== "mcp.example.com" ? dom : "";
+      let fileOrigin = "";
+      try { if (fs.existsSync(urlFile)) { const raw = fs.readFileSync(urlFile, "utf8").trim(); if (raw) fileOrigin = new URL(raw).origin; } } catch {}
+      if (tm === "cloudflare-named" && validDom) origin = `https://${validDom}`;
+      else if (fileOrigin) origin = fileOrigin;
+      else if (validDom && tm !== "cloudflare-quick") origin = `https://${validDom}`;
     }
-    hasAutoOpenedOnce = true;
-    markAutoOpenedStamp();
-    const effectivePort = server.address()?.port || port;
-    const winMode = String(cfg.studioWindowMode || "app").trim().toLowerCase();
-    const out = openStudioWindow(effectivePort, winMode);
-    if (out.ok) console.log(`[admin-console] Auto-opened Mission Control (${out.method})`);
+    return { oauthUrl: `${origin}/mcp`, legacyMasked: `${origin}${maskSecretPath(cfg.secretPath)}`, legacyFull: `${origin}${cfg.secretPath || ""}` };
   }
 
-  function resolveEffectiveTunnelMode(cfg) {
-    const ov = String(tunnelModeOverride || process.env.GEMINI_HUB_TUNNEL_MODE_OVERRIDE || "").trim().toLowerCase();
-    if (ov) return ov;
-    return String(cfg.tunnelMode || "").trim().toLowerCase() ||
-      (fs.existsSync(path.join(dataDir, "tunnel-config.yml")) ? "cloudflare-named" : "cloudflare-quick");
-  }
-
-  function computeEndpoints(cfg) {
-    let baseOrigin = `http://127.0.0.1:${mcpPort}`;
-    const effectiveTunnelMode = resolveEffectiveTunnelMode(cfg);
-    if (effectiveTunnelMode !== "none") {
-      const domain = String(cfg.publicDomain || "").trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
-      const validDomain = domain && domain.toLowerCase() !== "mcp.example.com" ? domain : "";
-      let urlOrigin = "";
-      if (fs.existsSync(urlFile)) {
-        try {
-          const raw = fs.readFileSync(urlFile, "utf8").trim();
-          if (raw) urlOrigin = new URL(raw).origin;
-        } catch {}
-      }
-      if (effectiveTunnelMode === "cloudflare-named" && validDomain) baseOrigin = `https://${validDomain}`;
-      else if (urlOrigin) baseOrigin = urlOrigin;
-      else if (validDomain && effectiveTunnelMode !== "cloudflare-quick") baseOrigin = `https://${validDomain}`;
-    }
+  function buildState(effPort) {
+    const cfg = getConfig() || {}, authMode = pickEnum(cfg.authMode, ENUMS.authMode, "legacy"), tunnelMode = resolveTunnelMode(cfg);
+    const oa = opts.oauth2?.getStatus ? opts.oauth2.getStatus() : (typeof opts.getOAuthStatus === "function" ? opts.getOAuthStatus() : null);
+    const toks = Array.isArray(oa?.tokens) ? oa.tokens : (Array.isArray(oa?.activeTokens) ? oa.activeTokens : []);
     return {
-      oauthUrl: `${baseOrigin}/mcp`,
-      legacyMasked: `${baseOrigin}${maskSecretPath(cfg.secretPath)}`,
-      legacyFull: `${baseOrigin}${cfg.secretPath || ""}`
-    };
-  }
-
-  function buildStatePayload(effectivePort) {
-    const cfg = getConfig();
-    return {
-      version,
-      platform: process.platform,
-      arch: process.arch,
-      mcpPort,
-      adminPort: effectivePort,
-      dataDir,
-      tunnelMode: resolveEffectiveTunnelMode(cfg),
-      endpoints: computeEndpoints(cfg),
-      oauth: getOAuthStatus(),
+      version, platform: process.platform, mcpPort, adminPort: effPort, tunnelMode,
+      endpoints: typeof opts.getEndpoints === "function" ? opts.getEndpoints(cfg) : fallbackEndpoints(cfg),
       policy: {
-        readOnlyMode: Boolean(cfg.readOnlyMode),
-        disableShell: Boolean(cfg.disableShell),
-        securityProfile: pickEnum(cfg.securityProfile, POLICY_ENUMS.securityProfile, "power"),
-        pauseWrites: Boolean(cfg.pauseWrites),
-        secretShield: cfg.secretShield !== false,
-        sensitivePathGuard: cfg.sensitivePathGuard !== false,
-        authMode: pickEnum(cfg.authMode, POLICY_ENUMS.authMode, "legacy"),
-        allowAllPaths: Boolean(cfg.allowAllPaths),
-        strictBuiltInPaths: Boolean(cfg.strictBuiltInPaths),
-        allowBuiltInMcpScan: Boolean(cfg.allowBuiltInMcpScan),
+        pauseWrites: Boolean(cfg.pauseWrites), allowAllPaths: Boolean(cfg.allowAllPaths),
         allowedRoots: Array.isArray(cfg.allowedRoots) ? cfg.allowedRoots : [],
-        enabledToolGroups: Array.isArray(cfg.enabledToolGroups) ? cfg.enabledToolGroups : [],
-        externalMcpServers: (cfg.externalMcpServers && typeof cfg.externalMcpServers === "object") ? cfg.externalMcpServers : {},
-        autoOpenStudio: pickEnum(cfg.autoOpenStudio, POLICY_ENUMS.autoOpenStudio, "on-client"),
-        studioWindowMode: pickEnum(cfg.studioWindowMode, POLICY_ENUMS.studioWindowMode, "app")
+        autoOpenStudio: pickEnum(cfg.autoOpenStudio, ENUMS.autoOpenStudio, "on-activity"),
+        studioWindowMode: pickEnum(cfg.studioWindowMode, ENUMS.studioWindowMode, "app"),
+        securityProfile: pickEnum(cfg.securityProfile, ENUMS.securityProfile, "power"),
+        authMode, tunnelMode, strictBuiltInPaths: Boolean(cfg.strictBuiltInPaths), allowBuiltInMcpScan: Boolean(cfg.allowBuiltInMcpScan)
       },
-      toolGroupsCatalog,
-      clientsState: getClientsState(),
-      agents: getAgents()
+      oauth: {
+        enabled: oa?.enabled !== undefined ? Boolean(oa.enabled) : authMode !== "legacy",
+        pin: String(oa?.pin || ""),
+        tokens: toks.map((t) => ({ id: String(t.id || t.hash || ""), clientName: String(t.clientName || t.client_name || t.client_id || "client"), expiresAt: t.expiresAt || t.expires_at || null }))
+      }
     };
   }
 
-  function handlePolicyUpdate(body, res) {
+  function defaultLive() {
+    const cfg = getConfig() || {};
+    return {
+      ts: new Date().toISOString(), uptimeSec: Math.floor(process.uptime()), inFlight: [], recentActivity: [], tasks: [], runningTasksCount: 0,
+      activeLocks: typeof opts.getLocks === "function" ? (opts.getLocks() || {}) : {},
+      pauseWrites: Boolean(cfg.pauseWrites), securityProfile: pickEnum(cfg.securityProfile, ENUMS.securityProfile, "power"),
+      tunnel: typeof opts.getTunnelStatus === "function" ? opts.getTunnelStatus() : { mode: resolveTunnelMode(cfg), status: "local", readyConnections: 0, protocol: "", publicDomain: "", lastCheckedAt: null },
+      externalMcp: opts.mcpHub?.listServers ? opts.mcpHub.listServers() : [],
+      speedStats: { totalCalls: 0, errCount: 0, lastMs: 0, p50Ms: 0, p95Ms: 0, recentMs: [] }
+    };
+  }
+
+  function handlePolicy(body, res) {
     const patch = {};
-    for (const k of POLICY_ALLOWED_KEYS) {
+    for (const k of POLICY_KEYS) {
       if (!Object.prototype.hasOwnProperty.call(body, k)) continue;
-      if (POLICY_ENUMS[k]) {
+      if (ENUMS[k]) {
         const v = String(body[k] ?? "").trim().toLowerCase();
-        if (!POLICY_ENUMS[k].includes(v)) {
-          return writeJson(res, 400, { ok: false, error: `Invalid ${k} "${v}". Allowed: ${POLICY_ENUMS[k].join(", ")}.` });
-        }
+        if (!ENUMS[k].includes(v)) return writeJson(res, 400, { ok: false, error: `Invalid ${k} "${v}".` });
         patch[k] = v;
-      } else if (POLICY_BOOL_KEYS.has(k)) {
+      } else if (BOOL_KEYS.has(k)) {
         if (typeof body[k] !== "boolean") return writeJson(res, 400, { ok: false, error: `${k} must be a boolean.` });
         patch[k] = body[k];
-      } else {
-        patch[k] = body[k];
-      }
+      } else patch[k] = body[k];
     }
-    const validation = validatePolicyPatch(patch, getConfig());
-    if (!validation.ok) {
-      return writeJson(res, 400, { ok: false, error: validation.errors.join("; "), errors: validation.errors });
-    }
-    const updated = updateConfig(patch);
-    return writeJson(res, 200, {
-      ok: true,
-      policy: patch,
-      version,
-      updatedKeys: Object.keys(patch),
-      restartRequired: validation.restartRequired || [],
-      allowedRoots: updated.allowedRoots
-    });
+    const v = runValidate(patch, getConfig() || {});
+    if (!v.ok) return writeJson(res, 400, { ok: false, error: (v.errors || []).join("; "), errors: v.errors || [] });
+    const updated = applyUpdate(patch) || {};
+    return writeJson(res, 200, { ok: true, policy: patch, version, updatedKeys: Object.keys(patch), restartRequired: v.restartRequired || [], allowedRoots: updated.allowedRoots });
   }
 
   const server = http.createServer(async (req, res) => {
-    if (!isLoopbackAddress(req.socket?.remoteAddress)) {
-      return writeJson(res, 403, { error: "Admin console accepts loopback connections only." });
-    }
-    for (const h of PROXY_HEADERS) {
-      if (req.headers[h]) return writeJson(res, 403, { error: `Proxy header "${h}" rejected on local Admin Console.` });
-    }
-    const effectivePort = server.address()?.port || port;
-    if (!isLoopbackHost(req.headers.host, effectivePort)) {
-      return writeJson(res, 403, { error: "Invalid Host header for local Admin Console." });
-    }
-
+    if (!isLoopbackAddr(req.socket?.remoteAddress)) return writeJson(res, 403, { error: "Loopback only." });
+    for (const h of PROXY_HEADERS) if (req.headers[h]) return writeJson(res, 403, { error: `Proxy header "${h}" rejected.` });
+    const effPort = server.address()?.port || port;
+    if (!isLoopbackHost(req.headers.host, effPort)) return writeJson(res, 403, { error: "Invalid Host header." });
     let url;
-    try {
-      url = new URL(req.url || "/", `http://127.0.0.1:${port}`);
-    } catch {
-      return writeJson(res, 400, { error: "Invalid request URL." });
-    }
-
-    if (url.pathname === "/favicon.ico" && req.method === "GET") {
-      res.writeHead(204, { "Cache-Control": "public, max-age=86400" });
-      return res.end();
-    }
+    try { url = new URL(req.url || "/", `http://127.0.0.1:${effPort}`); } catch { return writeJson(res, 400, { error: "Invalid URL." }); }
+    if (url.pathname === "/favicon.ico" && req.method === "GET") { res.writeHead(204, { "Cache-Control": "public, max-age=86400" }); return res.end(); }
 
     if (url.pathname === "/" && req.method === "GET") {
-      lastUiHeartbeatMs = Date.now();
-      const cspNonce = crypto.randomBytes(16).toString("base64");
+      lastHbMs = Date.now();
+      const nonce = crypto.randomBytes(16).toString("base64");
       res.writeHead(200, {
-        "Content-Type": "text/html; charset=utf-8",
-        "Cache-Control": "no-store",
-        "X-Frame-Options": "DENY",
-        "X-Content-Type-Options": "nosniff",
-        "Referrer-Policy": "no-referrer",
-        "Set-Cookie": `hub_admin_csrf=${csrfToken}; HttpOnly; SameSite=Strict; Path=/api/events`,
-        "Content-Security-Policy": `default-src 'self'; style-src 'nonce-${cspNonce}'; style-src-attr 'unsafe-inline'; script-src 'nonce-${cspNonce}'; frame-ancestors 'none'`
+        "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
+        "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+        "Set-Cookie": `hub_admin_csrf=${csrfToken}; HttpOnly; SameSite=Strict; Path=/api`,
+        "Content-Security-Policy": `default-src 'self'; style-src 'nonce-${nonce}'; style-src-attr 'unsafe-inline'; script-src 'nonce-${nonce}'; frame-ancestors 'none'`
       });
-      return res.end(renderConsoleHtml(csrfToken, cspNonce));
+      return res.end(renderHtml(csrfToken, nonce));
     }
 
-    const reqOrigin = req.headers.origin;
-    if (reqOrigin) {
-      let originOk = false;
-      try {
-        const ou = new URL(String(reqOrigin));
-        originOk = (ou.protocol === "http:" || ou.protocol === "https:") && isLoopbackHost(ou.host, effectivePort);
-      } catch {}
-      if (!originOk) return writeJson(res, 403, { error: "Cross-origin request blocked." });
+    if (req.headers.origin) {
+      let ok = false;
+      try { const o = new URL(String(req.headers.origin)); ok = (o.protocol === "http:" || o.protocol === "https:") && isLoopbackHost(o.host, effPort); } catch {}
+      if (!ok) return writeJson(res, 403, { error: "Cross-origin request blocked." });
     }
+    const sfs = String(req.headers["sec-fetch-site"] || "").toLowerCase();
+    if (sfs && sfs !== "same-origin" && sfs !== "none") return writeJson(res, 403, { error: "Cross-site request blocked." });
 
-    const secFetchSite = String(req.headers["sec-fetch-site"] || "").toLowerCase();
-    if (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none") {
-      return writeJson(res, 403, { error: "Cross-site request blocked." });
-    }
-
-    // SSE live feed: authenticated strictly via HttpOnly SameSite=Strict cookie (no URL query CSRF)
+    const cookies = parseCookies(req.headers.cookie);
     if (url.pathname === "/api/events" && req.method === "GET") {
-      const cookies = parseCookies(req.headers.cookie);
-      if (!safeEq(cookies.hub_admin_csrf, csrfToken)) {
-        return writeJson(res, 403, { error: "Invalid CSRF token." });
-      }
-      pruneDeadSseClients();
-      if (sseClients.size >= MAX_SSE_CLIENTS) {
-        return writeJson(res, 429, { error: `Too many active SSE clients (max ${MAX_SSE_CLIENTS}).` });
-      }
-      lastUiHeartbeatMs = Date.now();
-      hasAutoOpenedOnce = true;
-      res.writeHead(200, {
-        "Content-Type": "text/event-stream; charset=utf-8",
-        "Cache-Control": "no-store",
-        "X-Content-Type-Options": "nosniff",
-        "Connection": "keep-alive"
-      });
-      res.on("error", () => dropSseClient(res));
-      req.on("close", () => dropSseClient(res));
-      res.on("close", () => dropSseClient(res));
+      if (url.searchParams.has("csrf") || !safeEq(cookies.hub_admin_csrf, csrfToken)) return writeJson(res, 403, { error: "Invalid CSRF token." });
+      pruneSse();
+      if (sseClients.size >= MAX_SSE_CLIENTS) return writeJson(res, 429, { error: `Too many SSE clients (max ${MAX_SSE_CLIENTS}).` });
+      lastHbMs = Date.now(); autoOpened = true;
+      res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Connection": "keep-alive" });
+      res.on("error", () => dropSse(res)); req.on("close", () => dropSse(res)); res.on("close", () => dropSse(res));
       res.write(`data: ${JSON.stringify({ type: "hello", ts: new Date().toISOString() })}\n\n`);
-      sseClients.add(res);
-      ensureSseHeartbeat();
+      sseClients.add(res); ensureHb();
       return;
     }
 
-    if (!safeEq(req.headers["x-csrf-token"], csrfToken)) {
+    const hdrCsrf = req.headers["x-hub-csrf"] || req.headers["x-csrf-token"];
+    if (!safeEq(hdrCsrf, csrfToken) || (cookies.hub_admin_csrf !== undefined && !safeEq(cookies.hub_admin_csrf, csrfToken))) {
       return writeJson(res, 403, { error: "Invalid CSRF token." });
     }
 
     try {
-      const key = `${req.method} ${url.pathname}`;
-      switch (key) {
-        case "GET /api/live":
-          lastUiHeartbeatMs = Date.now();
-          return writeJson(res, 200, getLiveSnapshot());
-        case "GET /api/health-matrix":
-          return writeJson(res, 200, getHealthMatrix());
-        case "GET /api/tasks": {
-          const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 25));
-          return writeJson(res, 200, { tasks: getTasksList(limit) });
-        }
-        case "POST /api/tasks/cancel": {
-          const body = await readJsonBody(req);
-          if (!body?.id) return writeJson(res, 400, { ok: false, error: "Missing task id" });
-          const out = await cancelTask(String(body.id));
-          return writeJson(res, out?.ok ? 200 : 400, out);
-        }
-        case "GET /api/update":
-          return writeJson(res, 200, getUpdateStatus());
-        case "POST /api/update/check":
-          return writeJson(res, 200, await checkUpdateNow());
-        case "POST /api/update/snooze": {
-          const body = await readJsonBody(req);
-          return writeJson(res, 200, snoozeUpdate(body?.hours ?? 24));
-        }
-        case "POST /api/update/skip": {
-          const body = await readJsonBody(req);
-          return writeJson(res, 200, skipUpdate(body?.version || ""));
-        }
-        case "POST /api/update/simulate":
-          return writeJson(res, 410, { ok: false, error: "Remote self-update simulation disabled in private self-hosted build" });
-        case "POST /api/update/apply":
-          return writeJson(res, 410, { ok: false, error: "Remote self-update disabled in private self-hosted build" });
-        case "POST /api/studio/popout": {
-          const body = await readJsonBody(req);
-          const mode = String(body?.mode || getConfig()?.studioWindowMode || "app").toLowerCase();
-          const out = openStudioWindow(effectivePort, mode);
-          return writeJson(res, out.ok ? 200 : 500, out);
-        }
-        case "GET /api/state":
-          lastUiHeartbeatMs = Date.now();
-          return writeJson(res, 200, buildStatePayload(effectivePort));
-        case "GET /api/audit": {
-          const limit = Number(url.searchParams.get("limit")) || 80;
-          const tool = url.searchParams.get("tool") || "";
-          const onlyErrors = url.searchParams.get("onlyErrors") === "1";
-          return writeJson(res, 200, { entries: readAuditRecent({ limit, tool, onlyErrors }) });
-        }
-        case "GET /api/metrics":
-          return writeJson(res, 200, getMetrics());
-        case "POST /api/policy":
-          return handlePolicyUpdate(await readJsonBody(req), res);
-        case "POST /api/agent-toggle": {
-          const body = await readJsonBody(req);
-          if (!body?.id) return writeJson(res, 400, { error: "Missing agent id" });
-          setAgentEnabled(String(body.id), Boolean(body.enabled));
-          return writeJson(res, 200, { ok: true, id: body.id, enabled: Boolean(body.enabled) });
-        }
-        case "POST /api/secret-path/rotate":
-          if (typeof rotateSecretPath !== "function") return writeJson(res, 501, { error: "rotateSecretPath not configured" });
-          return writeJson(res, 200, { ok: true, masked: rotateSecretPath().masked });
-        case "POST /api/oauth/rotate-pin":
-          return writeJson(res, 200, { ok: true, pin: rotatePin() });
-        case "POST /api/oauth/revoke-all":
-          return writeJson(res, 200, { ok: true, ...revokeAllTokens() });
+      switch (`${req.method} ${url.pathname}`) {
+        case "GET /api/live": lastHbMs = Date.now(); return writeJson(res, 200, typeof opts.getLiveSnapshot === "function" ? opts.getLiveSnapshot() : defaultLive());
+        case "GET /api/state": lastHbMs = Date.now(); return writeJson(res, 200, buildState(effPort));
+        case "POST /api/policy": return handlePolicy(await readJsonBody(req), res);
+        case "POST /api/tasks/cancel": { const b = await readJsonBody(req); if (!b?.id) return writeJson(res, 400, { ok: false, error: "Missing task id" }); const out = await doCancel(String(b.id)); return writeJson(res, out?.ok ? 200 : 400, out); }
+        case "POST /api/locks/release": { const b = await readJsonBody(req); return writeJson(res, 200, { ok: true, ...releaseLock(b?.slot ? String(b.slot) : "") }); }
+        case "POST /api/mcp-hub/reconnect": { const b = await readJsonBody(req); try { return writeJson(res, 200, { ok: true, ...(await doReconnect(b?.server ? String(b.server) : undefined)) }); } catch { return writeJson(res, 400, { ok: false, error: "MCP Hub reconnect failed" }); } }
+        case "POST /api/studio/popout": { const b = await readJsonBody(req); const out = openStudioWindow(effPort, b?.mode || getConfig()?.studioWindowMode || "app"); return writeJson(res, out.ok ? 200 : 500, out); }
+        case "POST /api/oauth/rotate-pin": return writeJson(res, 200, { ok: true, pin: opts.oauth2?.rotatePin ? opts.oauth2.rotatePin() : (typeof opts.rotatePin === "function" ? opts.rotatePin() : "") });
         case "POST /api/oauth/revoke": {
-          const body = await readJsonBody(req);
-          const id = String(body?.id || "").trim();
+          const b = await readJsonBody(req);
+          if (b?.all) return writeJson(res, 200, { ok: true, ...(opts.oauth2?.revokeAllTokens ? opts.oauth2.revokeAllTokens() : (typeof opts.revokeAllTokens === "function" ? opts.revokeAllTokens() : { revoked: 0 })) });
+          const id = String(b?.id || "").trim();
           if (!id) return writeJson(res, 400, { ok: false, error: "Token id is required." });
-          return writeJson(res, 200, { ok: revokeToken(id) });
+          return writeJson(res, 200, { ok: Boolean(opts.oauth2?.revokeTokenByHash ? opts.oauth2.revokeTokenByHash(id) : (typeof opts.revokeToken === "function" ? opts.revokeToken(id) : false)) });
         }
-        case "POST /api/pick-folder":
-          return writeJson(res, 200, await pickNativeFolder());
-        case "GET /api/checkpoints":
-          return writeJson(res, 200, { checkpoints: getCheckpoints(Number(url.searchParams.get("limit") || 20)) });
-        case "POST /api/checkpoints/restore": {
-          const body = await readJsonBody(req);
-          if (!body?.id) return writeJson(res, 400, { error: "Missing checkpoint id" });
-          try {
-            return writeJson(res, 200, restoreCheckpoint(String(body.id)));
-          } catch (cpErr) {
-            console.error("[admin-console] Checkpoint restore failed:", cpErr?.message || cpErr);
-            return writeJson(res, 400, { ok: false, error: "Checkpoint restore failed (invalid id or missing backup)" });
-          }
-        }
-        case "GET /api/mcp-hub":
-          return writeJson(res, 200, { servers: getMcpHubStatus() });
-        case "POST /api/mcp-hub/scan":
-          return writeJson(res, 200, { discovered: scanMcpHub() });
-        case "POST /api/mcp-hub/reconnect": {
-          const body = await readJsonBody(req);
-          try {
-            const out = await reconnectMcpHub(body?.server ? String(body.server) : undefined);
-            return writeJson(res, 200, { ok: true, ...out });
-          } catch (err) {
-            console.error("[admin-console] MCP Hub reconnect failed:", err?.message || err);
-            return writeJson(res, 400, { ok: false, error: "MCP Hub reconnect failed" });
-          }
-        }
-        case "POST /api/locks/release": {
-          const body = await readJsonBody(req);
-          return writeJson(res, 200, { ok: true, ...releaseLock(body?.slot ? String(body.slot) : "") });
-        }
-        case "GET /api/clients/permissions":
-          return writeJson(res, 200, getClientPermissions());
-        case "POST /api/clients/permissions": {
-          const body = await readJsonBody(req);
-          const clientId = String(body?.clientId || "").trim();
-          if (!clientId) return writeJson(res, 400, { ok: false, error: "Missing clientId" });
-          const out = saveClientPermission(clientId, body?.patch || body);
-          return writeJson(res, out?.ok ? 200 : 400, out);
-        }
-        case "POST /api/clients/create": {
-          const body = await readJsonBody(req);
-          const clientId = String(body?.clientId || "").trim();
-          if (!clientId) return writeJson(res, 400, { ok: false, error: "Missing clientId" });
-          const out = createClientPath(clientId, body);
-          return writeJson(res, out?.ok ? 200 : 400, out);
-        }
-        case "POST /api/clients/delete": {
-          const body = await readJsonBody(req);
-          const clientId = String(body?.clientId || "").trim();
-          if (!clientId) return writeJson(res, 400, { ok: false, error: "Missing clientId" });
-          const out = deleteClientPath(clientId);
-          return writeJson(res, out?.ok ? 200 : 400, out);
-        }
-        default:
-          return writeJson(res, 404, { error: "Not Found" });
+        default: return writeJson(res, 404, { error: "Not Found" });
       }
     } catch (err) {
       if (err?.message === "Body too large") return writeJson(res, 413, { error: "Body too large" });
       if (err instanceof SyntaxError) return writeJson(res, 400, { error: "Invalid JSON body" });
-      console.error("[admin-console] Request handler error:", err?.message || err);
       return writeJson(res, 500, { error: "Internal server error" });
     }
   });
 
-  server.on("error", (err) => {
-    console.error(`[admin-console] Failed to listen on http://127.0.0.1:${port}: ${err?.message || err}`);
-  });
-
+  server.on("error", (err) => console.error(`[admin-console] Listen failed on 127.0.0.1:${port}: ${err?.message || err}`));
   server.listen(port, "127.0.0.1", () => {
-    isListening = true;
-    const effectivePort = server.address()?.port || port;
-    console.log(`[admin-console] Local-only Mission Control ready at http://127.0.0.1:${effectivePort} (never exposed to tunnel)`);
+    listening = true;
+    console.log(`[admin-console] Companion console ready at http://127.0.0.1:${server.address()?.port || port}`);
     setTimeout(() => maybeAutoOpen("start"), 800).unref();
   });
 
@@ -674,21 +315,15 @@ export function startAdminConsole({
     server,
     get port() { return server.address()?.port || port; },
     csrfToken,
-    notifyClientActivity: (_clientId, event) => {
-      if (event === "connect" || event === "tool_start") maybeAutoOpen("client");
+    notifyClientActivity: (cid, ev, tool) => {
+      if (!ev || ev === "connect" || ev === "tool_start" || ev === "activity") maybeAutoOpen("client");
+      if (typeof opts.onClientActivity === "function") { try { opts.onClientActivity(cid, ev, tool); } catch {} }
     },
-    notifyUpdateAvailable: () => {},
-    openWindow: (mode) => {
-      const effectivePort = server.address()?.port || port;
-      return openStudioWindow(effectivePort, mode || getConfig()?.studioWindowMode || "app");
-    },
+    openWindow: (mode) => openStudioWindow(server.address()?.port || port, mode || getConfig()?.studioWindowMode || "app"),
     close: () => {
-      try { if (typeof unsubscribeLive === "function") unsubscribeLive(); } catch {}
-      if (sseHeartbeatTimer) { clearInterval(sseHeartbeatTimer); sseHeartbeatTimer = null; }
-      for (const r of [...sseClients]) {
-        sseClients.delete(r);
-        try { r.end(); } catch {}
-      }
+      try { unsubLive?.(); } catch {}
+      if (hbTimer) { clearInterval(hbTimer); hbTimer = null; }
+      for (const r of [...sseClients]) { sseClients.delete(r); try { r.end(); } catch {} }
       try { server.close(); } catch {}
     }
   };

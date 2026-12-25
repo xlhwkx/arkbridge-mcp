@@ -1,34 +1,27 @@
 {
   "name": "gemini-local-master-hub",
-  "version": "3.0.0",
+  "version": "4.0.0",
   "license": "AGPL-3.0-only",
   "type": "module",
-  "description": "Private self-hosted Windows Streamable HTTP & stdio MCP hub (52 tools, 8 groups) for Gemini Web & local dev automation — with auto-rollback edits, run_pipeline, persistent UTF-8 terminal, ~9ms Win32 desktop worker, Chrome DevTools & Mission Control Studio UI.",
+  "description": "Private self-hosted Windows Streamable HTTP & stdio MCP hub (49 tools, 8 groups) for Gemini Web & local dev automation — single-process tunnel supervisor, precompiled Win32 desktop worker, live process & speed telemetry, Chrome DevTools & whisper-quiet Companion Side-Card UI.",
   "bin": {
     "gemini-local-master-hub": "./run-all.mjs",
-    "gemini-local-master-hub-server": "./server.mjs",
-    "ask-gemini-mcp": "./ask-gemini-mcp.mjs"
+    "gemini-local-master-hub-server": "./server.mjs"
   },
   "files": [
     "server.mjs",
     "run-all.mjs",
-    "ask-gemini-mcp.mjs",
     "local-tools.mjs",
     "security-core.mjs",
     "oauth2.mjs",
     "admin-console.mjs",
-    "cua-bridge.mjs",
     "devtools-bridge.mjs",
     "mcp-hub.mjs",
-    "doctor.mjs",
     "core/",
     "lib/",
     "tools/",
     "ui/",
-    "winrt-ocr.ps1",
-    "template-match.ps1",
     "win32-desktop.ps1",
-    "gemini-action.ps1",
     "config.example.json",
     "tunnel-config.example.yml",
     "README.md",
@@ -82,8 +75,7 @@
   "scripts": {
     "start": "node server.mjs",
     "start:stdio": "node server.mjs --stdio",
-    "daemon": "node run-all.mjs",
-    "doctor": "node run-all.mjs doctor",
+    "daemon": "node server.mjs --with-tunnel",
     "test": "node --test ../tests/*.test.mjs",
     "prepack": "node -e \"const fs=require('fs');if(fs.existsSync('../README.md'))fs.copyFileSync('../README.md','README.md');if(fs.existsSync('../LICENSE'))fs.copyFileSync('../LICENSE','LICENSE');\"",
     "postpack": "node -e \"const fs=require('fs');for(const f of ['README.md','LICENSE'])try{fs.unlinkSync(f)}catch{}\""

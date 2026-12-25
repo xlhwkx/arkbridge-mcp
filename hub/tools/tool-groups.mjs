@@ -52,16 +52,13 @@ export const TOOL_GROUPS = {
     "desktop_hotkey",
     "desktop_scroll",
     "desktop_clipboard",
-    "desktop_run_steps",
     "desktop_drag",
     "desktop_ocr_find",
     "desktop_find_image",
-    "desktop_window_control",
     "vision_inspect"
   ],
   browser: [
     "browser_devtools",
-    "browser_cua",
     "browser_ask_user"
   ],
   mcp_hub: [

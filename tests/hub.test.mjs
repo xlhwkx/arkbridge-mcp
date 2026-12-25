@@ -37,7 +37,6 @@ import {
   getEditBackupDir
 } from "../hub/local-tools.mjs";
 import { createMcpHubManager, scanLocalMcpConfigs } from "../hub/mcp-hub.mjs";
-import { runDoctor, installAgentRule } from "../hub/doctor.mjs";
 import { notifyDesktop } from "../hub/local-tools.mjs";
 import { startAdminConsole } from "../hub/admin-console.mjs";
 import { createOAuth2Manager } from "../hub/oauth2.mjs";
@@ -46,9 +45,8 @@ import {
   suggestClosestTools,
   computeToolMetrics,
   validatePolicyPatch,
-  buildOpenApiSpec,
   matchAllowedCorsOrigin
-} from "../hub/lib/openapi-bridge.mjs";
+} from "../hub/core/policy-utils.mjs";
 import { createTerminalSessionManager } from "../hub/lib/terminal-sessions.mjs";
 import { registerPipelineTools } from "../hub/tools/pipeline-tools.mjs";
 import { systemInspectSafe } from "../hub/lib/system-inspect.mjs";
@@ -204,29 +202,12 @@ test("mcpHub lists configured servers, scans configs without crashing, and redac
   mgr.closeAll();
 });
 
-test("runDoctor & installAgentRule work cleanly in isolated directories", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-test-doc-"));
+test("notifyDesktop respects GEMINI_HUB_NO_NOTIFY opt-out", () => {
+  process.env.GEMINI_HUB_NO_NOTIFY = "1";
   try {
-    const doc = await runDoctor({ dataDir: dir, rootDir: dir });
-    assert.ok(Array.isArray(doc.checks));
-    assert.ok(doc.checks.some((c) => c.name === "node" && c.level === "OK"));
-
-    const ruleRes = installAgentRule({ agent: "antigravity", mention: "TestHub", userHome: dir, scope: "global" });
-    assert.equal(ruleRes.ok, true);
-    assert.ok(fs.readFileSync(ruleRes.targetFile, "utf8").includes("@TestHub"));
-
-    const claudeRes = installAgentRule({ agent: "claude", mention: "TestHub", userHome: dir, scope: "global" });
-    assert.equal(claudeRes.ok, true);
-    installAgentRule({ agent: "claude", mention: "TestHub2", userHome: dir, scope: "global" });
-    const claudeText = fs.readFileSync(claudeRes.targetFile, "utf8");
-    assert.equal(claudeText.includes("@TestHub2"), true);
-    assert.equal((claudeText.match(/GEMINI-LOCAL-MASTER-HUB:START/g) || []).length, 1);
-
-    process.env.GEMINI_HUB_NO_NOTIFY = "1";
     assert.equal(notifyDesktop("Test", "Msg"), false);
-    delete process.env.GEMINI_HUB_NO_NOTIFY;
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    delete process.env.GEMINI_HUB_NO_NOTIFY;
   }
 });
 
@@ -255,25 +236,6 @@ test("restoreCheckpoint is atomic when a later file backup is missing", () => {
     assert.equal(fs.readFileSync(f1, "utf8"), "current-1\n");
     assert.equal(fs.readFileSync(f2, "utf8"), "current-2\n");
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("runDoctor reports admin_console OK for HTML 200 response", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-test-doc-html-"));
-  const srv = http.createServer((req, res) => {
-    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-    res.end("<!doctype html><html><body>Studio</body></html>");
-  });
-  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
-  const adminPort = srv.address().port;
-  try {
-    fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ port: 29989, adminPort }, null, 2));
-    const doc = await runDoctor({ dataDir: dir, rootDir: dir });
-    const adm = doc.checks.find((c) => c.name === "admin_console");
-    assert.equal(adm?.level, "OK");
-  } finally {
-    srv.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -582,14 +544,14 @@ test("Admin Console rejects missing CSRF with 403 and OAuth2 PIN rotates cleanly
     });
     assert.equal(okRes.status, 200);
     const body = await okRes.json();
-    assert.ok(body.toolGroupsCatalog?.core?.length > 0);
+    assert.ok(body.policy && body.endpoints);
   } finally {
     handle.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("openapi-bridge: spellcheck suggestions, metrics P95, policy guard, CORS whitelist & OpenAPI 3.1 spec", () => {
+test("policy-utils: spellcheck suggestions, metrics P95, policy guard & CORS whitelist", () => {
   const hints = suggestClosestTools("batch_grep", ["batch_search", "grep_search", "read_file", "edit_file"]);
   assert.ok(hints.includes("batch_search") || hints.includes("grep_search"));
 
@@ -603,13 +565,6 @@ test("openapi-bridge: spellcheck suggestions, metrics P95, policy guard, CORS wh
 
   assert.equal(matchAllowedCorsOrigin("https://chat.example.com", ["https://chat.example.com"]), "https://chat.example.com");
   assert.equal(matchAllowedCorsOrigin("https://evil.example.com", ["https://chat.example.com"]), null);
-
-  const spec = buildOpenApiSpec({
-    tools: [{ name: "read_file", description: "Read file", inputSchema: { type: "object", properties: { filePath: { type: "string" } } } }],
-    serverUrl: "https://example.com/mcp/rest"
-  });
-  assert.equal(spec.openapi, "3.1.0");
-  assert.ok(spec.paths["/read_file"]?.post?.operationId === "read_file");
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-test-metrics-"));
   try {
@@ -766,14 +721,10 @@ test("security & safety regressions: Windows extended/ADS paths, policy gaps, bi
       );
     }
 
-    // 2. Policy covers newly hardened DevTools & desktop_window_control actions
+    // 2. Policy covers newly hardened DevTools actions
     for (const act of ["take_heapsnapshot", "screencast_start", "performance_stop_trace", "set_logpoints"]) {
       assert.equal(evaluateToolPolicy("browser_devtools", { action: act }, { readOnlyMode: true }).allowed, false);
       assert.equal(evaluateToolPolicy("browser_devtools", { action: act }, { pauseWrites: true }).allowed, false);
-    }
-    for (const act of ["move_cursor", "zoom", "page"]) {
-      assert.equal(evaluateToolPolicy("desktop_window_control", { action: act }, { readOnlyMode: true }).allowed, false);
-      assert.equal(evaluateToolPolicy("desktop_window_control", { action: act }, { pauseWrites: true }).allowed, false);
     }
 
     // 3. batchReadSafe skips binary files cleanly without throwing
@@ -1315,7 +1266,6 @@ test("v2.0.4 regressions: 0444 read-only edit+restore_backup, strict run_pipelin
     const plugVer = JSON.parse(fs.readFileSync(path.join(repoRoot, "plugin.json"), "utf8")).version;
     assert.equal(lockVer, pkgVer, "hub/package-lock.json version must match hub/package.json");
     assert.equal(plugVer, pkgVer, "plugin.json version must match hub/package.json");
-    assert.equal(buildOpenApiSpec().info.version, pkgVer, "openapi-bridge default version must match hub/package.json");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -1877,15 +1827,12 @@ test("v2.0.8 regressions: monotonic policy, desktop_run_steps/mcp_hub(search)/br
     assert.equal(mergeSecurityProfile("standard", "readonly"), "readonly");
     assert.equal(mergeSecurityProfile("power", undefined), "power");
 
-    // 2. Policy tightening: desktop_run_steps, mcp_hub(search), browser_devtools(reconnect/select_page), browser_cua(motion_policy)
-    assert.equal(evaluateToolPolicy("desktop_run_steps", {}, { securityProfile: "standard" }).allowed, false);
-    assert.equal(evaluateToolPolicy("desktop_run_steps", {}, { disableShell: true }).allowed, false);
+    // 2. Policy tightening: mcp_hub(search), browser_devtools(reconnect/select_page)
     assert.equal(evaluateToolPolicy("mcp_hub", { action: "search" }, { securityProfile: "readonly" }).allowed, false);
     assert.equal(evaluateToolPolicy("mcp_hub", { action: "search" }, { pauseWrites: true }).allowed, false);
     assert.equal(evaluateToolPolicy("browser_devtools", { action: "list_pages", reconnect: true }, { readOnlyMode: true }).allowed, false);
     assert.equal(evaluateToolPolicy("browser_devtools", { action: "list_pages", browserUrl: "http://127.0.0.1:9222" }, { pauseWrites: true }).allowed, false);
     assert.equal(evaluateToolPolicy("browser_devtools", { action: "select_page" }, { readOnlyMode: true }).allowed, false);
-    assert.equal(evaluateToolPolicy("browser_cua", { action: "motion_policy" }, { readOnlyMode: true }).allowed, false);
 
     // 3. Loopback SSRF guard & validateToolPathArgs
     assert.equal(isLoopbackHttpUrl("http://127.0.0.1:9222"), true);
@@ -1947,20 +1894,8 @@ test("v2.0.8 regressions: monotonic policy, desktop_run_steps/mcp_hub(search)/br
     assert.equal(pruned.auditJsonlTrimmed, true);
     assert.ok(fs.statSync(auditJsonl).size < bigLines.length);
 
-    // 7. OpenAPI spec: IPv6 CORS, securitySchemes for oauth2, truncation metadata
+    // 7. IPv6 CORS match
     assert.equal(matchAllowedCorsOrigin("http://[::1]:3000", ["http://[::1]:3000"]), "http://[::1]:3000");
-    const fakeTools = Array.from({ length: 35 }, (_, i) => ({
-      name: `tool_${i}`,
-      description: `Tool ${i}`,
-      inputSchema: { type: "object", properties: { x: { type: "string" } }, required: i === 0 ? ["x"] : [] }
-    }));
-    const oaSpec = buildOpenApiSpec({ tools: fakeTools, maxOps: 10, authMode: "oauth2" });
-    assert.equal(oaSpec["x-hub-tools-total"], 35);
-    assert.equal(oaSpec["x-hub-tools-included"], 10);
-    assert.equal(oaSpec["x-hub-tools-truncated"], true);
-    assert.equal(oaSpec.paths["/tool_0"].post.requestBody.required, true);
-    assert.equal(oaSpec.paths["/tool_1"].post.requestBody.required, false);
-    assert.ok(oaSpec.components?.securitySchemes?.bearerAuth);
 
     // 8. run_pipeline respects AbortSignal and clears stale media on failed step
     let pipeHandler = null;
@@ -2091,7 +2026,7 @@ test("run-all daemon: skips duplicate startup when healthy hub is already listen
       });
     });
     assert.equal(res.code, 0, `Expected duplicate daemon to exit 0, got ${res.code} (stderr: ${res.stderr})`);
-    assert.match(res.stdout, /\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] \[hub-daemon\] Healthy gemini-local-master-hub is already listening/);
+    assert.match(res.stdout, /Healthy (?:gemini-local-master-hub|hub) is already listening/);
   } finally {
     mockServer.close();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -2108,8 +2043,8 @@ test("Windows PowerShell CLIXML cleanup & winrt-ocr.ps1 AllowEmptyString regress
   assert.equal(stripPowershellClixml(clixmlSample), "real stderr line");
   assert.equal(stripPowershellClixml("plain stderr"), "plain stderr");
 
-  const ocrScript = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "hub", "winrt-ocr.ps1"), "utf8");
-  assert.match(ocrScript, /\[AllowEmptyString\(\)\]\[string\]\$Query/);
+  const psScript = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "hub", "win32-desktop.ps1"), "utf8");
+  assert.match(psScript, /Invoke-WinRtOcrAction/);
 });
 
 test("devtools-bridge: channel normalization, executablePath & autoConnect status", () => {

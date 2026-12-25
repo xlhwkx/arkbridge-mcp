@@ -15,6 +15,8 @@ param(
   [int]$CropY = 0,
   [int]$CropW = 0,
   [int]$CropH = 0,
+  [string]$Crop = "",
+  [int]$NoCache = 0,
   [string]$DiffHash = "",
   [double]$X = 0,
   [double]$Y = 0,
@@ -46,9 +48,6 @@ param(
 
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-
-Add-Type -AssemblyName System.Drawing
-Add-Type -AssemblyName System.Windows.Forms
 
 $cs = @"
 using System;
@@ -524,7 +523,7 @@ public static class HubWin32Desktop
     }
 
     // 8x8 grid luminance hash (quantized 4-bit per cell -> 64 hex chars): detects frame diffs cleanly in <1ms
-    private static string ComputeGridHash8x8(Bitmap bmp)
+    public static string ComputeGridHash8x8(Bitmap bmp)
     {
         using (Bitmap tiny = new Bitmap(8, 8, PixelFormat.Format24bppRgb))
         {
@@ -703,6 +702,121 @@ public static class HubWin32Desktop
             if (finalBmp != null) finalBmp.Dispose();
             if (cropped != null) cropped.Dispose();
             if (raw != null) raw.Dispose();
+        }
+    }
+
+    public sealed class OcrCapturePrep
+    {
+        public Bitmap bitmap;
+        public string hash;
+        public int fullWidth;
+        public int fullHeight;
+        public int cropX;
+        public int cropY;
+        public int cropW;
+        public int cropH;
+        public bool cropped;
+        public int originX;
+        public int originY;
+    }
+
+    public static OcrCapturePrep PrepareOcrBitmap(
+        int pid,
+        long windowId,
+        string imagePath,
+        bool hasCrop,
+        double cropX,
+        double cropY,
+        double cropW,
+        double cropH)
+    {
+        int originX = 0, originY = 0;
+        Bitmap raw = null;
+        Bitmap target = null;
+        try
+        {
+            if (!string.IsNullOrEmpty(imagePath))
+            {
+                raw = new Bitmap(imagePath);
+            }
+            else
+            {
+                raw = CaptureRawBitmap(pid, windowId, out originX, out originY);
+            }
+            int fullW = raw.Width;
+            int fullH = raw.Height;
+            int rx = 0, ry = 0, rw = fullW, rh = fullH;
+            bool didCrop = false;
+            target = raw;
+
+            if (hasCrop &&
+                !double.IsNaN(cropX) && !double.IsInfinity(cropX) &&
+                !double.IsNaN(cropY) && !double.IsInfinity(cropY) &&
+                !double.IsNaN(cropW) && !double.IsInfinity(cropW) &&
+                !double.IsNaN(cropH) && !double.IsInfinity(cropH) &&
+                cropX >= 0 && cropY >= 0 && cropW > 0 && cropH > 0)
+            {
+                bool isNorm = (cropX <= 1.0 && cropY <= 1.0 && cropW <= 1.0 && cropH <= 1.0);
+                rx = isNorm ? (int)Math.Round(cropX * fullW) : (int)Math.Round(cropX);
+                ry = isNorm ? (int)Math.Round(cropY * fullH) : (int)Math.Round(cropY);
+                rw = isNorm ? (int)Math.Round(cropW * fullW) : (int)Math.Round(cropW);
+                rh = isNorm ? (int)Math.Round(cropH * fullH) : (int)Math.Round(cropH);
+                rx = Math.Max(0, Math.Min(fullW - 1, rx));
+                ry = Math.Max(0, Math.Min(fullH - 1, ry));
+                rw = Math.Max(1, Math.Min(rw, fullW - rx));
+                rh = Math.Max(1, Math.Min(rh, fullH - ry));
+
+                Bitmap croppedBmp = new Bitmap(rw, rh, PixelFormat.Format24bppRgb);
+                try
+                {
+                    using (Graphics g = Graphics.FromImage(croppedBmp))
+                    {
+                        g.DrawImage(raw, new Rectangle(0, 0, rw, rh), new Rectangle(rx, ry, rw, rh), GraphicsUnit.Pixel);
+                    }
+                }
+                catch
+                {
+                    croppedBmp.Dispose();
+                    throw;
+                }
+                raw.Dispose();
+                raw = null;
+                target = croppedBmp;
+                didCrop = true;
+            }
+
+            string hash = ComputeGridHash8x8(target);
+            var prep = new OcrCapturePrep
+            {
+                bitmap = target,
+                hash = hash,
+                fullWidth = fullW,
+                fullHeight = fullH,
+                cropX = rx,
+                cropY = ry,
+                cropW = rw,
+                cropH = rh,
+                cropped = didCrop,
+                originX = originX,
+                originY = originY
+            };
+            target = null;
+            raw = null;
+            return prep;
+        }
+        finally
+        {
+            if (target != null) target.Dispose();
+            if (raw != null && !ReferenceEquals(raw, target)) raw.Dispose();
+        }
+    }
+
+    public static byte[] EncodeBitmapToPngBytes(Bitmap bmp)
+    {
+        using (var ms = new MemoryStream())
+        {
+            bmp.Save(ms, ImageFormat.Png);
+            return ms.ToArray();
         }
     }
 
@@ -1550,12 +1664,82 @@ public static class HubWin32Desktop
 }
 "@
 
-Add-Type -TypeDefinition $cs -ReferencedAssemblies @("System.Drawing", "System.Windows.Forms")
+# ---- Precompiled C# Helper DLL Cache (eliminates ~850ms csc.exe cold-start cliff) ----
+$script:HubWin32DllCached = $false
+$refAssemblies = @("System.Drawing", "System.Windows.Forms")
+$tempDir = [System.IO.Path]::GetTempPath()
+$sha = [System.Security.Cryptography.SHA256]::Create()
+try {
+  $hashBytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($cs))
+  $hash16 = ([System.BitConverter]::ToString($hashBytes) -replace '-', '').ToLowerInvariant().Substring(0, 16)
+} finally {
+  $sha.Dispose()
+}
+$dllName = "gemini-hub-win32-helper-$hash16.dll"
+$dllPath = Join-Path $tempDir $dllName
+$loadedHelper = $false
+
+if (Test-Path -LiteralPath $dllPath) {
+  try {
+    Add-Type -Path $dllPath
+    if ($null -ne ("HubWin32Desktop" -as [type])) {
+      $loadedHelper = $true
+      $script:HubWin32DllCached = $true
+    }
+  } catch {
+    try { Remove-Item -LiteralPath $dllPath -Force -ErrorAction SilentlyContinue } catch {}
+  }
+}
+
+if (-not $loadedHelper) {
+  Add-Type -AssemblyName System.Drawing
+  Add-Type -AssemblyName System.Windows.Forms
+  $tmpDll = $null
+  try {
+    $tmpDll = Join-Path $tempDir ("gemini-hub-win32-helper-$hash16.$PID.$([Guid]::NewGuid().ToString('N').Substring(0, 8)).tmp.dll")
+    Add-Type -TypeDefinition $cs -OutputAssembly $tmpDll -OutputType Library -ReferencedAssemblies $refAssemblies
+    if (Test-Path -LiteralPath $tmpDll) {
+      try {
+        if (-not (Test-Path -LiteralPath $dllPath)) {
+          [System.IO.File]::Move($tmpDll, $dllPath)
+        } else {
+          Remove-Item -LiteralPath $tmpDll -Force -ErrorAction SilentlyContinue
+        }
+      } catch {
+        try { Remove-Item -LiteralPath $tmpDll -Force -ErrorAction SilentlyContinue } catch {}
+      }
+    }
+    if (Test-Path -LiteralPath $dllPath) {
+      Add-Type -Path $dllPath
+      if ($null -ne ("HubWin32Desktop" -as [type])) {
+        $loadedHelper = $true
+      }
+    }
+    try {
+      Get-ChildItem -LiteralPath $tempDir -Filter "gemini-hub-win32-helper-*.dll" -File -ErrorAction SilentlyContinue | ForEach-Object {
+        if ($_.Name -ne $dllName) {
+          try { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue } catch {}
+        }
+      }
+    } catch {}
+  } catch {
+    try {
+      if ($tmpDll -and (Test-Path -LiteralPath $tmpDll)) {
+        Remove-Item -LiteralPath $tmpDll -Force -ErrorAction SilentlyContinue
+      }
+    } catch {}
+  }
+}
+
+if (-not $loadedHelper) {
+  Add-Type -TypeDefinition $cs -ReferencedAssemblies $refAssemblies
+}
 
 # ---- Lazy-loaded & cached WinRT OcrEngine inside persistent worker (zero PS cold start, zero disk PNG) ----
 $script:HubOcrReady = $false
 $script:HubOcrAsTask = $null
 $script:HubOcrEngine = $null
+$script:LastOcrCache = @{ Key = ""; Hash = ""; Ts = [DateTime]::MinValue; Result = $null }
 
 function Ensure-WinRtOcr {
   if ($script:HubOcrReady -and $null -ne $script:HubOcrEngine) { return }
@@ -1603,197 +1787,327 @@ function Await-WinRtTask($WinRtTask, $ResultType) {
   return $netTask.Result
 }
 
+function Parse-OcrCropSpec {
+  param(
+    $CropVal,
+    [int]$CropXArg = 0,
+    [int]$CropYArg = 0,
+    [int]$CropWArg = 0,
+    [int]$CropHArg = 0
+  )
+  $inv = [System.Globalization.CultureInfo]::InvariantCulture
+  $style = [System.Globalization.NumberStyles]::Float
+  $obj = $null
+
+  if ($null -ne $CropVal) {
+    if ($CropVal -is [string]) {
+      $trimmed = $CropVal.Trim()
+      if ($trimmed.Length -gt 0) {
+        if ($trimmed.StartsWith("{")) {
+          try { $obj = $trimmed | ConvertFrom-Json } catch { $obj = $null }
+        } else {
+          $parts = $trimmed -split ','
+          if ($parts.Count -eq 4) {
+            $vals = New-Object double[] 4
+            $allOk = $true
+            for ($i = 0; $i -lt 4; $i++) {
+              $v = 0.0
+              if (-not [double]::TryParse($parts[$i].Trim(), $style, $inv, [ref]$v) -or [double]::IsNaN($v) -or [double]::IsInfinity($v)) {
+                $allOk = $false
+                break
+              }
+              $vals[$i] = $v
+            }
+            if ($allOk -and $vals[0] -ge 0 -and $vals[1] -ge 0 -and $vals[2] -gt 0 -and $vals[3] -gt 0) {
+              return $vals
+            }
+          }
+        }
+      }
+    } elseif ($CropVal -is [System.Collections.IDictionary] -or $CropVal -is [psobject]) {
+      $obj = $CropVal
+    }
+  }
+
+  if ($null -ne $obj) {
+    $rawX = if ($obj -is [System.Collections.IDictionary]) { $obj["x"] } else { $obj.x }
+    $rawY = if ($obj -is [System.Collections.IDictionary]) { $obj["y"] } else { $obj.y }
+    $rawW = if ($obj -is [System.Collections.IDictionary]) {
+      if ($obj.Contains("w")) { $obj["w"] } else { $obj["width"] }
+    } else {
+      if ($null -ne $obj.w) { $obj.w } else { $obj.width }
+    }
+    $rawH = if ($obj -is [System.Collections.IDictionary]) {
+      if ($obj.Contains("h")) { $obj["h"] } else { $obj["height"] }
+    } else {
+      if ($null -ne $obj.h) { $obj.h } else { $obj.height }
+    }
+    $cx = 0.0; $cy = 0.0; $cw = 0.0; $ch = 0.0
+    if ($null -ne $rawX -and $null -ne $rawY -and $null -ne $rawW -and $null -ne $rawH -and
+        [double]::TryParse([string]$rawX, $style, $inv, [ref]$cx) -and
+        [double]::TryParse([string]$rawY, $style, $inv, [ref]$cy) -and
+        [double]::TryParse([string]$rawW, $style, $inv, [ref]$cw) -and
+        [double]::TryParse([string]$rawH, $style, $inv, [ref]$ch) -and
+        -not [double]::IsNaN($cx) -and -not [double]::IsInfinity($cx) -and
+        -not [double]::IsNaN($cy) -and -not [double]::IsInfinity($cy) -and
+        -not [double]::IsNaN($cw) -and -not [double]::IsInfinity($cw) -and
+        -not [double]::IsNaN($ch) -and -not [double]::IsInfinity($ch) -and
+        $cx -ge 0 -and $cy -ge 0 -and $cw -gt 0 -and $ch -gt 0) {
+      return [double[]]@($cx, $cy, $cw, $ch)
+    }
+  }
+
+  if ($CropWArg -gt 0 -and $CropHArg -gt 0 -and $CropXArg -ge 0 -and $CropYArg -ge 0) {
+    return [double[]]@([double]$CropXArg, [double]$CropYArg, [double]$CropWArg, [double]$CropHArg)
+  }
+  return $null
+}
+
 function Invoke-WinRtOcrAction {
   param(
     [int]$PidArg = 0,
     [long]$WinIdArg = 0,
     [string]$ImgPathArg = "",
-    [string]$QueryArg = ""
+    [string]$QueryArg = "",
+    $CropArg = $null,
+    [int]$CropXArg = 0,
+    [int]$CropYArg = 0,
+    [int]$CropWArg = 0,
+    [int]$CropHArg = 0,
+    [int]$NoCacheArg = 0
   )
-  Ensure-WinRtOcr
+  $fullImgPath = if ($ImgPathArg) { [System.IO.Path]::GetFullPath($ImgPathArg) } else { "" }
+  $cropVals = Parse-OcrCropSpec -CropVal $CropArg -CropXArg $CropXArg -CropYArg $CropYArg -CropWArg $CropWArg -CropHArg $CropHArg
+  $hasCrop = ($null -ne $cropVals)
+  $cX = if ($hasCrop) { $cropVals[0] } else { 0.0 }
+  $cY = if ($hasCrop) { $cropVals[1] } else { 0.0 }
+  $cW = if ($hasCrop) { $cropVals[2] } else { 0.0 }
+  $cH = if ($hasCrop) { $cropVals[3] } else { 0.0 }
+
+  $prep = $null
   $stream = $null
   $writer = $null
   $bitmap = $null
-  $imgWidth = 0
-  $imgHeight = 0
-  $originX = 0
-  $originY = 0
-  $invScaleX = 1.0
-  $invScaleY = 1.0
-  $ocrResult = $null
+  $parsedLines = $null
+  $cacheHit = $false
 
   try {
-    if ($ImgPathArg) {
-      $fullPath = [System.IO.Path]::GetFullPath($ImgPathArg)
-      $file = Await-WinRtTask ([Windows.Storage.StorageFile]::GetFileFromPathAsync($fullPath)) ([Windows.Storage.StorageFile])
-      $stream = Await-WinRtTask ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+    $prep = [HubWin32Desktop]::PrepareOcrBitmap($PidArg, $WinIdArg, $fullImgPath, $hasCrop, $cX, $cY, $cW, $cH)
+    $cropKey = if ($prep.cropped) { "$($prep.cropX),$($prep.cropY),$($prep.cropW),$($prep.cropH)" } else { "full" }
+    $scaleKey = "$($prep.fullWidth)x$($prep.fullHeight):$($prep.cropW)x$($prep.cropH)"
+    $targetKey = if ($fullImgPath) { "file:$fullImgPath" } else { "live:${PidArg}:${WinIdArg}" }
+    $cacheKey = "$targetKey|$cropKey|$scaleKey"
+    $now = [DateTime]::UtcNow
+    $ageMs = ($now - $script:LastOcrCache.Ts).TotalMilliseconds
+
+    if (($NoCacheArg -eq 0) -and
+        ($null -ne $script:LastOcrCache.Result) -and
+        ($script:LastOcrCache.Key -eq $cacheKey) -and
+        ($script:LastOcrCache.Hash -eq $prep.hash) -and
+        ($ageMs -ge 0) -and
+        ($ageMs -le 5000)) {
+      $parsedLines = $script:LastOcrCache.Result
+      $cacheHit = $true
     } else {
-      $capW = 0; $capH = 0; $capOx = 0; $capOy = 0
-      $pngBytes = [HubWin32Desktop]::CaptureToMemoryPngBytes($PidArg, $WinIdArg, [ref]$capW, [ref]$capH, [ref]$capOx, [ref]$capOy)
-      $originX = $capOx
-      $originY = $capOy
+      Ensure-WinRtOcr
+      $pngBytes = [HubWin32Desktop]::EncodeBitmapToPngBytes($prep.bitmap)
       $stream = [Windows.Storage.Streams.InMemoryRandomAccessStream]::new()
       $writer = [Windows.Storage.Streams.DataWriter]::new($stream.GetOutputStreamAt(0))
       $writer.WriteBytes($pngBytes)
       $null = Await-WinRtTask ($writer.StoreAsync()) ([uint32])
       $stream.Seek(0)
+
+      $decoder = Await-WinRtTask ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+      $decW = [int]$decoder.PixelWidth
+      $decH = [int]$decoder.PixelHeight
+      $invScaleX = 1.0
+      $invScaleY = 1.0
+      $maxDim = 4096
+      try {
+        $engineMax = [int][Windows.Media.Ocr.OcrEngine]::MaxImageDimension
+        if ($engineMax -gt 0) { $maxDim = $engineMax }
+      } catch {}
+      if ($decW -gt $maxDim -or $decH -gt $maxDim) {
+        $scale = [Math]::Min([double]$maxDim / [double]$decW, [double]$maxDim / [double]$decH)
+        $scaledW = [uint32][Math]::Max(1, [Math]::Floor($decW * $scale))
+        $scaledH = [uint32][Math]::Max(1, [Math]::Floor($decH * $scale))
+        $transform = [Windows.Graphics.Imaging.BitmapTransform]::new()
+        $transform.ScaledWidth = $scaledW
+        $transform.ScaledHeight = $scaledH
+        $transform.InterpolationMode = [Windows.Graphics.Imaging.BitmapInterpolationMode]::Fant
+        $bitmap = Await-WinRtTask ($decoder.GetSoftwareBitmapAsync(
+          $decoder.BitmapPixelFormat,
+          $decoder.BitmapAlphaMode,
+          $transform,
+          [Windows.Graphics.Imaging.ExifOrientationMode]::IgnoreExifOrientation,
+          [Windows.Graphics.Imaging.ColorManagementMode]::DoNotColorManage
+        )) ([Windows.Graphics.Imaging.SoftwareBitmap])
+        $invScaleX = [double]$decW / [double]$scaledW
+        $invScaleY = [double]$decH / [double]$scaledH
+      } else {
+        $bitmap = Await-WinRtTask ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+      }
+      $ocrResult = Await-WinRtTask ($script:HubOcrEngine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+
+      $offX = [double]$prep.cropX
+      $offY = [double]$prep.cropY
+      $parsedLines = New-Object System.Collections.ArrayList
+      foreach ($line in $ocrResult.Lines) {
+        $minX = [double]::PositiveInfinity
+        $minY = [double]::PositiveInfinity
+        $maxX = 0.0
+        $maxY = 0.0
+        $wordSpans = @()
+        $sb = [System.Text.StringBuilder]::new()
+        $prevWordText = ""
+        foreach ($w in $line.Words) {
+          $r = $w.BoundingRect
+          $rx = ($r.X * $invScaleX) + $offX
+          $ry = ($r.Y * $invScaleY) + $offY
+          $rw = $r.Width * $invScaleX
+          $rh = $r.Height * $invScaleY
+          if ($rx -lt $minX) { $minX = $rx }
+          if ($ry -lt $minY) { $minY = $ry }
+          if (($rx + $rw) -gt $maxX) { $maxX = $rx + $rw }
+          if (($ry + $rh) -gt $maxY) { $maxY = $ry + $rh }
+          $wt = [string]$w.Text
+          if ($sb.Length -gt 0) {
+            $prevIsCjk = $prevWordText -match '[\u4e00-\u9fff]$'
+            $currIsCjk = $wt -match '^[\u4e00-\u9fff]'
+            if (-not ($prevIsCjk -and $currIsCjk)) {
+              [void]$sb.Append(' ')
+            }
+          }
+          $sIdx = $sb.Length
+          [void]$sb.Append($wt)
+          $eIdx = $sb.Length
+          $wordSpans += [pscustomobject]@{ start = $sIdx; end = $eIdx; x = $rx; y = $ry; w = $rw; h = $rh }
+          $prevWordText = $wt
+        }
+        if ([double]::IsInfinity($minX)) { continue }
+        $wVal = [Math]::Round($maxX - $minX)
+        $hVal = [Math]::Round($maxY - $minY)
+        $xVal = [Math]::Round($minX)
+        $yVal = [Math]::Round($minY)
+        $cx = [Math]::Round($minX + ($maxX - $minX) / 2.0)
+        $cy = [Math]::Round($minY + ($maxY - $minY) / 2.0)
+        $compactText = if ($sb.Length -gt 0) { $sb.ToString() } else { ($line.Text -replace '(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])', '') }
+        $item = [ordered]@{
+          text = $compactText
+          x = $xVal
+          y = $yVal
+          width = $wVal
+          height = $hVal
+          cx = $cx
+          cy = $cy
+        }
+        [void]$parsedLines.Add([pscustomobject]@{
+          item = $item
+          compactText = $compactText
+          rawText = [string]$line.Text
+          wordSpans = $wordSpans
+        })
+      }
+
+      $script:LastOcrCache = @{
+        Key = $cacheKey
+        Hash = $prep.hash
+        Ts = [DateTime]::UtcNow
+        Result = $parsedLines
+      }
     }
 
-    $decoder = Await-WinRtTask ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
-    $imgWidth = [int]$decoder.PixelWidth
-    $imgHeight = [int]$decoder.PixelHeight
-    $maxDim = 4096
-    try {
-      $engineMax = [int][Windows.Media.Ocr.OcrEngine]::MaxImageDimension
-      if ($engineMax -gt 0) { $maxDim = $engineMax }
-    } catch {}
-    if ($imgWidth -gt $maxDim -or $imgHeight -gt $maxDim) {
-      $scale = [Math]::Min([double]$maxDim / [double]$imgWidth, [double]$maxDim / [double]$imgHeight)
-      $scaledW = [uint32][Math]::Max(1, [Math]::Floor($imgWidth * $scale))
-      $scaledH = [uint32][Math]::Max(1, [Math]::Floor($imgHeight * $scale))
-      $transform = [Windows.Graphics.Imaging.BitmapTransform]::new()
-      $transform.ScaledWidth = $scaledW
-      $transform.ScaledHeight = $scaledH
-      $transform.InterpolationMode = [Windows.Graphics.Imaging.BitmapInterpolationMode]::Fant
-      $bitmap = Await-WinRtTask ($decoder.GetSoftwareBitmapAsync(
-        $decoder.BitmapPixelFormat,
-        $decoder.BitmapAlphaMode,
-        $transform,
-        [Windows.Graphics.Imaging.ExifOrientationMode]::IgnoreExifOrientation,
-        [Windows.Graphics.Imaging.ColorManagementMode]::DoNotColorManage
-      )) ([Windows.Graphics.Imaging.SoftwareBitmap])
-      $invScaleX = [double]$imgWidth / [double]$scaledW
-      $invScaleY = [double]$imgHeight / [double]$scaledH
-    } else {
-      $bitmap = Await-WinRtTask ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+    $linesOut = @()
+    $matchesOut = @()
+    $terms = @()
+    if ($QueryArg) {
+      $terms = ($QueryArg -split '\|') | ForEach-Object { $_.Trim() } | Where-Object { $_.Length -gt 0 }
     }
-    $ocrResult = Await-WinRtTask ($script:HubOcrEngine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+
+    foreach ($entry in $parsedLines) {
+      $item = $entry.item
+      $compactText = $entry.compactText
+      $linesOut += $item
+
+      if ($terms.Count -gt 0) {
+        $matchedItem = $null
+        foreach ($t in $terms) {
+          $hitIdx = $compactText.IndexOf($t, [System.StringComparison]::OrdinalIgnoreCase)
+          if ($hitIdx -ge 0) {
+            $hitEnd = $hitIdx + $t.Length
+            $mMinX = [double]::PositiveInfinity
+            $mMinY = [double]::PositiveInfinity
+            $mMaxX = 0.0
+            $mMaxY = 0.0
+            foreach ($sp in $entry.wordSpans) {
+              if ($sp.end -gt $hitIdx -and $sp.start -lt $hitEnd) {
+                if ($sp.x -lt $mMinX) { $mMinX = $sp.x }
+                if ($sp.y -lt $mMinY) { $mMinY = $sp.y }
+                if (($sp.x + $sp.w) -gt $mMaxX) { $mMaxX = $sp.x + $sp.w }
+                if (($sp.y + $sp.h) -gt $mMaxY) { $mMaxY = $sp.y + $sp.h }
+              }
+            }
+            if (-not [double]::IsInfinity($mMinX)) {
+              $matchedItem = [ordered]@{
+                text = $compactText
+                matchedTerm = $t
+                x = [Math]::Round($mMinX)
+                y = [Math]::Round($mMinY)
+                width = [Math]::Round($mMaxX - $mMinX)
+                height = [Math]::Round($mMaxY - $mMinY)
+                cx = [Math]::Round($mMinX + ($mMaxX - $mMinX) / 2.0)
+                cy = [Math]::Round($mMinY + ($mMaxY - $mMinY) / 2.0)
+              }
+            } else {
+              $matchedItem = $item
+            }
+            break
+          }
+          if ($entry.rawText.IndexOf($t, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            $matchedItem = $item
+            break
+          }
+        }
+        if ($null -ne $matchedItem) {
+          $matchesOut += $matchedItem
+        }
+      }
+    }
+
+    $maxLines = if ($terms.Count -gt 0 -and $matchesOut.Count -gt 0) { 40 } else { 80 }
+    $selectedLines = @()
+    for ($i = 0; $i -lt $linesOut.Count -and $i -lt $maxLines; $i++) {
+      $selectedLines += $linesOut[$i]
+    }
+
+    $res = [ordered]@{
+      ok = $true
+      backend = "win32-worker-ocr"
+      width = $prep.fullWidth
+      height = $prep.fullHeight
+      originX = $prep.originX
+      originY = $prep.originY
+      lineCount = $linesOut.Count
+      query = $QueryArg
+      matches = $matchesOut
+      lines = $selectedLines
+      cacheHit = $cacheHit
+      dllCached = $script:HubWin32DllCached
+    }
+    if ($prep.cropped) {
+      $res["cropApplied"] = [ordered]@{
+        x = $prep.cropX
+        y = $prep.cropY
+        width = $prep.cropW
+        height = $prep.cropH
+      }
+    }
+    return $res
   } finally {
     if ($bitmap) { try { $bitmap.Dispose() } catch {} }
     if ($writer) { try { $writer.DetachStream() | Out-Null; $writer.Dispose() } catch {} }
     if ($stream) { try { $stream.Dispose() } catch {} }
-  }
-
-  $linesOut = @()
-  $matchesOut = @()
-  $terms = @()
-  if ($QueryArg) {
-    $terms = ($QueryArg -split '\|') | ForEach-Object { $_.Trim() } | Where-Object { $_.Length -gt 0 }
-  }
-
-  foreach ($line in $ocrResult.Lines) {
-    $minX = [double]::PositiveInfinity
-    $minY = [double]::PositiveInfinity
-    $maxX = 0.0
-    $maxY = 0.0
-    $wordSpans = @()
-    $sb = [System.Text.StringBuilder]::new()
-    $prevWordText = ""
-    foreach ($w in $line.Words) {
-      $r = $w.BoundingRect
-      $rx = $r.X * $invScaleX
-      $ry = $r.Y * $invScaleY
-      $rw = $r.Width * $invScaleX
-      $rh = $r.Height * $invScaleY
-      if ($rx -lt $minX) { $minX = $rx }
-      if ($ry -lt $minY) { $minY = $ry }
-      if (($rx + $rw) -gt $maxX) { $maxX = $rx + $rw }
-      if (($ry + $rh) -gt $maxY) { $maxY = $ry + $rh }
-      $wt = [string]$w.Text
-      if ($sb.Length -gt 0) {
-        $prevIsCjk = $prevWordText -match '[\u4e00-\u9fff]$'
-        $currIsCjk = $wt -match '^[\u4e00-\u9fff]'
-        if (-not ($prevIsCjk -and $currIsCjk)) {
-          [void]$sb.Append(' ')
-        }
-      }
-      $sIdx = $sb.Length
-      [void]$sb.Append($wt)
-      $eIdx = $sb.Length
-      $wordSpans += [pscustomobject]@{ start = $sIdx; end = $eIdx; x = $rx; y = $ry; w = $rw; h = $rh }
-      $prevWordText = $wt
-    }
-    if ([double]::IsInfinity($minX)) { continue }
-    $wVal = [Math]::Round($maxX - $minX)
-    $hVal = [Math]::Round($maxY - $minY)
-    $xVal = [Math]::Round($minX)
-    $yVal = [Math]::Round($minY)
-    $cx = [Math]::Round($minX + ($maxX - $minX) / 2.0)
-    $cy = [Math]::Round($minY + ($maxY - $minY) / 2.0)
-    $compactText = if ($sb.Length -gt 0) { $sb.ToString() } else { ($line.Text -replace '(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])', '') }
-    $item = [ordered]@{
-      text = $compactText
-      x = $xVal
-      y = $yVal
-      width = $wVal
-      height = $hVal
-      cx = $cx
-      cy = $cy
-    }
-    $linesOut += $item
-
-    if ($terms.Count -gt 0) {
-      $matchedItem = $null
-      foreach ($t in $terms) {
-        $hitIdx = $compactText.IndexOf($t, [System.StringComparison]::OrdinalIgnoreCase)
-        if ($hitIdx -ge 0) {
-          $hitEnd = $hitIdx + $t.Length
-          $mMinX = [double]::PositiveInfinity
-          $mMinY = [double]::PositiveInfinity
-          $mMaxX = 0.0
-          $mMaxY = 0.0
-          foreach ($sp in $wordSpans) {
-            if ($sp.end -gt $hitIdx -and $sp.start -lt $hitEnd) {
-              if ($sp.x -lt $mMinX) { $mMinX = $sp.x }
-              if ($sp.y -lt $mMinY) { $mMinY = $sp.y }
-              if (($sp.x + $sp.w) -gt $mMaxX) { $mMaxX = $sp.x + $sp.w }
-              if (($sp.y + $sp.h) -gt $mMaxY) { $mMaxY = $sp.y + $sp.h }
-            }
-          }
-          if (-not [double]::IsInfinity($mMinX)) {
-            $matchedItem = [ordered]@{
-              text = $compactText
-              matchedTerm = $t
-              x = [Math]::Round($mMinX)
-              y = [Math]::Round($mMinY)
-              width = [Math]::Round($mMaxX - $mMinX)
-              height = [Math]::Round($mMaxY - $mMinY)
-              cx = [Math]::Round($mMinX + ($mMaxX - $mMinX) / 2.0)
-              cy = [Math]::Round($mMinY + ($mMaxY - $mMinY) / 2.0)
-            }
-          } else {
-            $matchedItem = $item
-          }
-          break
-        }
-        if ($line.Text.IndexOf($t, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
-          $matchedItem = $item
-          break
-        }
-      }
-      if ($null -ne $matchedItem) {
-        $matchesOut += $matchedItem
-      }
-    }
-  }
-
-  $maxLines = if ($terms.Count -gt 0 -and $matchesOut.Count -gt 0) { 40 } else { 80 }
-  $selectedLines = @()
-  for ($i = 0; $i -lt $linesOut.Count -and $i -lt $maxLines; $i++) {
-    $selectedLines += $linesOut[$i]
-  }
-
-  return [ordered]@{
-    ok = $true
-    backend = "win32-worker-ocr"
-    width = $imgWidth
-    height = $imgHeight
-    originX = $originX
-    originY = $originY
-    lineCount = $linesOut.Count
-    query = $QueryArg
-    matches = $matchesOut
-    lines = $selectedLines
+    if ($prep -and $prep.bitmap) { try { $prep.bitmap.Dispose() } catch {} }
   }
 }
 
@@ -1812,6 +2126,8 @@ function Invoke-DesktopAction {
     [int]$CropYArg = 0,
     [int]$CropWArg = 0,
     [int]$CropHArg = 0,
+    $CropArg = $null,
+    [int]$NoCacheArg = 0,
     [string]$DiffHashArg = "",
     [double]$XArg = 0,
     [double]$YArg = 0,
@@ -1861,6 +2177,7 @@ function Invoke-DesktopAction {
       $payload = [ordered]@{
         ok = $true
         backend = "win32-native-fallback"
+        dllCached = $script:HubWin32DllCached
         count = $items.Count
         windows = $items
       }
@@ -1936,7 +2253,7 @@ function Invoke-DesktopAction {
       }
     }
     "ocr" {
-      return (Invoke-WinRtOcrAction -PidArg $PidArg -WinIdArg $WinIdArg -ImgPathArg $ImgPathArg -QueryArg $QueryArg)
+      return (Invoke-WinRtOcrAction -PidArg $PidArg -WinIdArg $WinIdArg -ImgPathArg $ImgPathArg -QueryArg $QueryArg -CropArg $CropArg -CropXArg $CropXArg -CropYArg $CropYArg -CropWArg $CropWArg -CropHArg $CropHArg -NoCacheArg $NoCacheArg)
     }
     "template-match" {
       if (-not $TplPathArg) { throw "Missing -TemplatePath for template-match action" }
@@ -2096,7 +2413,7 @@ function Invoke-DesktopAction {
 
 if ($Action -eq "worker") {
   [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
-  [Console]::Out.WriteLine(([ordered]@{ ready = $true; backend = "win32-native-fallback"; pid = $PID } | ConvertTo-Json -Compress))
+  [Console]::Out.WriteLine(([ordered]@{ ready = $true; backend = "win32-native-fallback"; pid = $PID; dllCached = $script:HubWin32DllCached } | ConvertTo-Json -Compress))
   [Console]::Out.Flush()
   while ($true) {
     $line = [Console]::In.ReadLine()
@@ -2130,6 +2447,8 @@ if ($Action -eq "worker") {
       if ($null -ne $req.CropY) { $invokeParams.CropYArg = [int]$req.CropY }
       if ($null -ne $req.CropW) { $invokeParams.CropWArg = [int]$req.CropW }
       if ($null -ne $req.CropH) { $invokeParams.CropHArg = [int]$req.CropH }
+      if ($null -ne $req.Crop) { $invokeParams.CropArg = $req.Crop }
+      if ($null -ne $req.NoCache) { $invokeParams.NoCacheArg = if ($req.NoCache -is [bool]) { if ($req.NoCache) { 1 } else { 0 } } else { [int]$req.NoCache } }
       if ($null -ne $req.DiffHash) { $invokeParams.DiffHashArg = [string]$req.DiffHash }
       if ($null -ne $req.X) { $invokeParams.XArg = [double]$req.X }
       if ($null -ne $req.Y) { $invokeParams.YArg = [double]$req.Y }
@@ -2184,6 +2503,8 @@ $singleRaw = @(Invoke-DesktopAction `
   -CropYArg $CropY `
   -CropWArg $CropW `
   -CropHArg $CropH `
+  -CropArg $Crop `
+  -NoCacheArg $NoCache `
   -DiffHashArg $DiffHash `
   -XArg $X `
   -YArg $Y `

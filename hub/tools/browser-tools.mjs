@@ -48,6 +48,54 @@ export function assertSafeBrowserNavigationUrl(rawUrl, cfg = {}) {
   }
 }
 
+const BROWSER_DEVTOOLS_SCHEMA = {
+  action: z.enum([
+    "list_pages",
+    "new_page",
+    "select_page",
+    "close_page",
+    "navigate_page",
+    "take_snapshot",
+    "take_screenshot",
+    "click",
+    "hover",
+    "drag",
+    "fill",
+    "fill_form",
+    "type_text",
+    "press_key",
+    "upload_file",
+    "evaluate_script",
+    "list_console_messages",
+    "get_console_message",
+    "list_network_requests",
+    "get_network_request",
+    "wait_for",
+    "handle_dialog",
+    "emulate",
+    "resize_page",
+    "get_css_styles",
+    "lighthouse_audit",
+    "performance_start_trace",
+    "performance_stop_trace",
+    "performance_analyze_insight",
+    "take_heapsnapshot",
+    "set_logpoints",
+    "screencast_start",
+    "screencast_stop"
+  ]).describe("chrome-devtools-mcp action"),
+  args: z.record(z.any()).optional().default({}).describe("Action arguments"),
+  reconnect: z.boolean().optional().default(false).describe("Re-probe/re-attach DevTools bridge first"),
+  browserUrl: z.string().optional().describe("Loopback Chrome remote debugging URL override when reconnect=true")
+};
+
+const BROWSER_ASK_USER_SCHEMA = {
+  reason: z.string().describe("Why human action is needed (e.g. 2FA, CAPTCHA, manual login)"),
+  instructions: z.string().optional().default("").describe("Steps for the user"),
+  url: z.string().optional().default("").describe("Current page URL"),
+  waitSec: z.number().int().min(0).max(45).optional().default(0).describe("Optional short wait (0-45s, default 0)")
+};
+
 export function registerBrowserTools(server, ctx) {
   const {
     IS_STDIO_MODE,
@@ -56,111 +104,15 @@ export function registerBrowserTools(server, ctx) {
     audit,
     resolvePathSafe,
     notifyDesktop,
-    callCuaTool,
     callDevtoolsTool,
     getDevtoolsStatus
   } = ctx;
 
-  // 36. CUA-Driver Browser Automation (human-like browser control via cua-driver 0.73.1+)
-  server.tool(
-    "browser_cua",
-    "Control local browsers via cua-driver 0.73.1+. Get pid/window_id from desktop_list_windows, call 'prepare' ({pid, window_id, strategy:{kind:'existing_profile'}}) before 'get_state'.",
-    {
-      action: z.enum([
-        "prepare",
-        "get_state",
-        "navigate",
-        "click",
-        "type",
-        "select",
-        "dialog",
-        "download",
-        "set_input_files",
-        "pointer",
-        "motion_policy"
-      ]).describe("cua-driver browser action"),
-      args: z.record(z.any()).optional().default({}).describe("Action arguments passed directly to cua-driver (e.g. {pid, window_id, strategy:{kind:'existing_profile'}} for prepare; {target_id, tab_id, url} for navigate; {target_id, tab_id, files:[...]} for set_input_files).")
-    },
-    async ({ action, args }) => {
-      const toolMap = {
-        prepare: "browser_prepare",
-        get_state: "get_browser_state",
-        navigate: "browser_navigate",
-        click: "browser_click",
-        type: "browser_type",
-        select: "browser_select",
-        dialog: "browser_dialog",
-        download: "browser_download",
-        set_input_files: "browser_set_input_files",
-        pointer: "browser_pointer",
-        motion_policy: "browser_motion_policy"
-      };
-      const cuaTool = toolMap[action];
-      audit("browser_cua", { action, cuaTool });
-      try {
-        if (action === "navigate" || (args && typeof args.url === "string")) {
-          assertSafeBrowserNavigationUrl(args?.url, getConfig?.() || {});
-        }
-        validateToolPathArgs(
-          args,
-          [
-            "files", "paths", "file", "filePath", "file_path", "path",
-            "destination_root", "output_dir", "savePath", "save_path",
-            "outputPath", "output_path", "screenshot_out_file"
-          ],
-          resolvePathSafe
-        );
-      } catch (err) {
-        return { content: [{ type: "text", text: `[browser_cua security] ${err?.message || err}` }], isError: true };
-      }
-      return await callCuaTool(cuaTool, args || {}, 60000);
-    }
-  );
-
-  // 37. Chrome DevTools MCP Bridge (Full 33-tool parity; auto-attaches to 9222 / browserUrl / autoConnect)
+  // Chrome DevTools MCP Bridge (33-tool parity; auto-attaches to 9222 / browserUrl / autoConnect)
   server.tool(
     "browser_devtools",
-    "Chrome DevTools via chrome-devtools-mcp (all 33 actions). Auto-attaches to http://127.0.0.1:9222 or launches an isolated profile.",
-    {
-      action: z.enum([
-        "list_pages",
-        "new_page",
-        "select_page",
-        "close_page",
-        "navigate_page",
-        "take_snapshot",
-        "take_screenshot",
-        "click",
-        "hover",
-        "drag",
-        "fill",
-        "fill_form",
-        "type_text",
-        "press_key",
-        "upload_file",
-        "evaluate_script",
-        "list_console_messages",
-        "get_console_message",
-        "list_network_requests",
-        "get_network_request",
-        "wait_for",
-        "handle_dialog",
-        "emulate",
-        "resize_page",
-        "get_css_styles",
-        "lighthouse_audit",
-        "performance_start_trace",
-        "performance_stop_trace",
-        "performance_analyze_insight",
-        "take_heapsnapshot",
-        "set_logpoints",
-        "screencast_start",
-        "screencast_stop"
-      ]).describe("chrome-devtools-mcp tool name"),
-      args: z.record(z.any()).optional().default({}).describe("Tool arguments passed directly to chrome-devtools-mcp"),
-      reconnect: z.boolean().optional().default(false).describe("Reset and re-probe/re-attach the DevTools bridge before running action"),
-      browserUrl: z.string().optional().describe("Optional Chrome remote debugging URL override when reconnect=true")
-    },
+    "Chrome DevTools automation (33 actions). Auto-attaches to local Chrome CDP (9222) or launches isolated profile.",
+    BROWSER_DEVTOOLS_SCHEMA,
     async ({ action, args, reconnect, browserUrl }) => {
       audit("browser_devtools", { action, reconnect, ...(browserUrl ? { browserUrl } : {}) });
       if (browserUrl && !isLoopbackHttpUrl(browserUrl)) {
@@ -202,16 +154,11 @@ export function registerBrowserTools(server, ctx) {
     }
   );
 
-  // 53. Human-in-the-loop browser handoff alert (2FA, CAPTCHA, manual login/approval)
+  // Human-in-the-loop browser handoff alert (2FA, CAPTCHA, manual login/approval)
   server.tool(
     "browser_ask_user",
-    "Pause automated browser flow and alert the local user via desktop notification to perform a manual step (login, 2FA, CAPTCHA, or confirmation) in the open Chrome tab, without ever attempting to bypass security checks.",
-    {
-      reason: z.string().describe("Concise reason human action is needed (e.g. 'Complete 2FA login' or 'Solve CAPTCHA')"),
-      instructions: z.string().optional().default("").describe("Step-by-step instructions for the user"),
-      url: z.string().optional().default("").describe("Current browser URL for context"),
-      waitSec: z.number().int().min(0).max(45).optional().default(0).describe("Optional short wait (0-45s, default 0 returns immediately so cloud client can prompt the user)")
-    },
+    "Pause browser automation and notify the local user for manual steps (login, 2FA, CAPTCHA, approval).",
+    BROWSER_ASK_USER_SCHEMA,
     async ({ reason, instructions, url, waitSec }) => {
       audit("browser_ask_user", { reason: reason.slice(0, 120), url: url.slice(0, 120), waitSec });
       const cfg = getConfig?.() || {};

@@ -13,6 +13,17 @@ const MAX_CACHED_TASKS = 200;
 const EXEC_RESOLVE_CACHE_MAX = 256;
 const DEFAULT_MAX_CONCURRENT_TASKS = 12;
 const DEFAULT_TASK_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const LIVE_THROTTLE_MS = 250;
+
+function extractTailLines(rawText, maxLines = 2, maxChars = 160, shieldEnabled = true) {
+  const s = String(rawText || "");
+  if (!s) return "";
+  const lines = s.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) return "";
+  const picked = lines.slice(-maxLines).join("\n");
+  const safe = redactSecrets(picked, { enabled: shieldEnabled }).text;
+  return safe.length > maxChars ? safe.slice(0, maxChars - 1) + "…" : safe;
+}
 
 export function inferTaskTarget(prefix, label, exe) {
   const lbl = String(label || "");
@@ -213,6 +224,7 @@ export function createTaskEngine({
   isSensitivePathSafe,
   getCallStore,
   emitLiveEvent,
+  onCallProgress = null,
   detectProxyUrl,
   execFileAsync
 }) {
@@ -626,6 +638,7 @@ export function createTaskEngine({
 
     const taskId = `${prefix}_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
     const callStore = typeof getCallStore === "function" ? getCallStore() : null;
+    const taskStartedMs = Date.now();
     const task = {
       id: taskId,
       status: "running",
@@ -636,7 +649,7 @@ export function createTaskEngine({
       requestedPrincipal: callStore?.principal || "local",
       requestedTool: callStore?.toolName || prefix,
       target: inferTaskTarget(prefix, label, exe),
-      startedAt: new Date().toISOString(),
+      startedAt: new Date(taskStartedMs).toISOString(),
       finishedAt: null,
       exitCode: null,
       stdoutTail: "",
@@ -645,7 +658,19 @@ export function createTaskEngine({
       stderrTotalChars: 0
     };
     saveTask(task);
-    emitLiveEvent?.("task_update", { taskId, status: "running", requestedBy: task.requestedBy, target: task.target, label });
+    emitLiveEvent?.("task_update", {
+      id: taskId,
+      taskId,
+      status: "running",
+      requestedBy: task.requestedBy,
+      target: task.target,
+      label,
+      pid: null,
+      elapsedMs: 0,
+      exitCode: null,
+      stdoutTail: "",
+      stderrTail: ""
+    });
 
     const effectiveAllowStdin = typeof allowStdin === "boolean" ? allowStdin : prefix === "sh";
     const resolvedSpawn = shell ? { exe, args, extraEnv: null } : resolveWindowsSpawn(exe, args);
@@ -669,7 +694,35 @@ export function createTaskEngine({
 
     let timeoutTimer = null;
     let exitGraceTimer = null;
+    let tailEmitTimer = null;
+    let lastTailEmitMs = 0;
     let finishNotified = false;
+    const emitTaskTailNow = () => {
+      lastTailEmitMs = Date.now();
+      const shieldOn = getConfig()?.secretShield !== false;
+      emitLiveEvent?.("task_tail", {
+        id: taskId,
+        status: task.status,
+        stdoutTail: extractTailLines(task.stdoutTail, 2, 240, shieldOn),
+        stderrTail: extractTailLines(task.stderrTail, 2, 200, shieldOn),
+        elapsedMs: Math.max(0, Date.now() - taskStartedMs)
+      });
+    };
+    const scheduleTaskTailEmit = () => {
+      if (finishNotified || typeof emitLiveEvent !== "function") return;
+      const now = Date.now();
+      const elapsed = now - lastTailEmitMs;
+      if (elapsed >= LIVE_THROTTLE_MS) {
+        if (tailEmitTimer) { clearTimeout(tailEmitTimer); tailEmitTimer = null; }
+        emitTaskTailNow();
+      } else if (!tailEmitTimer) {
+        tailEmitTimer = setTimeout(() => {
+          tailEmitTimer = null;
+          if (!finishNotified) emitTaskTailNow();
+        }, LIVE_THROTTLE_MS - elapsed);
+        if (typeof tailEmitTimer.unref === "function") tailEmitTimer.unref();
+      }
+    };
     const destroyPipes = () => {
       try { child.stdin?.destroy(); } catch {}
       try { child.stdout?.destroy(); } catch {}
@@ -680,11 +733,24 @@ export function createTaskEngine({
       finishNotified = true;
       if (timeoutTimer) { clearTimeout(timeoutTimer); timeoutTimer = null; }
       if (exitGraceTimer) { clearTimeout(exitGraceTimer); exitGraceTimer = null; }
+      if (tailEmitTimer) { clearTimeout(tailEmitTimer); tailEmitTimer = null; }
       if (!keepTracking) {
         taskProcesses.delete(taskId);
         activeTaskCancels.delete(taskId);
       }
-      emitLiveEvent?.("task_update", { taskId, status: task.status, exitCode: task.exitCode });
+      const shieldOn = getConfig()?.secretShield !== false;
+      emitLiveEvent?.("task_update", {
+        id: taskId,
+        taskId,
+        status: task.status,
+        target: task.target,
+        label: task.label,
+        pid: task.pid,
+        elapsedMs: Math.max(0, Date.now() - taskStartedMs),
+        exitCode: task.exitCode,
+        stdoutTail: extractTailLines(task.stdoutTail, 2, 240, shieldOn),
+        stderrTail: extractTailLines(task.stderrTail, 2, 200, shieldOn)
+      });
       if (typeof onFinish === "function") {
         try { onFinish(task); } catch {}
       }
@@ -734,9 +800,11 @@ export function createTaskEngine({
 
     child.stdout.setEncoding("utf8").on("data", (chunk) => {
       appendTaskOutput(task, "stdout", chunk);
+      scheduleTaskTailEmit();
     });
     child.stderr.setEncoding("utf8").on("data", (chunk) => {
       appendTaskOutput(task, "stderr", chunk);
+      scheduleTaskTailEmit();
     });
     child.on("error", (err) => {
       if (task.status === "running") {
@@ -775,7 +843,7 @@ export function createTaskEngine({
     return task;
   }
 
-  async function runManagedSyncProcess({ exe, args, cwd, env, timeoutMs, maxOutputChars, maxStderrChars = 8000, signal = null }) {
+  async function runManagedSyncProcess({ exe, args, cwd, env, timeoutMs, maxOutputChars, maxStderrChars = 8000, signal = null, onProgress = null }) {
     if (signal?.aborted) {
       return {
         exitCode: 130,
@@ -786,6 +854,10 @@ export function createTaskEngine({
         stderr: "[Aborted: client disconnected before process launch]"
       };
     }
+    const callId = typeof getCallStore === "function" ? getCallStore()?.callId : null;
+    const progressSink = typeof onProgress === "function"
+      ? onProgress
+      : (callId && typeof onCallProgress === "function" ? (tail) => onCallProgress(callId, tail) : null);
     const resolved = resolveWindowsSpawn(exe, args);
     return await new Promise((resolve) => {
       let settled = false;
@@ -806,6 +878,34 @@ export function createTaskEngine({
       let timer = null;
       let cleanupConfirmed = false;
       let onAbort = null;
+      let progressBuf = "";
+      let progressTimer = null;
+      let lastProgressEmitMs = 0;
+
+      const emitProgressNow = () => {
+        if (!progressSink || settled) return;
+        lastProgressEmitMs = Date.now();
+        const tail = extractTailLines(progressBuf, 2, 160, getConfig()?.secretShield !== false);
+        if (tail) {
+          try { progressSink(tail); } catch {}
+        }
+      };
+      const noteProgressChunk = (chunk) => {
+        if (!progressSink || settled || !chunk) return;
+        progressBuf = (progressBuf + chunk).slice(-1024);
+        const now = Date.now();
+        const elapsed = now - lastProgressEmitMs;
+        if (elapsed >= LIVE_THROTTLE_MS) {
+          if (progressTimer) { clearTimeout(progressTimer); progressTimer = null; }
+          emitProgressNow();
+        } else if (!progressTimer) {
+          progressTimer = setTimeout(() => {
+            progressTimer = null;
+            emitProgressNow();
+          }, LIVE_THROTTLE_MS - elapsed);
+          if (typeof progressTimer.unref === "function") progressTimer.unref();
+        }
+      };
 
       const closeSpillStream = () => {
         if (!spillStream) return Promise.resolve();
@@ -825,6 +925,7 @@ export function createTaskEngine({
         if (settled) return;
         settled = true;
         if (timer) { clearTimeout(timer); timer = null; }
+        if (progressTimer) { clearTimeout(progressTimer); progressTimer = null; }
         if (signal && onAbort) {
           try { signal.removeEventListener("abort", onAbort); } catch {}
           onAbort = null;
@@ -899,6 +1000,7 @@ export function createTaskEngine({
 
       child.stdout.setEncoding("utf8").on("data", (s) => {
         stdoutTotal += s.length;
+        noteProgressChunk(s);
         if (spillStream && !spillWriteError) {
           if (spillBytes < MAX_SPILL_BYTES) {
             spillStream.write(s);
@@ -938,6 +1040,7 @@ export function createTaskEngine({
       child.stderr.setEncoding("utf8").on("data", (chunk) => {
         stderr += chunk;
         if (stderr.length > maxStderrChars) stderr = stderr.slice(-maxStderrChars);
+        noteProgressChunk(chunk);
       });
       child.on("error", (err) => finish(1, err));
       child.on("close", (code, sig) => {
@@ -1403,25 +1506,71 @@ export function createLiveTelemetry({
   resourceLocker,
   listLiveTasks,
   buildAgentRegistry,
-  getCuaStatus,
   getDevtoolsStatus,
   canUseWin32DesktopFallback,
   idempotentWin32Count = 9,
   resolveRipgrepPath,
   mcpHub,
+  getTunnelStatus = () => ({ mode: "local", status: "local", readyConnections: 0, protocol: "", publicDomain: "", lastCheckedAt: null }),
   onClientActivity = null
 }) {
   const inFlightCalls = new Map();
   const recentActivity = [];
-  const clientActivity = new Map();
+  const speedRing = [];
   const liveEventListeners = new Set();
   const MAX_RECENT_ACTIVITY = 60;
+  const MAX_SPEED_RING = 60;
+  let totalCalls = 0;
+  let errCount = 0;
 
   function emitLiveEvent(type, payload = {}) {
     if (!liveEventListeners.size) return;
     const evt = { type, ts: new Date().toISOString(), ...payload };
     for (const fn of liveEventListeners) {
       try { fn(evt); } catch {}
+    }
+  }
+
+  function sanitizeSummary(raw, maxLen = 200) {
+    if (!raw) return "";
+    const cleaned = String(raw).replace(/\r\n/g, "\n").trim();
+    if (!cleaned) return "";
+    const safe = redactSecrets(cleaned, { enabled: getConfig()?.secretShield !== false }).text;
+    return safe.length > maxLen ? safe.slice(0, maxLen - 1) + "…" : safe;
+  }
+
+  function getSpeedStats() {
+    const n = speedRing.length;
+    if (n === 0) {
+      return { totalCalls, errCount, lastMs: 0, p50Ms: 0, p95Ms: 0, recentMs: [] };
+    }
+    const sorted = speedRing.map((x) => x.ms).sort((a, b) => a - b);
+    const p50Ms = sorted[Math.floor((n - 1) * 0.5)];
+    const p95Ms = sorted[Math.min(n - 1, Math.floor(n * 0.95))];
+    const lastMs = speedRing[n - 1].ms;
+    return {
+      totalCalls,
+      errCount,
+      lastMs,
+      p50Ms,
+      p95Ms,
+      recentMs: speedRing.slice(-24)
+    };
+  }
+
+  function getCompactExternalMcp() {
+    try {
+      const list = mcpHub?.listServers?.() || [];
+      return list.map((s) => ({
+        id: s.id,
+        enabled: Boolean(s.enabled),
+        connected: Boolean(s.connected),
+        toolCount: Number(s.toolCount) || 0,
+        toolsSource: s.toolsSource || "none",
+        circuitOpen: Boolean(s.circuitOpen)
+      }));
+    } catch {
+      return [];
     }
   }
 
@@ -1454,40 +1603,8 @@ export function createLiveTelemetry({
     return raw ? redactSecrets(raw, { enabled: getConfig()?.secretShield !== false }).text : "";
   }
 
-  function recordClientPresence(clientId, principal, event, toolName = null) {
+  function recordClientPresence(clientId, _principal, event, toolName = null) {
     const id = String(clientId || "legacy").trim() || "legacy";
-    const now = Date.now();
-    const prev = clientActivity.get(id) || {
-      id,
-      principal: principal || id,
-      firstSeenAt: new Date(now).toISOString(),
-      lastSeenAt: new Date(now).toISOString(),
-      lastSeenMs: now,
-      lastEvent: event,
-      lastTool: null,
-      totalCalls: 0,
-      errorCalls: 0
-    };
-    prev.principal = principal || prev.principal;
-    prev.lastSeenAt = new Date(now).toISOString();
-    prev.lastSeenMs = now;
-    prev.lastEvent = event;
-    if (toolName) prev.lastTool = toolName;
-    if (event === "tool_start") prev.totalCalls += 1;
-    if (event === "tool_error") prev.errorCalls += 1;
-    clientActivity.set(id, prev);
-    if (clientActivity.size > 256) {
-      let oldestKey = null;
-      let oldestTs = Infinity;
-      for (const [k, v] of clientActivity.entries()) {
-        if (k !== id && (v.lastSeenMs || 0) < oldestTs) {
-          oldestTs = v.lastSeenMs || 0;
-          oldestKey = k;
-        }
-      }
-      if (oldestKey !== null) clientActivity.delete(oldestKey);
-    }
-    emitLiveEvent("client_presence", { clientId: id, event, toolName });
     if ((event === "connect" || event === "tool_start") && typeof onClientActivity === "function") {
       try { onClientActivity(id, event, toolName); } catch {}
     }
@@ -1496,82 +1613,99 @@ export function createLiveTelemetry({
   function recordCallStart({ callId, clientId, principal, toolName, argsSummary, startedMs }) {
     inFlightCalls.set(callId, {
       callId,
-      clientId,
-      principal,
       toolName,
       argsSummary,
-      startedAt: new Date(startedMs).toISOString(),
-      startedMs
+      startedMs,
+      progressTail: ""
     });
     recordClientPresence(clientId, principal, "tool_start", toolName);
-    emitLiveEvent("call_start", { callId, clientId, toolName, argsSummary });
+    emitLiveEvent("call_start", { callId, toolName, argsSummary, startedMs, elapsedMs: 0, progressTail: "" });
   }
 
-  function recordCallEnd({ callId, clientId, principal, toolName, argsSummary, ok, durationMs, redactedCount = 0 }) {
-    inFlightCalls.delete(callId);
-    if (!ok) recordClientPresence(clientId, principal, "tool_error", toolName);
-    recentActivity.unshift({
+  function recordCallProgress(callId, progressTail) {
+    const entry = inFlightCalls.get(callId);
+    if (!entry) return;
+    const safeTail = sanitizeSummary(progressTail, 160);
+    if (!safeTail || entry.progressTail === safeTail) return;
+    entry.progressTail = safeTail;
+    emitLiveEvent("call_progress", {
       callId,
-      ts: new Date().toISOString(),
-      clientId,
-      principal,
+      toolName: entry.toolName,
+      progressTail: safeTail,
+      elapsedMs: Math.max(0, Date.now() - entry.startedMs)
+    });
+  }
+
+  function recordCallEnd({
+    callId,
+    clientId,
+    principal,
+    toolName,
+    argsSummary,
+    ok,
+    durationMs,
+    redactedCount = 0,
+    errorSummary = "",
+    resultSummary = ""
+  }) {
+    inFlightCalls.delete(callId);
+    const ts = new Date().toISOString();
+    const isOk = Boolean(ok);
+    const ms = Math.max(0, Math.round(Number(durationMs) || 0));
+    if (!isOk) recordClientPresence(clientId, principal, "tool_error", toolName);
+
+    totalCalls += 1;
+    if (!isOk) errCount += 1;
+    speedRing.push({ ts, tool: toolName, ms, ok: isOk });
+    if (speedRing.length > MAX_SPEED_RING) speedRing.shift();
+
+    const safeErr = sanitizeSummary(errorSummary, 200);
+    const safeRes = sanitizeSummary(resultSummary, 200);
+    const item = {
+      callId,
+      ts,
       toolName,
       argsSummary,
-      ok,
-      durationMs,
-      redactedCount
-    });
+      ok: isOk,
+      durationMs: ms,
+      errorSummary: safeErr,
+      resultSummary: safeRes
+    };
+    recentActivity.unshift(item);
     if (recentActivity.length > MAX_RECENT_ACTIVITY) recentActivity.length = MAX_RECENT_ACTIVITY;
-    emitLiveEvent("call_end", { callId, clientId, toolName, ok, durationMs });
+
+    emitLiveEvent("call_end", {
+      ...item,
+      redactedCount,
+      speedStats: getSpeedStats()
+    });
   }
 
   function getLiveSnapshot() {
     const cfg = getConfig();
     const now = Date.now();
-    const inFlight = [...inFlightCalls.values()].map((c) => ({ ...c, elapsedMs: Math.max(0, now - c.startedMs) }));
-    const configuredClients = (cfg.clientPaths && typeof cfg.clientPaths === "object") ? Object.keys(cfg.clientPaths) : [];
-    const allClientIds = new Set([...configuredClients, ...clientActivity.keys()]);
-    const clients = [...allClientIds].map((id) => {
-      const act = clientActivity.get(id);
-      const activeCalls = inFlight.filter((c) => c.clientId === id);
-      const entry = cfg.clientPaths?.[id];
-      const ageMs = act ? Math.max(0, now - act.lastSeenMs) : Infinity;
-      const status = activeCalls.length > 0 ? "busy" : (ageMs < 180000 ? "online" : (act ? "idle" : "standby"));
-      return {
-        id,
-        configured: configuredClients.includes(id),
-        status,
-        activeCallsCount: activeCalls.length,
-        currentTool: activeCalls[0]?.toolName || null,
-        currentSummary: activeCalls[0]?.argsSummary || "",
-        lastSeenAt: act?.lastSeenAt || null,
-        lastEvent: act?.lastEvent || null,
-        lastTool: act?.lastTool || null,
-        totalCalls: act?.totalCalls || 0,
-        errorCalls: act?.errorCalls || 0,
-        readOnlyMode: Boolean(typeof entry === "object" && entry?.readOnlyMode),
-        disableShell: Boolean(typeof entry === "object" && entry?.disableShell),
-        securityProfile: (typeof entry === "object" && entry?.securityProfile) || cfg.securityProfile || "power",
-        pauseWrites: Boolean((typeof entry === "object" && entry?.pauseWrites) || cfg.pauseWrites)
-      };
-    }).sort((a, b) => {
-      const rank = { busy: 0, online: 1, idle: 2, standby: 3 };
-      return rank[a.status] !== rank[b.status]
-        ? rank[a.status] - rank[b.status]
-        : String(b.lastSeenAt || "").localeCompare(String(a.lastSeenAt || ""));
-    });
+    const inFlight = [...inFlightCalls.values()].map((c) => ({
+      callId: c.callId,
+      toolName: c.toolName,
+      argsSummary: c.argsSummary,
+      startedMs: c.startedMs,
+      elapsedMs: Math.max(0, now - c.startedMs),
+      progressTail: c.progressTail || ""
+    }));
     const allTasks = listLiveTasks(25);
     return {
       ts: new Date(now).toISOString(),
       uptimeSec: Math.floor(process.uptime()),
       inFlight,
       recentActivity: recentActivity.slice(0, 30),
-      clients,
-      activeLocks: resourceLocker.getLocks(),
       tasks: allTasks,
       runningTasksCount: allTasks.filter((t) => t.status === "running").length,
+      activeLocks: resourceLocker.getLocks(),
       pauseWrites: Boolean(cfg.pauseWrites),
-      securityProfile: cfg.securityProfile || "power"
+      securityProfile: cfg.securityProfile || "power",
+      tunnel: getTunnelStatus(),
+      externalMcp: getCompactExternalMcp(),
+      speedStats: getSpeedStats()
     };
   }
 
@@ -1582,8 +1716,6 @@ export function createLiveTelemetry({
     const readOnly = Boolean(cfg.readOnlyMode || secProfile === "readonly");
     const noShell = Boolean(cfg.disableShell || secProfile === "standard" || secProfile === "readonly");
     const paused = Boolean(cfg.pauseWrites);
-    const cuaStatus = getCuaStatus();
-    const cuaPathOk = Boolean(cuaStatus.binaryExists || (cfg.cuaDriverPath && fs.existsSync(cfg.cuaDriverPath)));
     const devtoolsStatus = getDevtoolsStatus();
     const pyOk = Boolean(cfg.pythonPath && fs.existsSync(cfg.pythonPath));
     const rgPath = resolveRipgrepPath(cfg.rgPath || "");
@@ -1594,19 +1726,18 @@ export function createLiveTelemetry({
     const extServers = mcpHub.listServers();
     const extEnabled = extServers.filter((s) => s.enabled !== false);
     const extConnected = extEnabled.filter((s) => s.connected);
-    const urlFile = path.join(dataDir, "current-public-url.txt");
-    const tunnelMode = String(cfg.tunnelMode || "").trim() || (cfg.publicDomain ? "cloudflare-named" : (fs.existsSync(urlFile) ? "cloudflare-quick" : "local"));
+    const tunnel = getTunnelStatus();
 
     const subsystems = [
       { id: "mcp_server", name: "MCP 主服务 / HTTP", status: "ok", detail: `127.0.0.1:${cfg.port || 28790} · ${resolveEffectiveAuthMode(cfg)}${cfg.publicDomain ? ` · ${cfg.publicDomain}` : ""}`, reason: "正在监听并接受客户端连接" },
-      { id: "tunnel", name: "公网隧道穿透", status: tunnelMode === "none" || tunnelMode === "local" ? "off" : "ok", detail: cfg.publicDomain ? `https://${cfg.publicDomain}` : tunnelMode, reason: tunnelMode === "none" || tunnelMode === "local" ? "当前仅本机回环模式（未启用公网穿透）" : "已配置公网入口" },
+      { id: "tunnel", name: "公网隧道穿透", status: tunnel.status === "online" ? "ok" : (tunnel.status === "local" ? "off" : "warn"), detail: tunnel.publicDomain ? `https://${tunnel.publicDomain} (${tunnel.status})` : tunnel.mode, reason: tunnel.status === "local" ? "当前仅本机回环模式（未启用公网穿透）" : `连接数: ${tunnel.readyConnections || 0}` },
       { id: "agents", name: "本机多智能体 (dispatch_agent)", status: missingEnabledAgents.length ? "warn" : (readyAgents.length ? "ok" : "off"), detail: `${readyAgents.length} 就绪 / ${enabledAgents.length} 已开启 / 共 ${agentsList.length}`, reason: missingEnabledAgents.length ? `已开启但未找到可执行文件: ${missingEnabledAgents.map((a) => a.id).join(", ")}` : (readyAgents.length ? `可派活: ${readyAgents.map((a) => a.id).join(", ")}` : "尚未开启任何 CLI 智能体") },
-      { id: "cua", name: "桌面自动化桥 (CUA / Win32)", status: cuaStatus.attachedSocket || cuaPathOk || canUseWin32DesktopFallback() ? "ok" : "warn", detail: cuaStatus.attachedSocket ? "CUA 已附着运行中" : (cuaPathOk ? "CUA 驱动就绪 (按需拉起)" : (canUseWin32DesktopFallback() ? `Win32 常驻 Worker (${idempotentWin32Count} 幂等动作)` : "未检测到 cua-driver")), reason: cuaPathOk ? (cfg.cuaDriverPath || cuaStatus.binaryPath) : (canUseWin32DesktopFallback() ? "已启用 win32-desktop.ps1 常驻 Worker（窗口/截图/点击/键鼠/剪贴板/OCR/模板匹配就绪）" : "未配置 cuaDriverPath 且缺少 win32-desktop.ps1") },
+      { id: "win32", name: "Win32 常驻桌面自动化", status: canUseWin32DesktopFallback() ? "ok" : "warn", detail: canUseWin32DesktopFallback() ? `Win32 常驻 Worker (${idempotentWin32Count} 幂等动作)` : "不可用", reason: canUseWin32DesktopFallback() ? "已启用 win32-desktop.ps1 常驻 Worker（窗口/截图/点击/键鼠/剪贴板/OCR/模板匹配就绪）" : "缺少 win32-desktop.ps1 或非 Windows" },
       { id: "devtools", name: "浏览器 DevTools 桥", status: devtoolsStatus?.connected || devtoolsStatus?.chromeExists ? "ok" : "off", detail: devtoolsStatus?.connected ? `已连接 (${devtoolsStatus.attachMode || "CDP"}${devtoolsStatus.attachedUrl ? ` · ${devtoolsStatus.attachedUrl}` : ""})` : (devtoolsStatus?.configuredAutoConnect ? "按需连接 (优先日常 Chrome)" : "按需连接 (待机)"), reason: devtoolsStatus?.lastError ? `上次连接异常: ${devtoolsStatus.lastError}` : "首次调用 browser_devtools 时自动探测本机 Chrome/Edge 调试端口" },
       { id: "python", name: "Python 脚本与视觉运行环境", status: pyOk ? "ok" : "warn", detail: pyOk ? cfg.pythonPath : "未配置 .venv", reason: pyOk ? "run_script(python) 可正常执行" : "pythonPath 不存在，Python 脚本可能回退系统 python 或失败" },
       { id: "ripgrep", name: "高速全文检索 (ripgrep)", status: rgPath ? "ok" : "warn", detail: rgPath ? "原生 rg 已就绪" : "纯 Node.js 回退模式", reason: rgPath || "未找到 rg 可执行文件，grep_search 自动降级为纯 Node 实现" },
       { id: "vision", name: "视觉识别兜底代理", status: cfg.visionFallbackUrl ? "ok" : "off", detail: cfg.visionFallbackUrl || "未配置", reason: cfg.visionFallbackUrl ? `模型: ${(cfg.visionFallbackModels || []).join(", ") || "default"}` : "未配置 visionFallbackUrl，vision_inspect 仅依赖默认链路" },
-      { id: "mcp_hub", name: "外部 MCP 聚合 (mcp_hub)", status: extEnabled.length === 0 ? "off" : (extConnected.length === extEnabled.length ? "ok" : "warn"), detail: extEnabled.length ? `${extConnected.length}/${extEnabled.length} 已连接` : "未配置外部 MCP", reason: extEnabled.length && extConnected.length < extEnabled.length ? `未连接: ${extEnabled.filter((s) => !s.connected).map((s) => s.id).join(", ")}` : (extEnabled.length ? "全部外部 MCP 正常" : "可在面板扫描本机 IDE 一键导入外部 MCP") }
+      { id: "mcp_hub", name: "外部 MCP 聚合 (mcp_hub)", status: extEnabled.length === 0 ? "off" : (extConnected.length === extEnabled.length ? "ok" : "warn"), detail: extEnabled.length ? `${extConnected.length}/${extEnabled.length} 已连接` : "未配置外部 MCP", reason: extEnabled.length && extConnected.length < extEnabled.length ? `未连接: ${extEnabled.filter((s) => !s.connected).map((s) => s.id).join(", ")}` : (extEnabled.length ? "全部外部 MCP 正常" : "可在面板配置外部 MCP") }
     ];
 
     const groupMeta = {
@@ -1616,7 +1747,7 @@ export function createLiveTelemetry({
       agents: { label: "多智能体派活", desc: "dispatch_agent / agy / gemini / 任务队列管理" },
       memory: { label: "跨端共享记忆", desc: "local_memory / Antigravity 会话读取" },
       desktop: { label: "桌面操控与视觉 OCR", desc: "窗口控制、点击输入、OCR、识图" },
-      browser: { label: "浏览器自动化", desc: "browser_devtools / browser_cua" },
+      browser: { label: "浏览器自动化", desc: "browser_devtools / browser_ask_user" },
       mcp_hub: { label: "外部 MCP 聚合", desc: "mcp_hub 桥接其它本地/HTTP MCP" }
     };
 
@@ -1636,9 +1767,9 @@ export function createLiveTelemetry({
         } else if (g === "exec" && noShell) {
           status = "warn";
           reason = `已加载，但当前策略 (${secProfile}${cfg.disableShell ? "/disableShell" : ""}) 已拦截命令执行`;
-        } else if (g === "desktop" && !cuaPathOk) {
-          if (canUseWin32DesktopFallback()) reason = "已加载（Win32 常驻 Worker 就绪：窗口/截图/点击/键鼠/剪贴板/OCR）";
-          else { status = "warn"; reason = "已加载，但未找到 cua-driver（桌面点击类工具不可用）"; }
+        } else if (g === "desktop" && !canUseWin32DesktopFallback()) {
+          status = "warn";
+          reason = "已加载，但缺少 win32-desktop.ps1（桌面操作不可用）";
         } else if (readOnly && ["desktop", "browser"].includes(g)) {
           status = "warn";
           reason = "已加载，但只读模式会拦截写入/点击操作";
@@ -1666,7 +1797,9 @@ export function createLiveTelemetry({
     summarizeLiveArgs,
     recordClientPresence,
     recordCallStart,
+    recordCallProgress,
     recordCallEnd,
+    getSpeedStats,
     getLiveSnapshot,
     buildHealthMatrix,
     subscribeLive: (fn) => {

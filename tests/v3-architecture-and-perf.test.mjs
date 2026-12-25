@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { startAdminConsole } from "../hub/admin-console.mjs";
 import { createMcpHubManager } from "../hub/mcp-hub.mjs";
-import { validatePolicyPatch } from "../hub/lib/openapi-bridge.mjs";
+import { validatePolicyPatch } from "../hub/core/policy-utils.mjs";
 import { registerPipelineTools } from "../hub/tools/pipeline-tools.mjs";
 import { findFilesSmartAsync, grepSearchSmart, buildCompactUnifiedDiff } from "../hub/local-tools.mjs";
 import { createSharedMemorySync } from "../hub/lib/storage-memory.mjs";
@@ -47,7 +47,7 @@ test("v3.0.0 UI architecture: split hub/ui assets, zero-scroll 100dvh shell, coo
     assert.equal(res.status, 200);
     const html = await res.text();
     assert.match(html, /const CSRF\s*=/);
-    assert.match(html, /8 大工具组/);
+    assert.match(html, /最近执行/);
 
     // Query-string ?csrf= on /api/events must be rejected (Cookie-only SSE auth)
     const badSse = await fetch(`${base}/api/events?csrf=${encodeURIComponent(handle.csrfToken)}`);

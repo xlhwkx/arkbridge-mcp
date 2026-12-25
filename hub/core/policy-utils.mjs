@@ -38,18 +38,32 @@ export function suggestClosestTools(unknownName, validNames = [], limit = 3) {
     .map((x) => x.name);
 }
 
+const TOOL_METRICS_CACHE = new Map();
+const TOOL_METRICS_CACHE_MAX = 16;
+
 export function computeToolMetrics({ dataDir, maxEntries = 2000 } = {}) {
   const cap = Number(maxEntries);
   if (!Number.isFinite(cap) || cap <= 0) {
     return { totalEvents: 0, tools: [] };
   }
   const jsonlPath = path.join(dataDir, "audit.jsonl");
-  if (!fs.existsSync(jsonlPath)) {
+  let st;
+  try {
+    st = fs.statSync(jsonlPath);
+  } catch {
     return { totalEvents: 0, tools: [] };
   }
+
+  const cacheKey = `${jsonlPath}|${Math.floor(cap)}`;
+  const cached = TOOL_METRICS_CACHE.get(cacheKey);
+  if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+    TOOL_METRICS_CACHE.delete(cacheKey);
+    TOOL_METRICS_CACHE.set(cacheKey, cached);
+    return cached.result;
+  }
+
   let raw = "";
   try {
-    const st = fs.statSync(jsonlPath);
     const readBytes = Math.min(st.size, 2 * 1024 * 1024);
     const fd = fs.openSync(jsonlPath, "r");
     try {
@@ -122,7 +136,13 @@ export function computeToolMetrics({ dataDir, maxEntries = 2000 } = {}) {
     };
   }).sort((a, b) => b.calls - a.calls || b.p95Ms - a.p95Ms);
 
-  return { totalEvents, tools };
+  const result = { totalEvents, tools };
+  if (TOOL_METRICS_CACHE.size >= TOOL_METRICS_CACHE_MAX) {
+    const oldest = TOOL_METRICS_CACHE.keys().next().value;
+    if (oldest !== undefined) TOOL_METRICS_CACHE.delete(oldest);
+  }
+  TOOL_METRICS_CACHE.set(cacheKey, { mtimeMs: st.mtimeMs, size: st.size, result });
+  return result;
 }
 
 const RESTART_REQUIRED_KEYS = new Set([
@@ -130,14 +150,15 @@ const RESTART_REQUIRED_KEYS = new Set([
   "adminPort",
   "host",
   "tunnelMode",
-  "disableAdminConsole",
-  "cuaSocketPath"
+  "disableAdminConsole"
 ]);
 
 const VALID_ORIGIN_RE = /^(?:https?:\/\/(?:[a-z0-9.-]+|\[[0-9a-f:]+\])(?::\d+)?|(?:chrome|moz)-extension:\/\/[a-z0-9-]+)$/i;
 const VALID_AUTH_MODES = new Set(["legacy", "oauth2", "dual"]);
-const VALID_TUNNEL_MODES = new Set(["", "none", "tailscale-funnel", "cloudflare-quick", "cloudflare-named", "ngrok"]);
+const VALID_TUNNEL_MODES = new Set(["", "none", "local", "tailscale-funnel", "cloudflare-quick", "cloudflare-named", "ngrok"]);
 const VALID_SECURITY_PROFILES = new Set(["power", "standard", "readonly"]);
+const VALID_AUTO_OPEN_STUDIO = new Set(["", "on-client", "on-activity", "on-start", "off"]);
+const VALID_STUDIO_WINDOW_MODE = new Set(["", "app", "browser"]);
 const VALID_MCP_TRANSPORTS = new Set(["stdio", "streamable-http"]);
 const VALID_MCP_MODES = new Set(["direct", "catalog"]);
 const BOOLEAN_POLICY_KEYS = [
@@ -204,6 +225,10 @@ export function validatePolicyPatch(patch = {}, currentConfig = {}) {
   const errors = [];
   const restartRequired = [];
 
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
+    return { ok: false, errors: ["Policy patch must be a plain object."], restartRequired: [] };
+  }
+
   if (Object.prototype.hasOwnProperty.call(patch, "secretPath")) {
     const rawSp = patch.secretPath;
     const sp = typeof rawSp === "string" ? rawSp.trim() : "";
@@ -231,7 +256,7 @@ export function validatePolicyPatch(patch = {}, currentConfig = {}) {
   if (Object.prototype.hasOwnProperty.call(patch, "tunnelMode")) {
     const tm = typeof patch.tunnelMode === "string" ? patch.tunnelMode.trim().toLowerCase() : "__invalid__";
     if (!VALID_TUNNEL_MODES.has(tm)) {
-      errors.push(`Invalid tunnelMode "${String(patch.tunnelMode)}": must be one of "", none, tailscale-funnel, cloudflare-quick, cloudflare-named, ngrok.`);
+      errors.push(`Invalid tunnelMode "${String(patch.tunnelMode)}": must be one of "", none, local, tailscale-funnel, cloudflare-quick, cloudflare-named, ngrok.`);
     }
   }
 
@@ -239,6 +264,28 @@ export function validatePolicyPatch(patch = {}, currentConfig = {}) {
     const sp = typeof patch.securityProfile === "string" ? patch.securityProfile.trim().toLowerCase() : "";
     if (!VALID_SECURITY_PROFILES.has(sp)) {
       errors.push(`Invalid securityProfile "${String(patch.securityProfile)}": must be one of power, standard, readonly.`);
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(patch, "autoOpenStudio")) {
+    const v = typeof patch.autoOpenStudio === "string" ? patch.autoOpenStudio.trim().toLowerCase() : "__invalid__";
+    if (!VALID_AUTO_OPEN_STUDIO.has(v)) {
+      errors.push(`Invalid autoOpenStudio "${String(patch.autoOpenStudio)}": must be one of on-client, on-activity, on-start, off.`);
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(patch, "studioWindowMode")) {
+    const v = typeof patch.studioWindowMode === "string" ? patch.studioWindowMode.trim().toLowerCase() : "__invalid__";
+    if (!VALID_STUDIO_WINDOW_MODE.has(v)) {
+      errors.push(`Invalid studioWindowMode "${String(patch.studioWindowMode)}": must be "app" or "browser".`);
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(patch, "visionProxyUrl")) {
+    if (typeof patch.visionProxyUrl !== "string") {
+      errors.push("visionProxyUrl must be a string.");
+    } else if (patch.visionProxyUrl.trim() && !isValidHttpUrlString(patch.visionProxyUrl)) {
+      errors.push("visionProxyUrl must be a valid http:// or https:// URL.");
     }
   }
 
@@ -268,6 +315,12 @@ export function validatePolicyPatch(patch = {}, currentConfig = {}) {
           break;
         }
       }
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(patch, "enabledToolGroups") && patch.enabledToolGroups !== null) {
+    if (!Array.isArray(patch.enabledToolGroups) || patch.enabledToolGroups.some((g) => typeof g !== "string" || !g.trim())) {
+      errors.push("enabledToolGroups must be null or an array of non-empty group names.");
     }
   }
 
@@ -398,92 +451,4 @@ export function applyCorsHeaders(req, res, allowedOrigins = []) {
   res.setHeader("Access-Control-Expose-Headers", "Mcp-Session-Id");
   res.setHeader("Access-Control-Max-Age", "600");
   return true;
-}
-
-export function buildOpenApiSpec({
-  tools = [],
-  serverUrl = "http://127.0.0.1:28790/mcp/rest",
-  version = "3.0.0",
-  title = "Gemini Local Master Hub (OpenAPI Bridge)",
-  maxOps = 30,
-  authMode = "legacy",
-  requireBearerHeader = false
-} = {}) {
-  const totalTools = Array.isArray(tools) ? tools.length : 0;
-  const effectiveCap = Math.max(1, Math.min(60, Number(maxOps) || 30));
-  const capped = Array.isArray(tools) ? tools.slice(0, effectiveCap) : [];
-  const truncated = totalTools > capped.length;
-  const paths = {};
-  for (const t of capped) {
-    if (!t?.name) continue;
-    const schema = (t.inputSchema && typeof t.inputSchema === "object")
-      ? { ...t.inputSchema }
-      : { type: "object", properties: {} };
-    delete schema.$schema;
-    const hasRequired = Array.isArray(schema.required) && schema.required.length > 0;
-    const safePathSeg = /^[a-zA-Z0-9._-]+$/.test(t.name) ? t.name : encodeURIComponent(t.name);
-    paths[`/${safePathSeg}`] = {
-      post: {
-        operationId: t.name,
-        summary: String(t.description || t.name).slice(0, 180),
-        description: String(t.description || t.name).slice(0, 600),
-        requestBody: {
-          required: hasRequired,
-          content: {
-            "application/json": {
-              schema
-            }
-          }
-        },
-        responses: {
-          "200": {
-            description: "Tool execution result",
-            content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  properties: {
-                    ok: { type: "boolean" },
-                    tool: { type: "string" },
-                    text: { type: "string" },
-                    content: { type: "array", items: { type: "object" } }
-                  }
-                }
-              }
-            }
-          },
-          "400": { description: "Invalid arguments or policy blocked" },
-          "403": { description: "Forbidden" }
-        }
-      }
-    };
-  }
-
-  const spec = {
-    openapi: "3.1.0",
-    info: {
-      title,
-      version,
-      description: "Auto-generated OpenAPI 3.1 facade over Gemini Local Master Hub MCP tools. Respects active Tool Groups, Security Policy, Resource Locks, Secret Shield, and Audit Logging."
-    },
-    servers: [{ url: serverUrl }],
-    paths,
-    "x-hub-tools-total": totalTools,
-    "x-hub-tools-included": capped.length,
-    "x-hub-tools-truncated": truncated
-  };
-  const modeNorm = String(authMode || "").toLowerCase();
-  if (modeNorm === "oauth2" || modeNorm === "dual" || Boolean(requireBearerHeader)) {
-    spec.components = {
-      securitySchemes: {
-        bearerAuth: {
-          type: "http",
-          scheme: "bearer",
-          bearerFormat: modeNorm === "legacy" ? "BearerToken" : "OAuth2"
-        }
-      }
-    };
-    spec.security = [{ bearerAuth: [] }];
-  }
-  return spec;
 }
