@@ -45,11 +45,11 @@ import {
 import { createWin32WorkerClient, IDEMPOTENT_WIN32_ACTIONS } from "./core/win32-worker-client.mjs";
 import { createWarmShellPool } from "./core/shell-pool.mjs";
 import { createWarmPythonPool } from "./core/python-pool.mjs";
-import { createTaskEngine, createLiveTelemetry, isPidAlive } from "./core/task-engine.mjs";
+import { createTaskEngine, createLiveTelemetry, isPidAlive, estimateTextTokens, estimateMcpCallTokens } from "./core/task-engine.mjs";
 import { createTunnelSupervisor } from "./core/tunnel-supervisor.mjs";
 
 const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
-let HUB_VERSION = "4.7.0";
+let HUB_VERSION = "4.8.0";
 try {
   const pkgJson = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8").replace(/^\uFEFF/, ""));
   if (pkgJson?.version) HUB_VERSION = String(pkgJson.version);
@@ -648,6 +648,10 @@ function createMcpServer(requestContext = {}) {
         if (oldest !== undefined) toolsListCache.delete(oldest);
       }
       toolsListCache.set(cacheKey, res);
+      try {
+        const listArr = Array.isArray(res?.tools) ? res.tools : [];
+        telemetry.recordSchemaSnapshot({ toolCount: listArr.length, schemaTokens: estimateTextTokens(JSON.stringify(listArr)) });
+      } catch {}
       return res;
     });
   } else {
@@ -716,7 +720,8 @@ function createMcpServer(requestContext = {}) {
     } catch (err) {
       const durationMs = Date.now() - t0;
       const errMsg = String(err?.message || err).slice(0, 160);
-      telemetry.recordCallEnd({ callId, clientId: requestClientId, principal: requestPrincipal, toolName, argsSummary, ok: false, durationMs, errorSummary: errMsg, resultSummary: "" });
+      const errTok = estimateMcpCallTokens(toolName, toolArgs, null);
+      telemetry.recordCallEnd({ callId, clientId: requestClientId, principal: requestPrincipal, toolName, argsSummary, ok: false, durationMs, errorSummary: errMsg, resultSummary: "", inTokens: errTok.inTokens, outTokens: 0, savedTokens: 0, imageCount: 0 });
       auditLogger.log(toolName, callCtx.detail ?? { argKeys: Object.keys(toolArgs).slice(0, 12), error: String(err?.message || err).slice(0, 300) }, { ok: false, durationMs, redactedCount: 0, principal: requestPrincipal });
       throw err;
     } finally {
@@ -729,6 +734,7 @@ function createMcpServer(requestContext = {}) {
     const durationMs = Date.now() - t0;
     const callOk = !result?.isError;
     const firstLine = extractFirstNonEmptyLine(result, 160);
+    const tok = estimateMcpCallTokens(toolName, toolArgs, result);
     telemetry.recordCallEnd({
       callId,
       clientId: requestClientId,
@@ -739,7 +745,11 @@ function createMcpServer(requestContext = {}) {
       durationMs,
       redactedCount,
       errorSummary: callOk ? "" : firstLine,
-      resultSummary: callOk ? firstLine : ""
+      resultSummary: callOk ? firstLine : "",
+      inTokens: tok.inTokens,
+      outTokens: tok.outTokens,
+      savedTokens: tok.savedTokens,
+      imageCount: tok.imageCount
     });
     auditLogger.log(toolName, callCtx.detail ?? { argKeys: Object.keys(toolArgs).slice(0, 12) }, { ok: callOk, durationMs, redactedCount, principal: requestPrincipal });
 

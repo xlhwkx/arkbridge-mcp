@@ -1485,6 +1485,46 @@ export function createTaskEngine({
   };
 }
 
+export function estimateTextTokens(text) {
+  if (!text) return 0;
+  const s = typeof text === "string" ? text : String(text);
+  if (!s.length) return 0;
+  let nonAscii = 0;
+  for (let i = 0; i < s.length; i++) {
+    if (s.charCodeAt(i) > 127) nonAscii += 1;
+  }
+  const ascii = s.length - nonAscii;
+  return Math.max(1, Math.ceil(ascii / 4 + nonAscii * 0.72));
+}
+
+export function estimateMcpCallTokens(toolName, toolArgs, result) {
+  let argsJson = "";
+  try { argsJson = JSON.stringify(toolArgs || {}); } catch {}
+  const inTokens = estimateTextTokens(argsJson) + estimateTextTokens(String(toolName || "")) + 10;
+  let outTokens = 0;
+  let savedTokens = 0;
+  let imageCount = 0;
+  if (Array.isArray(result?.content)) {
+    for (const block of result.content) {
+      if (block?.type === "text" && typeof block.text === "string") {
+        outTokens += estimateTextTokens(block.text);
+        const rtkMatch = block.text.match(/\[RTK compact:\s*(\d+)\s*->\s*(\d+)\s*chars/);
+        if (rtkMatch) {
+          const before = Number(rtkMatch[1]) || 0;
+          const after = Number(rtkMatch[2]) || 0;
+          if (before > after) savedTokens += Math.max(0, Math.round((before - after) / 4));
+        }
+      } else if (block?.type === "image") {
+        imageCount += 1;
+        outTokens += 258;
+      } else if (block) {
+        try { outTokens += estimateTextTokens(JSON.stringify(block)); } catch {}
+      }
+    }
+  }
+  return { inTokens, outTokens, totalTokens: inTokens + outTokens, savedTokens, imageCount };
+}
+
 export function createLiveTelemetry({
   dataDir,
   getConfig,
@@ -1509,6 +1549,55 @@ export function createLiveTelemetry({
   const MAX_TOOL_STATS = 64;
   let totalCalls = 0;
   let errCount = 0;
+  let totalInTokens = 0;
+  let totalOutTokens = 0;
+  let totalSavedTokens = 0;
+  let totalImages = 0;
+  let schemaTokens = 0;
+  let schemaToolCount = 0;
+
+  function recordSchemaSnapshot({ toolCount = 0, schemaTokens: nextTokens = 0 } = {}) {
+    const tc = Math.max(0, Math.round(Number(toolCount) || 0));
+    const st = Math.max(0, Math.round(Number(nextTokens) || 0));
+    if (tc === schemaToolCount && st === schemaTokens) return;
+    schemaToolCount = tc;
+    schemaTokens = st;
+    emitLiveEvent("schema_update", { schemaToolCount, schemaTokens });
+  }
+
+  function getTokenStats() {
+    const topTools = [...toolStats.entries()]
+      .map(([tool, st]) => ({
+        tool,
+        count: st.count,
+        inTokens: st.inTokens || 0,
+        outTokens: st.outTokens || 0,
+        totalTokens: st.totalTokens || 0,
+        avgTokens: st.count > 0 ? Math.round((st.totalTokens || 0) / st.count) : 0,
+        avgMs: st.count > 0 ? Math.round(st.totalMs / st.count) : 0,
+        errCount: st.errCount
+      }))
+      .sort((a, b) => (b.totalTokens - a.totalTokens) || (b.count - a.count))
+      .slice(0, 6);
+    return {
+      totalTokens: totalInTokens + totalOutTokens,
+      inTokens: totalInTokens,
+      outTokens: totalOutTokens,
+      savedTokens: totalSavedTokens,
+      schemaTokens,
+      schemaToolCount,
+      imageCount: totalImages,
+      recent: speedRing.slice(-36).map((x) => ({
+        ts: x.ts,
+        tool: x.tool,
+        inTok: x.inTok || 0,
+        outTok: x.outTok || 0,
+        savedTok: x.savedTok || 0,
+        ok: x.ok
+      })),
+      topTools
+    };
+  }
 
   function emitLiveEvent(type, payload = {}) {
     if (!liveEventListeners.size) return;
@@ -1673,17 +1762,29 @@ export function createLiveTelemetry({
     durationMs,
     redactedCount = 0,
     errorSummary = "",
-    resultSummary = ""
+    resultSummary = "",
+    inTokens = 0,
+    outTokens = 0,
+    savedTokens = 0,
+    imageCount = 0
   }) {
     inFlightCalls.delete(callId);
     const ts = new Date().toISOString();
     const isOk = Boolean(ok);
     const ms = Math.max(0, Math.round(Number(durationMs) || 0));
+    const inTok = Math.max(0, Math.round(Number(inTokens) || 0));
+    const outTok = Math.max(0, Math.round(Number(outTokens) || 0));
+    const savedTok = Math.max(0, Math.round(Number(savedTokens) || 0));
+    const imgs = Math.max(0, Math.round(Number(imageCount) || 0));
     if (!isOk) recordClientPresence(clientId, principal, "tool_error", toolName);
 
     totalCalls += 1;
     if (!isOk) errCount += 1;
-    speedRing.push({ ts, tool: toolName, ms, ok: isOk });
+    totalInTokens += inTok;
+    totalOutTokens += outTok;
+    totalSavedTokens += savedTok;
+    totalImages += imgs;
+    speedRing.push({ ts, tool: toolName, ms, ok: isOk, inTok, outTok, savedTok });
     if (speedRing.length > MAX_SPEED_RING) speedRing.shift();
 
     if (toolName) {
@@ -1697,7 +1798,7 @@ export function createLiveTelemetry({
           }
           if (evictKey !== null) toolStats.delete(evictKey);
         }
-        tsEntry = { count: 0, errCount: 0, totalMs: 0, maxMs: 0, lastMs: 0 };
+        tsEntry = { count: 0, errCount: 0, totalMs: 0, maxMs: 0, lastMs: 0, inTokens: 0, outTokens: 0, totalTokens: 0 };
         toolStats.set(toolName, tsEntry);
       }
       tsEntry.count += 1;
@@ -1705,6 +1806,9 @@ export function createLiveTelemetry({
       tsEntry.totalMs += ms;
       if (ms > tsEntry.maxMs) tsEntry.maxMs = ms;
       tsEntry.lastMs = ms;
+      tsEntry.inTokens += inTok;
+      tsEntry.outTokens += outTok;
+      tsEntry.totalTokens += inTok + outTok;
     }
 
     const safeErr = sanitizeSummary(errorSummary, 200);
@@ -1717,7 +1821,10 @@ export function createLiveTelemetry({
       ok: isOk,
       durationMs: ms,
       errorSummary: safeErr,
-      resultSummary: safeRes
+      resultSummary: safeRes,
+      inTokens: inTok,
+      outTokens: outTok,
+      savedTokens: savedTok
     };
     recentActivity.unshift(item);
     if (recentActivity.length > MAX_RECENT_ACTIVITY) recentActivity.length = MAX_RECENT_ACTIVITY;
@@ -1725,7 +1832,8 @@ export function createLiveTelemetry({
     emitLiveEvent("call_end", {
       ...item,
       redactedCount,
-      speedStats: getSpeedStats()
+      speedStats: getSpeedStats(),
+      tokenStats: getTokenStats()
     });
   }
 
@@ -1753,7 +1861,8 @@ export function createLiveTelemetry({
       securityProfile: cfg.securityProfile || "power",
       tunnel: getTunnelStatus(),
       externalMcp: getCompactExternalMcp(),
-      speedStats: getSpeedStats()
+      speedStats: getSpeedStats(),
+      tokenStats: getTokenStats()
     };
   }
 
@@ -1847,7 +1956,9 @@ export function createLiveTelemetry({
     recordCallStart,
     recordCallProgress,
     recordCallEnd,
+    recordSchemaSnapshot,
     getSpeedStats,
+    getTokenStats,
     getLiveSnapshot,
     buildHealthMatrix,
     subscribeLive: (fn) => {

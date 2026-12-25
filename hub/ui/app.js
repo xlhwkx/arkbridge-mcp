@@ -3,11 +3,11 @@
   const $ = (id) => document.getElementById(id), nativeHost = window.chrome?.webview || null;
   const I = window.HubIcons, C = window.HubCharts;
   let STATE = null, expandedCallId = null, es = null, sseState = "connecting", sseBackoff = 1500, sseTimer = null, tickTimer = null;
-  let theme = "dark", feedFilter = "all", anaTab = "tools", clearedBeforeMs = 0, flashCallId = null, panelExpanded = true, chartPts = [];
-  let LIVE = { uptimeSec: 0, inFlight: [], recentActivity: [], tasks: [], runningTasksCount: 0, activeLocks: {}, pauseWrites: false, securityProfile: "power", tunnel: { mode: "none", status: "local", readyConnections: 0 }, externalMcp: [], speedStats: { totalCalls: 0, errCount: 0, lastMs: 0, p50Ms: 0, p95Ms: 0, recentMs: [], toolBreakdown: [], buckets: [] } };
+  let theme = "dark", activeTab = "overview", feedFilter = "all", logQuery = "", anaTab = "tokens", clearedBeforeMs = 0, flashCallId = null, panelExpanded = true, chartPts = [], tokPts = [];
+  let LIVE = { uptimeSec: 0, inFlight: [], recentActivity: [], tasks: [], runningTasksCount: 0, activeLocks: {}, pauseWrites: false, securityProfile: "power", tunnel: { mode: "none", status: "local", readyConnections: 0 }, externalMcp: [], speedStats: { totalCalls: 0, errCount: 0, lastMs: 0, p50Ms: 0, p95Ms: 0, recentMs: [], toolBreakdown: [], buckets: [] }, tokenStats: { totalTokens: 0, inTokens: 0, outTokens: 0, savedTokens: 0, schemaTokens: 0, schemaToolCount: 0, imageCount: 0, recent: [], topTools: [] } };
 
   const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-  const fmtMs = (ms) => C.fmtMs(ms);
+  const fmtMs = (ms) => C.fmtMs(ms), fmtTok = (n) => C.fmtTok(n);
   const fmtRel = (iso) => { const t = Date.parse(iso || ""); if (!Number.isFinite(t)) return ""; const d = Math.max(0, Date.now() - t); return d < 5000 ? "刚刚" : (d < 60000 ? `${Math.floor(d / 1000)}s前` : (d < 3600000 ? `${Math.floor(d / 60000)}m前` : `${Math.floor(d / 3600000)}h前`)); };
   const fmtClock = (iso) => { const d = new Date(iso || Date.now()); return Number.isNaN(d.getTime()) ? "--:--:--" : d.toTimeString().slice(0, 8); };
   const toast = (msg) => { const el = $("toast"); el.textContent = msg; el.classList.add("show"); clearTimeout(toast._t); toast._t = setTimeout(() => el.classList.remove("show"), 2000); };
@@ -15,7 +15,7 @@
 
   function mountIcons() {
     $("brandMark").innerHTML = I.brandLogo(20);
-    [["copyTopBtn", "copy", 14], ["pinBtn", "pin", 14], ["drawerToggleBtn", "settings", 14], ["collapseBtn", "collapse", 15], ["drawerCloseBtn", "close", 15], ["clearFeedBtn", "trash", 13], ["icoTrend", "chartLine", 13], ["icoAna", "barChart", 13], ["icoSse", "refresh", 11]].forEach(([id, n, sz]) => { $(id).innerHTML = I.svg(n, sz); });
+    [["copyTopBtn", "copy", 14], ["pinBtn", "pin", 14], ["collapseBtn", "collapse", 15], ["icoTabOverview", "grid", 13], ["icoTabLogs", "list", 13], ["icoTabSettings", "settings", 13], ["icoTok", "coins", 13], ["icoTrend", "chartLine", 13], ["icoAna", "barChart", 13], ["icoHeat", "flame", 13], ["icoSse", "refresh", 11], ["clearFeedBtn", "trash", 13], ["icoSearch", "search", 13]].forEach(([id, n, sz]) => { $(id).innerHTML = I.svg(n, sz); });
   }
   function guard403(status) {
     if (status !== 403) return false;
@@ -42,6 +42,17 @@
     if (!nativeHost) return;
     const inF = LIVE.inFlight || [], run = (LIVE.tasks || []).filter((t) => t.status === "running"), act = inF.length + run.length;
     try { nativeHost.postMessage({ type: "setStatus", activeCount: act, tool: inF[0]?.toolName || run[0]?.target || "", totalCalls: Number(LIVE.speedStats?.totalCalls) || 0, state: sseState !== "open" ? "offline" : (act > 0 ? "busy" : "ok") }); } catch {}
+  }
+
+  function switchTab(tab) {
+    activeTab = ["overview", "logs", "settings"].includes(tab) ? tab : "overview";
+    document.querySelectorAll("#mainTabs [data-tab]").forEach((b) => {
+      const on = b.getAttribute("data-tab") === activeTab;
+      b.classList.toggle("active", on); b.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    ["overview", "logs", "settings"].forEach((t) => { $(`pane-${t}`).hidden = t !== activeTab; });
+    if (activeTab === "settings") fetchState();
+    if (activeTab === "logs") $("logErrDot").hidden = true;
   }
 
   function renderTopbar() {
@@ -93,37 +104,51 @@
     syncTicker(); syncNativeStatus();
   }
 
-  function renderMetricsAndCharts() {
-    const s = LIVE.speedStats || {}, recent = Array.isArray(s.recentMs) ? s.recentMs : [];
-    const tot = Number(s.totalCalls) || 0, errN = Number(s.errCount) || 0;
-    const okPct = tot > 0 ? Math.max(0, Math.round(((tot - errN) / tot) * 100)) : 100;
+  function renderOverviewCharts() {
+    const s = LIVE.speedStats || {}, tk = LIVE.tokenStats || {};
+    const recentMs = Array.isArray(s.recentMs) ? s.recentMs : [], recentTok = Array.isArray(tk.recent) ? tk.recent : [];
+    const tot = Number(s.totalCalls) || 0, errN = Number(s.errCount) || 0, okPct = tot > 0 ? Math.max(0, Math.round(((tot - errN) / tot) * 100)) : 100;
     const actN = (LIVE.inFlight || []).length + (LIVE.tasks || []).filter((t) => t.status === "running").length;
-    $("kpiTotal").textContent = String(tot);
-    $("kpiActive").hidden = actN === 0; if (actN > 0) $("kpiActive").textContent = `+${actN}`;
-    $("kpiRing").innerHTML = C.renderSuccessRing(okPct, errN);
-    $("kpiRate").textContent = `${okPct}%`;
+    $("kpiTotal").textContent = String(tot); $("kpiActive").hidden = actN === 0; if (actN > 0) $("kpiActive").textContent = `+${actN}`;
+    $("kpiRing").innerHTML = C.renderSuccessRing(okPct, errN); $("kpiRate").textContent = `${okPct}%`;
     $("kpiErrSub").textContent = `${errN} 错误`; $("kpiErrSub").classList.toggle("has-err", errN > 0);
-    $("kpiP50").textContent = (tot > 0 || recent.length) ? fmtMs(s.p50Ms) : "—";
-    $("kpiP95").textContent = (tot > 0 || recent.length) ? fmtMs(s.p95Ms) : "—";
-    $("kpiP95").className = "kpi-val num" + ((Number(s.p95Ms) || 0) >= 800 ? " is-warn" : "");
-    $("trendMeta").textContent = recent.length ? `近 ${recent.length} 次 · 末次 ${fmtMs(s.lastMs)}` : "近 0 次 · 末次 —";
-    const chart = C.renderLatencyChart(recent, s.p50Ms);
-    chartPts = chart.points || []; $("trendSvg").innerHTML = chart.svg; $("chartTip").hidden = true;
-    $("anaBody").innerHTML = anaTab === "buckets" ? C.renderLatencyBuckets(s.buckets, recent) : C.renderToolBreakdown(s.toolBreakdown, recent);
+    $("logErrDot").hidden = !(errN > 0 && activeTab !== "logs");
+
+    const tokTot = Number(tk.totalTokens) || 0, tokIn = Number(tk.inTokens) || 0, tokOut = Number(tk.outTokens) || 0;
+    $("kpiTok").textContent = tokTot > 0 ? `~${fmtTok(tokTot)}` : "0";
+    $("kpiTokSub").textContent = `入 ${fmtTok(tokIn)} · 出 ${fmtTok(tokOut)}`;
+    $("kpiP50").textContent = (tot > 0 || recentMs.length) ? fmtMs(s.p50Ms) : "—";
+    $("kpiP95Sub").textContent = (tot > 0 || recentMs.length) ? `P95 ${fmtMs(s.p95Ms)}` : "P95 —";
+
+    const scTok = Number(tk.schemaTokens) || 0, savedTok = Number(tk.savedTokens) || 0, imgs = Number(tk.imageCount) || 0;
+    $("schemaBadge").hidden = scTok <= 0; if (scTok > 0) $("schemaBadge").textContent = `Schema ~${fmtTok(scTok)} (${tk.schemaToolCount || 0})`;
+    $("rtkBadge").hidden = savedTok <= 0; if (savedTok > 0) $("rtkBadge").textContent = `RTK 省 ~${fmtTok(savedTok)}`;
+    $("tokLegendNote").textContent = imgs > 0 ? `含 ${imgs} 张图 · MCP 上下文估算` : "本地 MCP 上下文估算";
+
+    const tc = C.renderTokenChart(recentTok); tokPts = tc.points || []; $("tokSvg").innerHTML = tc.svg; $("tokTip").hidden = true;
+    $("trendMeta").textContent = recentMs.length ? `近 ${recentMs.length} 次 · 末次 ${fmtMs(s.lastMs)}` : "近 0 次 · 末次 —";
+    const lc = C.renderLatencyChart(recentMs, s.p50Ms); chartPts = lc.points || []; $("trendSvg").innerHTML = lc.svg; $("chartTip").hidden = true;
+    $("anaBody").innerHTML = anaTab === "buckets" ? C.renderLatencyBuckets(s.buckets, recentMs) : (anaTab === "tools" ? C.renderToolBreakdown(s.toolBreakdown, recentMs) : C.renderTokenBreakdown(tk.topTools, recentTok));
+    $("heatBody").innerHTML = C.renderHeatStrip(recentMs, recentTok);
+    $("heatMeta").textContent = recentMs.length ? `最近 ${Math.min(24, recentMs.length)} 次强度` : "近 24 次脉搏";
   }
 
   function renderFeed() {
-    const raw = (LIVE.recentActivity || []).filter((r) => !clearedBeforeMs || (Date.parse(r.ts || "") || 0) >= clearedBeforeMs);
+    const q = logQuery.trim().toLowerCase();
+    const raw = (LIVE.recentActivity || []).filter((r) => (!clearedBeforeMs || (Date.parse(r.ts || "") || 0) >= clearedBeforeMs) && (!q || `${r.toolName} ${r.argsSummary} ${r.resultSummary} ${r.errorSummary}`.toLowerCase().includes(q)));
     const list = feedFilter === "err" ? raw.filter((r) => r.ok === false) : raw;
     const sseBtn = $("sseStatusBtn"); sseBtn.hidden = sseState === "open"; sseBtn.classList.toggle("is-err", sseState === "offline");
     $("sseText").textContent = sseState === "connecting" ? "重连中" : "已离线";
     const el = $("feedList");
-    if (!list.length) { el.innerHTML = `<div class="feed-empty">${feedFilter === "err" ? "暂无错误记录" : "暂无执行记录"}</div>`; return; }
+    if (!list.length) { el.innerHTML = `<div class="feed-empty">${q ? "无匹配搜索结果" : (feedFilter === "err" ? "暂无错误记录" : "暂无执行记录")}</div>`; return; }
     el.innerHTML = list.slice(0, 60).map((r, i) => {
       const cid = String(r.callId || `r_${i}`), open = expandedCallId === cid, isErr = r.ok === false, isNew = flashCallId && flashCallId === cid;
       const argPart = isErr ? (r.errorSummary || r.argsSummary || "执行失败") : (r.argsSummary || "—");
       const resPart = !isErr && r.resultSummary ? `<span class="feed-res">→ ${esc(r.resultSummary)}</span>` : "";
-      return `<div class="feed-row${isNew ? " is-new" : ""}${open ? " is-open" : ""}" data-call-id="${esc(cid)}"><div class="feed-line1"><span class="st-ico ${isErr ? "err" : "ok"}">${I.svg(isErr ? "alert" : "check", 13)}</span><span class="feed-tool mono" title="${esc(r.toolName)}">${esc(r.toolName)}</span><span class="feed-meta num mono"><span>${fmtMs(r.durationMs)}</span><span>${esc(fmtRel(r.ts))}</span><span class="feed-chev">${I.svg("chevronRight", 12)}</span></span></div><div class="feed-line2 mono${isErr ? " is-err" : ""}" title="${esc(argPart)}">${esc(argPart)}${resPart}</div>${open ? `<div class="feed-detail mono"><div class="feed-detail-row"><span>${esc(fmtClock(r.ts))} · ${isErr ? "失败" : "成功"}</span><span>${fmtMs(r.durationMs)}</span></div>${r.argsSummary ? `<pre class="feed-detail-pre">参数: ${esc(r.argsSummary)}</pre>` : ""}${isErr && r.errorSummary ? `<pre class="feed-detail-pre is-err">错误: ${esc(r.errorSummary)}</pre>` : ""}${!isErr && r.resultSummary ? `<pre class="feed-detail-pre">结果: ${esc(r.resultSummary)}</pre>` : ""}</div>` : ""}</div>`;
+      const rowTok = (Number(r.inTokens) || 0) + (Number(r.outTokens) || 0);
+      const tokSpan = rowTok > 0 ? `<span class="feed-tok">~${fmtTok(rowTok)}t</span>` : "";
+      const tokDetail = rowTok > 0 ? `<div class="feed-detail-row"><span>Token: 入 ~${fmtTok(r.inTokens || 0)} · 出 ~${fmtTok(r.outTokens || 0)}${(r.savedTokens || 0) > 0 ? ` · RTK 省 ~${fmtTok(r.savedTokens)}` : ""}</span><span>共 ~${fmtTok(rowTok)}</span></div>` : "";
+      return `<div class="feed-row${isNew ? " is-new" : ""}${open ? " is-open" : ""}" data-call-id="${esc(cid)}"><div class="feed-line1"><span class="st-ico ${isErr ? "err" : "ok"}">${I.svg(isErr ? "alert" : "check", 13)}</span><span class="feed-tool mono" title="${esc(r.toolName)}">${esc(r.toolName)}</span><span class="feed-meta num mono">${tokSpan}<span>${fmtMs(r.durationMs)}</span><span>${esc(fmtRel(r.ts))}</span><span class="feed-chev">${I.svg("chevronRight", 12)}</span></span></div><div class="feed-line2 mono${isErr ? " is-err" : ""}" title="${esc(argPart)}">${esc(argPart)}${resPart}</div>${open ? `<div class="feed-detail mono"><div class="feed-detail-row"><span>${esc(fmtClock(r.ts))} · ${isErr ? "失败" : "成功"}</span><span>${fmtMs(r.durationMs)}</span></div>${tokDetail}${r.argsSummary ? `<pre class="feed-detail-pre">参数: ${esc(r.argsSummary)}</pre>` : ""}${isErr && r.errorSummary ? `<pre class="feed-detail-pre is-err">错误: ${esc(r.errorSummary)}</pre>` : ""}${!isErr && r.resultSummary ? `<pre class="feed-detail-pre">结果: ${esc(r.resultSummary)}</pre>` : ""}</div>` : ""}</div>`;
     }).join("");
     flashCallId = null;
   }
@@ -137,12 +162,11 @@
     else { cBtn.hidden = true; cBtn.dataset.taskId = ""; fm.hidden = false; fm.textContent = `${STATE?.version ? "v" + STATE.version + " · " : ""}运行 ${fmtMs((LIVE.uptimeSec || 0) * 1000)}`; }
   }
 
-  function renderDrawer() {
+  function renderSettings() {
     if (!STATE) return;
     const ep = STATE.endpoints || {}, pol = STATE.policy || {}, oa = STATE.oauth || {};
     $("drawerDirectUrl").textContent = ep.legacyMasked || ep.legacyFull || ep.oauthUrl || "-";
-    const showOAuth = Boolean(pol.authMode && pol.authMode !== "legacy");
-    $("drawerOAuthBox").hidden = !showOAuth;
+    const showOAuth = Boolean(pol.authMode && pol.authMode !== "legacy"); $("drawerOAuthBox").hidden = !showOAuth;
     if (showOAuth) { $("drawerOAuthUrl").textContent = ep.oauthUrl || "-"; $("drawerOAuthPin").textContent = oa.pin || "----"; $("revokeAllBtn").hidden = !(Array.isArray(oa.tokens) && oa.tokens.length); }
     $("swAllowAll").checked = Boolean(pol.allowAllPaths);
     const roots = Array.isArray(pol.allowedRoots) ? pol.allowedRoots : [];
@@ -152,19 +176,12 @@
     $("swAutoOpen").checked = pol.autoOpenStudio !== "off";
   }
 
-  const renderAll = () => { renderTopbar(); renderFocus(); renderMetricsAndCharts(); renderFeed(); renderFooter(); renderDrawer(); };
+  const renderAll = () => { renderTopbar(); renderFocus(); renderOverviewCharts(); renderFeed(); renderFooter(); renderSettings(); };
 
   function normalizeLive(snap) {
     if (!snap || typeof snap !== "object") return;
     const now = Date.now();
     LIVE = { ...LIVE, ...snap, inFlight: (snap.inFlight || []).map((c) => ({ ...c, _clientStartMs: now - (Number(c.elapsedMs) || 0) })), tasks: (snap.tasks || []).map((t) => ({ ...t, _clientStartMs: now - (Number(t.elapsedMs) || 0) })) };
-  }
-  function pushLocalSpeed(tool, ms, ok) {
-    const s = LIVE.speedStats || (LIVE.speedStats = { totalCalls: 0, errCount: 0, lastMs: 0, p50Ms: 0, p95Ms: 0, recentMs: [], toolBreakdown: [], buckets: [] });
-    s.totalCalls = (Number(s.totalCalls) || 0) + 1; if (!ok) s.errCount = (Number(s.errCount) || 0) + 1; s.lastMs = Number(ms) || 0;
-    s.recentMs = [...(s.recentMs || []), { ts: new Date().toISOString(), tool, ms: s.lastMs, ok }].slice(-48);
-    const sorted = s.recentMs.map((x) => x.ms).sort((a, b) => a - b);
-    if (sorted.length) { s.p50Ms = sorted[Math.floor((sorted.length - 1) * 0.5)]; s.p95Ms = sorted[Math.floor((sorted.length - 1) * 0.95)]; }
   }
 
   function applySseEvent(evt) {
@@ -172,16 +189,18 @@
     const d = (evt.data && typeof evt.data === "object") ? evt.data : evt;
     switch (evt.type) {
       case "hello": sseState = "open"; renderTopbar(); renderFeed(); return;
+      case "schema_update": LIVE.tokenStats = { ...(LIVE.tokenStats || {}), schemaTokens: Number(d.schemaTokens) || 0, schemaToolCount: Number(d.schemaToolCount) || 0 }; return renderOverviewCharts();
       case "call_start":
         LIVE.inFlight = [...(LIVE.inFlight || []).filter((x) => x.callId !== d.callId), { callId: d.callId, toolName: d.toolName || "", argsSummary: d.argsSummary || "", startedMs: d.startedMs || Date.now(), progressTail: d.progressTail || "", _clientStartMs: Date.now() - (Number(d.elapsedMs) || 0) }];
-        renderFocus(); renderMetricsAndCharts(); return;
+        renderFocus(); renderOverviewCharts(); return;
       case "call_progress": { const it = (LIVE.inFlight || []).find((x) => x.callId === d.callId); if (it) { it.progressTail = d.progressTail ?? d.tail ?? ""; renderFocus(); } return; }
       case "call_end": {
         const prev = (LIVE.inFlight || []).find((x) => x.callId === d.callId);
         LIVE.inFlight = (LIVE.inFlight || []).filter((x) => x.callId !== d.callId); flashCallId = d.callId || null;
-        LIVE.recentActivity = [{ callId: d.callId, ts: d.ts || evt.ts || new Date().toISOString(), toolName: d.toolName || prev?.toolName || "", argsSummary: d.argsSummary ?? prev?.argsSummary ?? "", ok: d.ok !== false, durationMs: Number(d.durationMs) || 0, errorSummary: d.errorSummary || "", resultSummary: d.resultSummary || "" }, ...(LIVE.recentActivity || [])].slice(0, 60);
-        if (d.speedStats) LIVE.speedStats = d.speedStats; else pushLocalSpeed(d.toolName || "", d.durationMs, d.ok !== false);
-        renderFocus(); renderMetricsAndCharts(); renderFeed(); renderFooter(); return;
+        LIVE.recentActivity = [{ callId: d.callId, ts: d.ts || evt.ts || new Date().toISOString(), toolName: d.toolName || prev?.toolName || "", argsSummary: d.argsSummary ?? prev?.argsSummary ?? "", ok: d.ok !== false, durationMs: Number(d.durationMs) || 0, errorSummary: d.errorSummary || "", resultSummary: d.resultSummary || "", inTokens: Number(d.inTokens) || 0, outTokens: Number(d.outTokens) || 0, savedTokens: Number(d.savedTokens) || 0 }, ...(LIVE.recentActivity || [])].slice(0, 60);
+        if (d.speedStats) LIVE.speedStats = d.speedStats;
+        if (d.tokenStats) LIVE.tokenStats = d.tokenStats;
+        renderFocus(); renderOverviewCharts(); renderFeed(); renderFooter(); return;
       }
       case "task_update": {
         const tid = d.id || d.taskId; if (!tid) return;
@@ -193,7 +212,7 @@
       }
       case "task_tail": { const t = (LIVE.tasks || []).find((x) => x.id === (d.id || d.taskId)); if (t) { if (d.stdoutTail !== undefined) t.stdoutTail = d.stdoutTail; if (d.stderrTail !== undefined) t.stderrTail = d.stderrTail; renderFocus(); } return; }
       case "tunnel_status": LIVE.tunnel = d.tunnel || d; return renderTopbar();
-      case "policy_update": { const p = d.policy || d; if (typeof p.pauseWrites === "boolean") LIVE.pauseWrites = p.pauseWrites; if (p.securityProfile) LIVE.securityProfile = p.securityProfile; if (STATE?.policy) Object.assign(STATE.policy, p); renderFooter(); renderDrawer(); return; }
+      case "policy_update": { const p = d.policy || d; if (typeof p.pauseWrites === "boolean") LIVE.pauseWrites = p.pauseWrites; if (p.securityProfile) LIVE.securityProfile = p.securityProfile; if (STATE?.policy) Object.assign(STATE.policy, p); renderFooter(); renderSettings(); return; }
       case "locks_update": LIVE.activeLocks = d.activeLocks || d.locks || {}; return renderFocus();
       case "mcp_status": if (Array.isArray(d.externalMcp || d.servers)) { LIVE.externalMcp = d.externalMcp || d.servers; renderTopbar(); } return;
     }
@@ -219,11 +238,6 @@
     } catch { sseState = "offline"; renderTopbar(); renderFeed(); }
   }
 
-  function toggleDrawer(open) {
-    const bd = $("drawerBackdrop"), next = open === undefined ? bd.hidden : Boolean(open);
-    bd.hidden = !next; $("drawerToggleBtn").classList.toggle("active", next); $("drawerToggleBtn").setAttribute("aria-expanded", next ? "true" : "false");
-    if (next) fetchState();
-  }
   async function reconnectMcp() {
     const mcp = primaryMcp(); toast(`正在重连 ${mcp?.id || "MCP"}...`);
     const out = await apiPost("/api/mcp-hub/reconnect", mcp?.id ? { server: mcp.id } : {});
@@ -236,10 +250,10 @@
   }
   const addRoot = () => { const v = $("newRootInput").value.trim(); if (!v) return; const roots = [...(STATE?.policy?.allowedRoots || [])]; if (!roots.includes(v)) roots.push(v); $("newRootInput").value = ""; updatePolicy({ allowedRoots: roots }, "已添加目录"); };
 
+  C.bindTokenHover($("tokSvg"), $("tokTip"), $("tokWrap"), () => tokPts, fmtClock);
   C.bindLatencyHover($("trendSvg"), $("chartTip"), $("trendWrap"), () => chartPts, fmtClock);
+  $("mainTabs").onclick = (e) => { const b = e.target.closest("[data-tab]"); if (b) switchTab(b.getAttribute("data-tab")); };
   $("copyTopBtn").onclick = () => copyText(STATE?.endpoints?.legacyFull || STATE?.endpoints?.oauthUrl, "已复制直连端点");
-  $("drawerToggleBtn").onclick = () => toggleDrawer(); $("drawerCloseBtn").onclick = () => toggleDrawer(false);
-  $("drawerBackdrop").onclick = (e) => { if (e.target === $("drawerBackdrop")) toggleDrawer(false); };
   $("pillMcp").onclick = reconnectMcp; $("drawerReconnectMcpBtn").onclick = reconnectMcp;
   $("sseStatusBtn").onclick = () => { sseBackoff = 1500; connectSse(); fetchLive(); };
   $("pauseWritesBtn").onclick = () => { const n = !LIVE.pauseWrites; updatePolicy({ pauseWrites: n }, n ? "已暂停远程写入 (423)" : "已恢复写入"); };
@@ -257,12 +271,12 @@
   $("themeSeg").onclick = (e) => { const b = e.target.closest("[data-theme-val]"); if (b) applyTheme(b.getAttribute("data-theme-val")); };
   $("swAutoOpen").onchange = (e) => updatePolicy({ autoOpenStudio: e.target.checked ? "on-activity" : "off" }, "已保存弹窗设置");
   $("popoutBtn").onclick = async () => { const out = await apiPost("/api/studio/popout", { mode: "app" }); toast(out?.ok ? "已打开右侧抽屉" : (out?.error || "打开失败")); };
-  $("anaTabs").onclick = (e) => { const b = e.target.closest("[data-ana]"); if (!b) return; anaTab = b.getAttribute("data-ana"); document.querySelectorAll("#anaTabs [data-ana]").forEach((el) => el.classList.toggle("active", el.getAttribute("data-ana") === anaTab)); renderMetricsAndCharts(); };
+  $("anaTabs").onclick = (e) => { const b = e.target.closest("[data-ana]"); if (!b) return; anaTab = b.getAttribute("data-ana"); document.querySelectorAll("#anaTabs [data-ana]").forEach((el) => el.classList.toggle("active", el.getAttribute("data-ana") === anaTab)); renderOverviewCharts(); };
   $("focusCard").onclick = async (e) => { const b = e.target.closest("[data-action]"); if (!b) return; if (b.getAttribute("data-action") === "cancel-task") { const out = await apiPost("/api/tasks/cancel", { id: b.getAttribute("data-id") }); toast(out?.ok ? "任务已终止" : (out?.error || "终止失败")); } else if (b.getAttribute("data-action") === "release-locks") { await apiPost("/api/locks/release", {}); LIVE.activeLocks = {}; renderFocus(); toast("已释放独占锁"); } };
   $("feedList").onclick = (e) => { const r = e.target.closest(".feed-row"); if (r) { const cid = r.getAttribute("data-call-id"); expandedCallId = expandedCallId === cid ? null : cid; renderFeed(); } };
   $("feedFilters").onclick = (e) => { const b = e.target.closest("[data-filter]"); if (!b) return; feedFilter = b.getAttribute("data-filter"); document.querySelectorAll("#feedFilters [data-filter]").forEach((el) => el.classList.toggle("active", el.getAttribute("data-filter") === feedFilter)); renderFeed(); };
+  $("logSearch").oninput = (e) => { logQuery = e.target.value || ""; renderFeed(); };
   $("clearFeedBtn").onclick = () => { clearedBeforeMs = Date.now(); expandedCallId = null; toast("已清空当前显示"); renderFeed(); };
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("drawerBackdrop").hidden) toggleDrawer(false); });
 
   if (nativeHost) {
     const pinBtn = $("pinBtn"), colBtn = $("collapseBtn"), hoRow = $("hoverOpenRow"), hoSw = $("swHoverOpen");
