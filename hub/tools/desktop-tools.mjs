@@ -1034,7 +1034,8 @@ export function registerDesktopTools(server, ctx) {
         return { content: [{ type: "text", text: "[desktop_ui_tree error] Native Win32 worker is unavailable." }], isError: true };
       }
       try {
-        const res = await runWin32WorkerAction("ui-tree", {
+        const res = await runWin32WorkerAction({
+          Action: "ui-tree",
           TargetPid: pid || 0,
           WindowId: window_id || 0,
           MaxDepth: maxDepth,
@@ -1070,7 +1071,8 @@ export function registerDesktopTools(server, ctx) {
         return { content: [{ type: "text", text: "[desktop_ui_invoke error] Native Win32 worker is unavailable." }], isError: true };
       }
       try {
-        const res = await runWin32WorkerAction("ui-invoke", {
+        const res = await runWin32WorkerAction({
+          Action: "ui-invoke",
           TargetPid: pid || 0,
           WindowId: window_id || 0,
           AutomationId: automationId || "",
@@ -1115,15 +1117,16 @@ export function registerDesktopTools(server, ctx) {
       try {
         let res;
         if (action === "clear") {
-          res = await runWin32WorkerAction("annotate", { ClearOnly: true }, 10);
+          res = await runWin32WorkerAction({ Action: "annotate", ClearOnly: true }, 10);
         } else if (action === "stop_status") {
-          res = await runWin32WorkerAction("emergency-stop-status", {}, 10);
+          res = await runWin32WorkerAction({ Action: "emergency-stop-status" }, 10);
         } else if (action === "reset_stop") {
-          res = await runWin32WorkerAction("emergency-stop-reset", {}, 10);
+          res = await runWin32WorkerAction({ Action: "emergency-stop-reset" }, 10);
         } else if (action === "trigger_stop") {
-          res = await runWin32WorkerAction("emergency-stop-trigger", {}, 10);
+          res = await runWin32WorkerAction({ Action: "emergency-stop-trigger" }, 10);
         } else {
-          res = await runWin32WorkerAction("annotate", {
+          res = await runWin32WorkerAction({
+            Action: "annotate",
             Items: (items || []).map((it) => ({
               Kind: it.kind || "box",
               X: it.x,
