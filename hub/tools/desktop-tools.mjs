@@ -1043,7 +1043,7 @@ export function registerDesktopTools(server, ctx) {
           FilterText: filterText || "",
           ControlType: controlType || "",
           IncludeOffscreen: Boolean(includeOffscreen)
-        }, 20);
+        }, 20000);
         return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
       } catch (err) {
         return { content: [{ type: "text", text: `[desktop_ui_tree error] ${err?.message || err}` }], isError: true };
@@ -1082,7 +1082,7 @@ export function registerDesktopTools(server, ctx) {
           Operation: operation,
           Value: value || "",
           HighlightBefore: Boolean(highlightBefore)
-        }, 20);
+        }, 20000);
         return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }], ...(res?.ok === false ? { isError: true } : {}) };
       } catch (err) {
         return { content: [{ type: "text", text: `[desktop_ui_invoke error] ${err?.message || err}` }], isError: true };
@@ -1117,13 +1117,13 @@ export function registerDesktopTools(server, ctx) {
       try {
         let res;
         if (action === "clear") {
-          res = await runWin32WorkerAction({ Action: "annotate", ClearOnly: true }, 10);
+          res = await runWin32WorkerAction({ Action: "annotate", ClearOnly: true }, 10000);
         } else if (action === "stop_status") {
-          res = await runWin32WorkerAction({ Action: "emergency-stop-status" }, 10);
+          res = await runWin32WorkerAction({ Action: "emergency-stop-status" }, 10000);
         } else if (action === "reset_stop") {
-          res = await runWin32WorkerAction({ Action: "emergency-stop-reset" }, 10);
+          res = await runWin32WorkerAction({ Action: "emergency-stop-reset" }, 10000);
         } else if (action === "trigger_stop") {
-          res = await runWin32WorkerAction({ Action: "emergency-stop-trigger" }, 10);
+          res = await runWin32WorkerAction({ Action: "emergency-stop-trigger" }, 10000);
         } else {
           res = await runWin32WorkerAction({
             Action: "annotate",
@@ -1140,7 +1140,7 @@ export function registerDesktopTools(server, ctx) {
             })),
             DurationMs: durationMs,
             ClearExisting: Boolean(clearExisting)
-          }, 10);
+          }, 10000);
         }
         return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
       } catch (err) {
