@@ -84,12 +84,15 @@ test("v4.1.0 native win32-fast-worker.exe: list-windows, list-ports & ROI OCR ca
     assert.ok(Array.isArray(lp.ports));
     assert.ok(lpMs < 200, `Expected warm native list-ports <200ms, took ${lpMs.toFixed(1)}ms`);
 
+    const staticShot = path.join(tmpDir, "v41_ocr_static.png");
+    const cap = await client.runWin32WorkerAction({ Action: "capture", OutPath: staticShot, Format: "png", MaxDim: 1280 });
+    assert.equal(cap.ok, true);
     const crop = JSON.stringify({ x: 0.2, y: 0.2, w: 0.4, h: 0.25 });
-    const o1 = await client.runWin32WorkerAction({ Action: "ocr", Crop: crop, Query: "nonexistent_v41_xyz" });
+    const o1 = await client.runWin32WorkerAction({ Action: "ocr", ImagePath: staticShot, Crop: crop, Query: "nonexistent_v41_xyz" });
     assert.equal(o1.ok, true);
     assert.equal(o1.engine, "native-dotnet");
     const t2 = performance.now();
-    const o2 = await client.runWin32WorkerAction({ Action: "ocr", Crop: crop, Query: "another_v41_abc" });
+    const o2 = await client.runWin32WorkerAction({ Action: "ocr", ImagePath: staticShot, Crop: crop, Query: "another_v41_abc" });
     const o2Ms = performance.now() - t2;
     assert.equal(o2.ok, true);
     assert.equal(o2.cacheHit, true);

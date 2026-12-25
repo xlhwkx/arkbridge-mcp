@@ -62,6 +62,9 @@ export const TOOL_GROUPS = {
     "desktop_drag",
     "desktop_ocr_find",
     "desktop_find_image",
+    "desktop_ui_tree",
+    "desktop_ui_invoke",
+    "desktop_annotate",
     "vision_inspect"
   ],
   browser: [

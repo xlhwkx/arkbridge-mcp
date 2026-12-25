@@ -70,6 +70,7 @@ export const WEB_FETCH_SCHEMA = {
   headers: z.record(z.string(), z.string()).optional(),
   body: z.any().optional().describe("Request body (JSON object or string) for POST/PUT/PATCH"),
   extractMarkdown: z.boolean().optional().default(true).describe("Convert HTML responses to clean compact Markdown (default true)"),
+  renderJs: z.boolean().optional().default(false).describe("Use Crawl4AI headless browser fallback for JS-rendered SPA pages (GET only, requires Python crawl4ai)"),
   timeoutSec: z.number().int().min(2).max(45).optional().default(15),
   maxChars: z.number().int().min(500).max(32000).optional().default(16000)
 };

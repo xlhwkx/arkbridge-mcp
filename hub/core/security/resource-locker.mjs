@@ -5,6 +5,7 @@ import { CLICK_CAPABLE_VISION_TOOLS } from "./policy-engine.mjs";
 const ALWAYS_DESKTOP_LOCK_TOOLS = new Set([
   "desktop_bring_to_front",
   "desktop_click",
+  "desktop_ui_invoke",
   "desktop_drag",
   "desktop_type_text",
   "desktop_hotkey",

@@ -82,6 +82,9 @@ internal static partial class Program
             ["dllCached"] = true
         });
 
+        // Start lightweight Double-Esc emergency stop monitor (Skydive-style takeover safety)
+        EmergencyStopMonitor.Start();
+
         // Pre-warm WinRT OcrEngine + native recognition pipeline asynchronously right after signaling ready
         Task.Run(() =>
         {
@@ -397,6 +400,12 @@ internal static partial class Program
             "clipboard-read" => HandleClipboardRead(map),
             "clipboard-write" => HandleClipboardWrite(map),
             "list-ports" => HandleListPorts(map),
+            "ui-tree" or "ui_tree" => HandleUiTree(map),
+            "ui-invoke" or "ui_invoke" => HandleUiInvoke(map),
+            "annotate" => HandleAnnotate(map),
+            "emergency-stop-status" => EmergencyStopMonitor.GetStatus(),
+            "emergency-stop-reset" => HandleEmergencyStopReset(),
+            "emergency-stop-trigger" => HandleEmergencyStopTrigger(),
             _ => throw new Exception("Unsupported win32-desktop action: " + action)
         };
     }

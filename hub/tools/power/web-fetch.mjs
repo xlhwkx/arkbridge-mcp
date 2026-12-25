@@ -1,14 +1,15 @@
-import { WEB_FETCH_SCHEMA, fetchDirectLoopback, htmlToMarkdownClean, isLoopbackHost } from "./helpers.mjs";
+import { runStructuredPython } from "../../lib/python-bridge.mjs";
+import { WEB_FETCH_SCHEMA, fetchDirectLoopback, htmlToMarkdownClean, isLoopbackHost, loadPyScript } from "./helpers.mjs";
 
-export function registerWebFetchTool(server, { audit, redact }) {
+export function registerWebFetchTool(server, { audit, redact, DEFAULT_CWD, getConfig, runWarmPython, execFileAsync }) {
   server.tool(
     "web_fetch",
-    "Fetch localhost/LAN APIs (bypasses proxy) or public web pages, converting HTML into clean compact Markdown with Secret Shield redaction (GET/HEAD read-only; POST/PUT/PATCH/DELETE guarded).",
+    "Fetch localhost/LAN APIs (bypasses proxy) or public web pages, converting HTML into clean compact Markdown with Secret Shield redaction (GET/HEAD read-only; POST/PUT/PATCH/DELETE guarded; optional renderJs Crawl4AI fallback).",
     WEB_FETCH_SCHEMA,
-    async ({ url, method, headers, body, extractMarkdown, timeoutSec, maxChars }) => {
+    async ({ url, method, headers, body, extractMarkdown, renderJs, timeoutSec, maxChars }) => {
       const m = String(method || "GET").toUpperCase();
       const safeHeaderNames = headers && typeof headers === "object" ? Object.keys(headers) : [];
-      audit("web_fetch", { method: m, url: String(url || "").slice(0, 160), headerNames: safeHeaderNames });
+      audit("web_fetch", { method: m, url: String(url || "").slice(0, 160), renderJs: Boolean(renderJs), headerNames: safeHeaderNames });
       try {
         let parsed;
         try { parsed = new URL(String(url || "").trim()); } catch {
@@ -20,6 +21,32 @@ export function registerWebFetchTool(server, { audit, redact }) {
         const hostLow = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
         if (hostLow === "169.254.169.254" || hostLow === "metadata.google.internal" || hostLow === "metadata.goog") {
           return { content: [{ type: "text", text: `[web_fetch] Blocked cloud metadata endpoint: ${hostLow}` }], isError: true };
+        }
+
+        if (renderJs && m === "GET") {
+          const t0 = Date.now();
+          const pyRes = await runStructuredPython({
+            code: loadPyScript("crawl4ai_fetch.py"),
+            payload: { url: parsed.href, timeoutSec, maxChars },
+            timeoutSec: Math.min(50, timeoutSec + 10),
+            cwd: DEFAULT_CWD || process.cwd(),
+            pythonPath: getConfig?.()?.pythonPath || "",
+            runWarmPython,
+            execFileAsync
+          });
+          if (!pyRes.ok || !pyRes.data?.ok) {
+            return {
+              content: [{ type: "text", text: `[web_fetch crawl4ai error] ${redact(pyRes.data?.error || pyRes.error || "Crawl4AI fetch failed")}` }],
+              isError: true
+            };
+          }
+          let md = redact(String(pyRes.data.markdown || ""));
+          if (md.length > maxChars) {
+            md = `${md.slice(0, maxChars)}\n...[truncated at ${maxChars} chars]`;
+          }
+          const elapsedMs = Date.now() - t0;
+          const headerLine = `HTTP ${pyRes.data.status || 200} | GET ${parsed.origin}${parsed.pathname} | ${elapsedMs}ms | Crawl4AI (Markdown)`;
+          return { content: [{ type: "text", text: `${headerLine}\n\n${md}` }] };
         }
 
         const reqHeaders = {};

@@ -17,4 +17,7 @@
     <TieredQuickJit>true</TieredQuickJit>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="FlaUI.UIA3" Version="4.0.0" />
+  </ItemGroup>
 </Project>

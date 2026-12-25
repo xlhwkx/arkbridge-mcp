@@ -86,5 +86,10 @@
   },
   "devDependencies": {
     "fast-check": "^4.11.0"
+  },
+  "optionalDependencies": {
+    "@jitl/quickjs-wasmfile-release-asyncify": "^0.32.0",
+    "@sebastianwessel/quickjs": "^3.1.0",
+    "sqlite-vec": "^0.1.9"
   }
 }

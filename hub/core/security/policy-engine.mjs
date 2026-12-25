@@ -51,6 +51,7 @@ const ALWAYS_WRITE_TOOLS = new Set([
   "cancel_task",
   "desktop_bring_to_front",
   "desktop_click",
+  "desktop_ui_invoke",
   "desktop_drag",
   "desktop_type_text",
   "desktop_hotkey",

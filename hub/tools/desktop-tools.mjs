@@ -1015,4 +1015,134 @@ export function registerDesktopTools(server, ctx) {
       }
     }
   );
+
+  server.tool(
+    "desktop_ui_tree",
+    "Inspect a Windows application's native UIA3 accessibility control tree (via FlaUI) returning element names, automationIds, controlTypes, supported patterns, and screen bounds without screenshots.",
+    {
+      pid: z.number().int().positive().optional().describe("Target process PID"),
+      window_id: z.number().int().positive().optional().describe("Target window HWND"),
+      maxDepth: z.number().int().min(1).max(10).default(5).describe("Maximum tree traversal depth"),
+      maxNodes: z.number().int().min(1).max(300).default(120).describe("Maximum returned elements"),
+      filterText: z.string().optional().describe("Case-insensitive substring filter on name or automationId"),
+      controlType: z.string().optional().describe("Filter by UIA3 controlType (e.g. Button, Edit, MenuItem, TabItem)"),
+      includeOffscreen: z.boolean().default(false).describe("Include offscreen elements")
+    },
+    async ({ pid, window_id, maxDepth, maxNodes, filterText, controlType, includeOffscreen }) => {
+      audit("desktop_ui_tree", { pid, window_id, maxDepth, maxNodes, filterText, controlType });
+      if (typeof runWin32WorkerAction !== "function") {
+        return { content: [{ type: "text", text: "[desktop_ui_tree error] Native Win32 worker is unavailable." }], isError: true };
+      }
+      try {
+        const res = await runWin32WorkerAction("ui-tree", {
+          TargetPid: pid || 0,
+          WindowId: window_id || 0,
+          MaxDepth: maxDepth,
+          MaxNodes: maxNodes,
+          FilterText: filterText || "",
+          ControlType: controlType || "",
+          IncludeOffscreen: Boolean(includeOffscreen)
+        }, 20);
+        return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+      } catch (err) {
+        return { content: [{ type: "text", text: `[desktop_ui_tree error] ${err?.message || err}` }], isError: true };
+      }
+    }
+  );
+
+  server.tool(
+    "desktop_ui_invoke",
+    "Locate and act on a Windows UIA3 control (invoke, toggle, select, set_value, focus, expand/collapse) via FlaUI, with optional Skydive-style pre-action highlight box and Double-Esc emergency stop guard.",
+    {
+      pid: z.number().int().positive().optional().describe("Target process PID"),
+      window_id: z.number().int().positive().optional().describe("Target window HWND"),
+      automationId: z.string().optional().describe("Exact AutomationId (case-insensitive)"),
+      name: z.string().optional().describe("Substring match on element Name"),
+      controlType: z.string().optional().describe("ControlType filter (e.g. Button, Edit, CheckBox)"),
+      index: z.number().int().min(0).default(0).describe("0-based match index when multiple elements match"),
+      operation: z.enum(["invoke", "set_value", "focus", "expand", "collapse", "expand_collapse"]).default("invoke"),
+      value: z.string().optional().describe("Text value for operation='set_value'"),
+      highlightBefore: z.boolean().default(true).describe("Briefly draw a click-through highlight box before acting")
+    },
+    async ({ pid, window_id, automationId, name, controlType, index, operation, value, highlightBefore }) => {
+      audit("desktop_ui_invoke", { pid, window_id, automationId, name, controlType, index, operation });
+      if (typeof runWin32WorkerAction !== "function") {
+        return { content: [{ type: "text", text: "[desktop_ui_invoke error] Native Win32 worker is unavailable." }], isError: true };
+      }
+      try {
+        const res = await runWin32WorkerAction("ui-invoke", {
+          TargetPid: pid || 0,
+          WindowId: window_id || 0,
+          AutomationId: automationId || "",
+          Name: name || "",
+          ControlType: controlType || "",
+          Index: index,
+          Operation: operation,
+          Value: value || "",
+          HighlightBefore: Boolean(highlightBefore)
+        }, 20);
+        return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }], ...(res?.ok === false ? { isError: true } : {}) };
+      } catch (err) {
+        return { content: [{ type: "text", text: `[desktop_ui_invoke error] ${err?.message || err}` }], isError: true };
+      }
+    }
+  );
+
+  server.tool(
+    "desktop_annotate",
+    "Skydive-style click-through transparent desktop overlay & Double-Esc emergency stop controller: draw boxes, circles, arrows, or labels over any app without stealing focus, clear annotations, or check/reset Double-Esc emergency stop.",
+    {
+      action: z.enum(["draw", "clear", "stop_status", "reset_stop", "trigger_stop"]).default("draw"),
+      items: z.array(z.object({
+        kind: z.enum(["box", "circle", "arrow", "label"]).default("box"),
+        x: z.number().int(),
+        y: z.number().int(),
+        w: z.number().int().positive().optional(),
+        h: z.number().int().positive().optional(),
+        x2: z.number().int().optional(),
+        y2: z.number().int().optional(),
+        label: z.string().max(160).optional(),
+        color: z.string().max(24).optional()
+      })).max(20).optional().describe("Overlay shapes to draw when action='draw'"),
+      durationMs: z.number().int().min(0).max(60000).default(4000).describe("Auto-dismiss duration in ms (0 = keep until cleared)"),
+      clearExisting: z.boolean().default(true).describe("Clear previous annotations before drawing")
+    },
+    async ({ action, items, durationMs, clearExisting }) => {
+      audit("desktop_annotate", { action, count: items?.length || 0, durationMs });
+      if (typeof runWin32WorkerAction !== "function") {
+        return { content: [{ type: "text", text: "[desktop_annotate error] Native Win32 worker is unavailable." }], isError: true };
+      }
+      try {
+        let res;
+        if (action === "clear") {
+          res = await runWin32WorkerAction("annotate", { ClearOnly: true }, 10);
+        } else if (action === "stop_status") {
+          res = await runWin32WorkerAction("emergency-stop-status", {}, 10);
+        } else if (action === "reset_stop") {
+          res = await runWin32WorkerAction("emergency-stop-reset", {}, 10);
+        } else if (action === "trigger_stop") {
+          res = await runWin32WorkerAction("emergency-stop-trigger", {}, 10);
+        } else {
+          res = await runWin32WorkerAction("annotate", {
+            Items: (items || []).map((it) => ({
+              Kind: it.kind || "box",
+              X: it.x,
+              Y: it.y,
+              W: it.w ?? 80,
+              H: it.h ?? 36,
+              X2: it.x2 ?? 0,
+              Y2: it.y2 ?? 0,
+              Label: it.label || "",
+              ColorHex: it.color || "#00E5FF"
+            })),
+            DurationMs: durationMs,
+            ClearExisting: Boolean(clearExisting)
+          }, 10);
+        }
+        return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+      } catch (err) {
+        return { content: [{ type: "text", text: `[desktop_annotate error] ${err?.message || err}` }], isError: true };
+      }
+    }
+  );
 }

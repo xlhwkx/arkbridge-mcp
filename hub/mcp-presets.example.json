@@ -1,0 +1,33 @@
+{
+  "externalMcpServers": {
+    "playwright": {
+      "enabled": false,
+      "mode": "catalog",
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "@playwright/mcp@latest"],
+      "keepAlive": false
+    },
+    "serena": {
+      "enabled": false,
+      "mode": "catalog",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": [
+        "--from",
+        "git+https://github.com/oraios/serena",
+        "serena",
+        "start-mcp-server"
+      ],
+      "keepAlive": false
+    },
+    "context7": {
+      "enabled": false,
+      "mode": "catalog",
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "@upstash/context7-mcp@latest"],
+      "keepAlive": false
+    }
+  }
+}

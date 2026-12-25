@@ -4,6 +4,23 @@ All notable changes to **Gemini Local Master Hub** are documented in this file.
 
 ---
 
+## [5.2.0] - 2026-12-25
+
+### FlaUI UIA3 Control Tree, Skydive Overlay & Double-Esc Stop, sqlite-vec Hybrid Search, QuickJS WASM Sandbox & Crawl4AI Fallback
+- **Batch 1 — External MCP Presets & Safe Runtime Sync (`hub/mcp-presets.example.json`, `scripts/sync-to-runtime.ps1`)**: Added opt-in (`enabled: false`) `mcp_hub` presets for `playwright-mcp`, `serena`, and `context7`, plus a safe PowerShell sync script (`-DryRun`, `-BuildNative`, `-CopyBinaries`) that preserves runtime `config.json`, `audit.jsonl`, `tasks/`, and `node_modules/`.
+- **Batch 2 — Native FlaUI UIA3 & Skydive-Style Desktop Guard (`hub/native/win32-fast-worker/`, `hub/tools/desktop-tools.mjs`)**:
+  - Added **FlaUI.UIA3** native accessibility control tree (`desktop_ui_tree`) and pattern-based control invocation (`desktop_ui_invoke`, protected under write policy & desktop resource lock).
+  - Added Skydive-inspired click-through transparent desktop overlay (`desktop_annotate` supporting `box`, `circle`, `arrow`, `label`, `clear`) and background **Double-Esc emergency stop** monitor that immediately blocks mutating desktop input until reset.
+- **Batch 3 — Hybrid Vector Search & WASM Sandbox (`hub/lib/doc-search.mjs`, `hub/tools/power/code-mode.mjs`)**:
+  - Upgraded `doc_search` with optional **`sqlite-vec`** (`vec0` 64-dim n-gram/token hashing vectors fused with FTS5 BM25 via Reciprocal Rank Fusion, graceful fallback when absent).
+  - Upgraded `code_mode` to execute inside **`@sebastianwessel/quickjs` WebAssembly sandbox** (`quickjs-wasm`) by default with automatic `node:vm` fallback.
+- **Batch 4 — MarkItDown Local Hardening & Crawl4AI SPA Fallback (`hub/tools/py/read_document.py`, `hub/tools/py/crawl4ai_fetch.py`, `hub/tools/power/web-fetch.mjs`)**:
+  - Hardened `read_document.py` to prefer `MarkItDown.convert_local()` for local files.
+  - Added optional `renderJs: true` Crawl4AI headless rendering fallback to `web_fetch` for JS-heavy SPA pages.
+- **Test Coverage**: Fixed live-screen OCR cache flake in `tests/v41-native-speed-and-panel.test.mjs` and expanded automated suite to **141/141** passing tests (`tests/v52-enhancements.test.mjs`).
+
+---
+
 ## [5.1.0] - 2026-12-25
 
 ### Locked Fixed-Size Multi-Scene Dynamic Island Pill, Full MCP Sync Pulses & Open Loopback `/api/pulse`

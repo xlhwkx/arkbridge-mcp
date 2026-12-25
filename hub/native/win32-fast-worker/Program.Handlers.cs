@@ -782,6 +782,7 @@ internal static partial class Program
 
     private static Dictionary<string, object> HandleClick(Dictionary<string, JsonElement> map)
     {
+        EmergencyStopMonitor.ThrowIfStopped();
         int pid = GetIntAny(map, 0, "TargetPid", "Pid");
         long winId = GetLongAny(map, 0, "WindowId", "Window_Id");
         double x = GetDoubleAny(map, 0, "X");
@@ -819,6 +820,7 @@ internal static partial class Program
 
     private static Dictionary<string, object> HandleDrag(Dictionary<string, JsonElement> map)
     {
+        EmergencyStopMonitor.ThrowIfStopped();
         int pid = GetIntAny(map, 0, "TargetPid", "Pid");
         long winId = GetLongAny(map, 0, "WindowId", "Window_Id");
         double x = GetDoubleAny(map, 0, "X", "FromX");
@@ -846,6 +848,7 @@ internal static partial class Program
 
     private static Dictionary<string, object> HandleTypeText(Dictionary<string, JsonElement> map)
     {
+        EmergencyStopMonitor.ThrowIfStopped();
         int pid = GetIntAny(map, 0, "TargetPid", "Pid");
         long winId = GetLongAny(map, 0, "WindowId", "Window_Id");
         bool hasPt = GetBoolAny(map, false, "HasPoint");
@@ -867,6 +870,7 @@ internal static partial class Program
 
     private static Dictionary<string, object> HandleHotkey(Dictionary<string, JsonElement> map)
     {
+        EmergencyStopMonitor.ThrowIfStopped();
         int pid = GetIntAny(map, 0, "TargetPid", "Pid");
         long winId = GetLongAny(map, 0, "WindowId", "Window_Id");
         string keysB64 = GetStringAny(map, "", "KeysB64");
@@ -1007,5 +1011,98 @@ internal static partial class Program
             ["count"] = ports.Count,
             ["ports"] = ports
         };
+    }
+
+    private static Dictionary<string, object> HandleUiTree(Dictionary<string, JsonElement> map)
+    {
+        int pid = GetIntAny(map, 0, "TargetPid", "Pid");
+        long winId = GetLongAny(map, 0, "WindowId", "Window_Id");
+        int maxDepth = GetIntAny(map, 5, "MaxDepth");
+        int maxNodes = GetIntAny(map, 120, "MaxNodes");
+        string filterText = GetStringAny(map, "", "FilterText", "Query");
+        string controlType = GetStringAny(map, "", "ControlType");
+        bool includeOffscreen = GetBoolAny(map, false, "IncludeOffscreen");
+        return NativeUia.GetUiTree(pid, winId, maxDepth, maxNodes, filterText, controlType, includeOffscreen);
+    }
+
+    private static Dictionary<string, object> HandleUiInvoke(Dictionary<string, JsonElement> map)
+    {
+        int pid = GetIntAny(map, 0, "TargetPid", "Pid");
+        long winId = GetLongAny(map, 0, "WindowId", "Window_Id");
+        string automationId = GetStringAny(map, "", "AutomationId", "Automation_Id");
+        string name = GetStringAny(map, "", "Name");
+        string controlType = GetStringAny(map, "", "ControlType");
+        int matchIndex = GetIntAny(map, 0, "Index", "MatchIndex");
+        string operation = GetStringAny(map, "invoke", "Operation");
+        string valueText = GetStringAny(map, "", "Value", "Text");
+        bool highlightBefore = GetBoolAny(map, true, "HighlightBefore", "Highlight");
+        return NativeUia.InvokeUiElement(pid, winId, automationId, name, controlType, matchIndex, operation, valueText, highlightBefore);
+    }
+
+    private static Dictionary<string, object> HandleAnnotate(Dictionary<string, JsonElement> map)
+    {
+        bool clearOnly = GetBoolAny(map, false, "ClearOnly");
+        if (clearOnly)
+        {
+            return SkydiveOverlay.Clear();
+        }
+        int durationMs = GetIntAny(map, 4000, "DurationMs");
+        bool clearExisting = GetBoolAny(map, true, "ClearExisting");
+        var items = new List<OverlayItem>();
+
+        if (TryGetAny(map, out var itemsEl, "Items") && itemsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var itemEl in itemsEl.EnumerateArray())
+            {
+                if (itemEl.ValueKind != JsonValueKind.Object) continue;
+                var sub = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+                foreach (var p in itemEl.EnumerateObject()) sub[p.Name] = p.Value;
+                items.Add(new OverlayItem
+                {
+                    Kind = GetStringAny(sub, "box", "Kind", "Type"),
+                    X = GetIntAny(sub, 0, "X"),
+                    Y = GetIntAny(sub, 0, "Y"),
+                    W = GetIntAny(sub, 80, "W", "Width"),
+                    H = GetIntAny(sub, 36, "H", "Height"),
+                    X2 = GetIntAny(sub, 0, "X2", "ToX"),
+                    Y2 = GetIntAny(sub, 0, "Y2", "ToY"),
+                    Label = GetStringAny(sub, "", "Label", "Text"),
+                    ColorHex = GetStringAny(sub, "#00E5FF", "Color", "ColorHex")
+                });
+            }
+        }
+        else if (TryGetAny(map, out _, "X") || TryGetAny(map, out _, "Y"))
+        {
+            items.Add(new OverlayItem
+            {
+                Kind = GetStringAny(map, "box", "Kind", "Type"),
+                X = GetIntAny(map, 0, "X"),
+                Y = GetIntAny(map, 0, "Y"),
+                W = GetIntAny(map, 80, "W", "Width"),
+                H = GetIntAny(map, 36, "H", "Height"),
+                X2 = GetIntAny(map, 0, "X2", "ToX"),
+                Y2 = GetIntAny(map, 0, "Y2", "ToY"),
+                Label = GetStringAny(map, "", "Label", "Text"),
+                ColorHex = GetStringAny(map, "#00E5FF", "Color", "ColorHex")
+            });
+        }
+
+        if (items.Count == 0)
+        {
+            return SkydiveOverlay.Clear();
+        }
+        return SkydiveOverlay.Annotate(items, durationMs, clearExisting);
+    }
+
+    private static Dictionary<string, object> HandleEmergencyStopReset()
+    {
+        EmergencyStopMonitor.Reset();
+        return EmergencyStopMonitor.GetStatus();
+    }
+
+    private static Dictionary<string, object> HandleEmergencyStopTrigger()
+    {
+        EmergencyStopMonitor.TriggerManual();
+        return EmergencyStopMonitor.GetStatus();
     }
 }

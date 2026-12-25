@@ -17,7 +17,10 @@ if md_inst is None:
     builtins._hub_markitdown_inst = md_inst
 
 try:
-    result = md_inst.convert(fp)
+    if hasattr(md_inst, "convert_local"):
+        result = md_inst.convert_local(fp)
+    else:
+        result = md_inst.convert(fp)
     full_text = str(getattr(result, "text_content", "") or "")
     title = str(getattr(result, "title", "") or "")
     total = len(full_text)
