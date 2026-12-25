@@ -7,6 +7,104 @@ import * as localTools from "../local-tools.mjs";
 import { atomicWriteFilePreserveMode, readAndVerifyEditBackup } from "../lib/exec-utils.mjs";
 import { compactCommandOutput } from "../lib/output-compactor.mjs";
 
+function normalizeProxyUrl(raw) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return null;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) return trimmed;
+  return `http://${trimmed}`;
+}
+
+export function parseWindowsSystemProxyOutput(regStdout) {
+  const text = String(regStdout || "");
+  if (!/ProxyEnable\s+REG_DWORD\s+0x0*1\b/i.test(text)) return null;
+  const serverMatch = text.match(/ProxyServer\s+REG_SZ\s+([^\r\n]+)/i);
+  if (!serverMatch) return null;
+  const rawServer = serverMatch[1].trim();
+  if (!rawServer) return null;
+
+  let httpUrl = null;
+  let httpsUrl = null;
+  if (rawServer.includes("=")) {
+    for (const part of rawServer.split(";")) {
+      const idx = part.indexOf("=");
+      if (idx <= 0) continue;
+      const proto = part.slice(0, idx).trim().toLowerCase();
+      const val = normalizeProxyUrl(part.slice(idx + 1));
+      if (!val) continue;
+      if (proto === "http") httpUrl = val;
+      else if (proto === "https") httpsUrl = val;
+      else if ((proto === "socks" || proto === "socks5") && !httpsUrl) {
+        const socksVal = val.replace(/^http:\/\//i, "socks5://");
+        httpUrl = httpUrl || socksVal;
+        httpsUrl = socksVal;
+      }
+    }
+    if (!httpsUrl && httpUrl) httpsUrl = httpUrl;
+    if (!httpUrl && httpsUrl) httpUrl = httpsUrl;
+  } else {
+    const unified = normalizeProxyUrl(rawServer);
+    httpUrl = unified;
+    httpsUrl = unified;
+  }
+
+  if (!httpUrl && !httpsUrl) return null;
+  return { http: httpUrl || httpsUrl, https: httpsUrl || httpUrl };
+}
+
+async function resolveGitNetworkProxyEnv(baseEnv, repoDir, execFileAsync) {
+  if (
+    baseEnv.HTTPS_PROXY || baseEnv.https_proxy ||
+    baseEnv.HTTP_PROXY || baseEnv.http_proxy ||
+    baseEnv.ALL_PROXY || baseEnv.all_proxy
+  ) {
+    return { env: baseEnv, proxySource: "env" };
+  }
+
+  // Respect explicit git http.proxy / https.proxy config if already set
+  for (const key of ["https.proxy", "http.proxy"]) {
+    try {
+      const cfgRes = await execFileAsync("git", ["config", "--get", key], {
+        cwd: repoDir,
+        timeout: 3000,
+        env: baseEnv
+      });
+      if (String(cfgRes?.stdout || "").trim()) {
+        return { env: baseEnv, proxySource: "git-config" };
+      }
+    } catch {
+      // Key not set -> continue checking system proxy
+    }
+  }
+
+  if (process.platform === "win32") {
+    try {
+      const regRes = await execFileAsync(
+        "reg",
+        ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"],
+        { timeout: 3000, windowsHide: true }
+      );
+      const parsed = parseWindowsSystemProxyOutput(regRes?.stdout);
+      if (parsed) {
+        return {
+          env: {
+            ...baseEnv,
+            HTTP_PROXY: parsed.http,
+            HTTPS_PROXY: parsed.https,
+            http_proxy: parsed.http,
+            https_proxy: parsed.https
+          },
+          proxySource: "wininet",
+          proxy: parsed.https
+        };
+      }
+    } catch {
+      // Ignore registry read errors and fall back to direct connection
+    }
+  }
+
+  return { env: baseEnv, proxySource: "none" };
+}
+
 export function readTailLinesSafe(filePath, tailLines, maxWindowBytes = 512 * 1024) {
   const st = fs.statSync(filePath);
   if (st.size === 0) return [];
@@ -1304,12 +1402,20 @@ export function registerCoreFsGitTools(server, ctx) {
       }
       const cap = Number(config.maxOutputChars) > 0 ? Number(config.maxOutputChars) : 32000;
       const halfCap = Math.max(2000, Math.floor(cap / 2));
+      const isNetworkOp = action === "push" || action === "pull";
+      let gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+      let proxySource = null;
+      if (isNetworkOp) {
+        const proxyInfo = await resolveGitNetworkProxyEnv(gitEnv, resolved, execFileAsync);
+        gitEnv = proxyInfo.env;
+        proxySource = proxyInfo.proxySource;
+      }
       try {
         const { stdout, stderr } = await execFileAsync("git", gitArgs, {
           cwd: resolved,
-          timeout: 45000,
+          timeout: isNetworkOp ? 60000 : 45000,
           signal: extra?.signal,
-          env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }
+          env: gitEnv
         });
         return {
           content: [{
@@ -1317,6 +1423,7 @@ export function registerCoreFsGitTools(server, ctx) {
             text: JSON.stringify({
               ok: true,
               action,
+              ...(proxySource ? { proxySource } : {}),
               stdout: truncateTextCap(stdout, cap),
               stderr: truncateTextCap(stderr, halfCap)
             })
@@ -1329,6 +1436,7 @@ export function registerCoreFsGitTools(server, ctx) {
             text: JSON.stringify({
               ok: false,
               action,
+              ...(proxySource ? { proxySource } : {}),
               error: err?.message,
               stdout: truncateTextCap(err.stdout, halfCap),
               stderr: truncateTextCap(err.stderr, halfCap)

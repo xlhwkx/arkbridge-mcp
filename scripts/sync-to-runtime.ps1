@@ -198,5 +198,11 @@ if ($RestartService -and -not $DryRun) {
   Write-Log "Starting Hub daemon: $detectedNode $serverJs --with-tunnel --log-file=$daemonLog"
   Start-Process -FilePath $detectedNode -ArgumentList @($serverJs, "--with-tunnel", "--log-file=$daemonLog") -WorkingDirectory $TargetDir -WindowStyle Hidden
   Start-Sleep -Seconds 2
-  Write-Log "Hub daemon launch command dispatched. Sync complete!"
+
+  $panelExe = Join-Path $TargetDir "bin\hub-panel.exe"
+  if (Test-Path $panelExe) {
+    Write-Log "Starting Hub Dynamic Island UI: $panelExe"
+    Start-Process -FilePath $panelExe -WorkingDirectory $TargetDir
+  }
+  Write-Log "Hub daemon & UI launch commands dispatched. Sync complete!"
 }

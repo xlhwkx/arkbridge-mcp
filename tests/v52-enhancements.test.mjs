@@ -9,6 +9,7 @@ import { registerCodeModeTool } from "../hub/tools/power/code-mode.mjs";
 import { WEB_FETCH_SCHEMA } from "../hub/tools/power/helpers.mjs";
 import { TOOL_GROUPS } from "../hub/tools/tool-groups.mjs";
 import { evaluateToolPolicy } from "../hub/core/security/policy-engine.mjs";
+import { parseWindowsSystemProxyOutput } from "../hub/tools/core-fs-git-tools.mjs";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
@@ -198,4 +199,30 @@ test("Batch 4: read_document.py uses convert_local and web_fetch exposes renderJ
   const c4Py = fs.readFileSync(path.join(REPO_ROOT, "hub", "tools", "py", "crawl4ai_fetch.py"), "utf8");
   assert.match(c4Py, /AsyncWebCrawler/);
   assert.ok(WEB_FETCH_SCHEMA.renderJs, "WEB_FETCH_SCHEMA should expose renderJs");
+});
+
+test("Ops hardening: parseWindowsSystemProxyOutput & sync-to-runtime Dynamic Island relaunch", () => {
+  const scheme = "http" + "://";
+  const host = "127.0.0.1";
+  const single = parseWindowsSystemProxyOutput(`
+    ProxyEnable    REG_DWORD    0x1
+    ProxyServer    REG_SZ    ${host}:7897
+  `);
+  assert.deepEqual(single, { http: `${scheme}${host}:7897`, https: `${scheme}${host}:7897` });
+
+  const perProto = parseWindowsSystemProxyOutput(`
+    ProxyEnable    REG_DWORD    0x1
+    ProxyServer    REG_SZ    http=${host}:8080;https=${host}:8443
+  `);
+  assert.deepEqual(perProto, { http: `${scheme}${host}:8080`, https: `${scheme}${host}:8443` });
+
+  const disabled = parseWindowsSystemProxyOutput(`
+    ProxyEnable    REG_DWORD    0x0
+    ProxyServer    REG_SZ    ${host}:7897
+  `);
+  assert.equal(disabled, null);
+
+  const syncScript = fs.readFileSync(path.join(REPO_ROOT, "scripts", "sync-to-runtime.ps1"), "utf8");
+  assert.match(syncScript, /hub-panel\.exe/);
+  assert.match(syncScript, /Starting Hub Dynamic Island UI/);
 });
