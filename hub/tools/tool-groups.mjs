@@ -150,6 +150,7 @@ export const CQRS_WRAPPER_TO_GROUP = Object.freeze({
 
 export const CQRS_WRAPPER_ONLY_TOOLS = new Set(Object.keys(CQRS_WRAPPER_TO_GROUP));
 
+const BASE_CQRS_FACADE_TOOLS = new Set(CQRS_FACADE_TOOLS);
 const DYNAMIC_PLUGIN_TOOL_GROUPS = new Map();
 
 export function registerDynamicPluginTool({ name, group = "mcp_hub", exposeInCqrs = true } = {}) {
@@ -158,6 +159,15 @@ export function registerDynamicPluginTool({ name, group = "mcp_hub", exposeInCqr
   const cleanGroup = ALL_TOOL_GROUP_NAMES.includes(group) ? group : "mcp_hub";
   DYNAMIC_PLUGIN_TOOL_GROUPS.set(cleanName, cleanGroup);
   if (exposeInCqrs !== false) CQRS_FACADE_TOOLS.add(cleanName);
+}
+
+export function unregisterDynamicPluginTool(name) {
+  const cleanName = String(name || "").trim();
+  if (!cleanName) return;
+  DYNAMIC_PLUGIN_TOOL_GROUPS.delete(cleanName);
+  if (!BASE_CQRS_FACADE_TOOLS.has(cleanName)) {
+    CQRS_FACADE_TOOLS.delete(cleanName);
+  }
 }
 
 export const ALL_TOOL_GROUP_NAMES = Object.keys(TOOL_GROUPS);

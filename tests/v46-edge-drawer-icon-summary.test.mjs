@@ -112,7 +112,9 @@ test("v4.6.0 native HubPanel right-edge full-height drawer, EdgeHandleForm & saf
   ]) {
     assert.ok(prog.includes(token), `Program.cs missing required token: ${token}`);
   }
-  assert.ok(fs.existsSync(path.join(REPO_ROOT, "hub", "bin", "hub-panel.exe")));
+  if (process.platform === "win32") {
+    assert.ok(fs.existsSync(path.join(REPO_ROOT, "hub", "bin", "hub-panel.exe")));
+  }
 });
 
 test("v4.6.0 extractFirstNonEmptyLine summarizes pretty-printed JSON instead of showing bare '{'", () => {

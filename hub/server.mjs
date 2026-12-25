@@ -30,6 +30,7 @@ import {
   CQRS_FACADE_TOOLS,
   CQRS_WRAPPER_ONLY_TOOLS,
   registerDynamicPluginTool,
+  unregisterDynamicPluginTool,
   normalizeToolGroups,
   isToolEnabledForGroups,
   getToolGroup
@@ -49,8 +50,8 @@ import { suggestClosestTools, applyCorsHeaders } from "./core/policy-utils.mjs";
 import { createMcpServerPool } from "./core/mcp-server-pool.mjs";
 import { attachDomainServices } from "./core/service-container.mjs";
 import { createSqliteAuditStore } from "./core/sqlite-audit-store.mjs";
-import { discoverHubPlugins, registerLoadedPlugins } from "./core/plugin-loader.mjs";
-import { registerDynamicToolPolicy } from "./core/security/policy-engine.mjs";
+import { createHotPluginRegistry, registerLoadedPlugins } from "./core/plugin-loader.mjs";
+import { registerDynamicToolPolicy, unregisterDynamicToolPolicy } from "./core/security/policy-engine.mjs";
 import {
   IS_WIN, DEVTOOLS_CONFIG_KEYS, maskSecretPath, resolveEffectiveAuthMode,
   timingSafeEqualStr, deriveOAuthClientBucketId, createAuthRateLimiter,
@@ -64,7 +65,7 @@ import { createTaskEngine, createLiveTelemetry, isPidAlive, estimateTextTokens, 
 import { createTunnelSupervisor } from "./core/tunnel-supervisor.mjs";
 
 const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
-let HUB_VERSION = "6.1.0";
+let HUB_VERSION = "6.2.0";
 try {
   const pkgJson = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8").replace(/^\uFEFF/, ""));
   if (pkgJson?.version) HUB_VERSION = String(pkgJson.version);
@@ -417,16 +418,6 @@ if (!IS_STDIO_MODE) {
   }, 6 * 60 * 60 * 1000).unref();
 }
 
-const loadedPluginState = await discoverHubPlugins({
-  dirs: [path.join(ROOT_DIR, "plugins"), path.join(DATA_DIR, "plugins")]
-});
-for (const plg of loadedPluginState.plugins) {
-  for (const t of plg.tools) {
-    registerDynamicPluginTool({ name: t.name, group: t.group, exposeInCqrs: t.exposeInCqrs });
-    registerDynamicToolPolicy({ name: t.name, mutating: t.mutating, requiresPower: t.requiresPower });
-  }
-}
-
 const READ_ONLY_ANNOTATION_TOOLS = new Set([
   "list_dir", "read_file", "find_files", "grep_search", "code_outline",
   "batch_read", "batch_outline", "batch_search", "project_bootstrap", "git_inspect",
@@ -437,6 +428,42 @@ const READ_ONLY_ANNOTATION_TOOLS = new Set([
   "local_skills", "read_document", "data_query", "code_graph", "doc_search",
   "fs_read", "fs_search", "code_intel", "desktop_observe", "task_query", "memory_recall"
 ]);
+const BASE_READ_ONLY_ANNOTATION_TOOLS = new Set(READ_ONLY_ANNOTATION_TOOLS);
+
+const pluginRegistry = createHotPluginRegistry({
+  dirs: [path.join(ROOT_DIR, "plugins"), path.join(DATA_DIR, "plugins")],
+  minCheckIntervalMs: 1200,
+  registerToolGroup: registerDynamicPluginTool,
+  unregisterToolGroup: unregisterDynamicPluginTool,
+  registerToolPolicy: registerDynamicToolPolicy,
+  unregisterToolPolicy: unregisterDynamicToolPolicy,
+  markReadOnlyAnnotation: (toolName) => READ_ONLY_ANNOTATION_TOOLS.add(toolName),
+  unmarkReadOnlyAnnotation: (toolName) => {
+    if (!BASE_READ_ONLY_ANNOTATION_TOOLS.has(toolName)) {
+      READ_ONLY_ANNOTATION_TOOLS.delete(toolName);
+    }
+  },
+  onReload: (nextState, nextEpoch) => {
+    toolsListCache.clear();
+    mcpServerPool?.invalidateAll?.();
+    try {
+      auditLogger.log("plugin_hot_reload", {
+        epoch: nextEpoch,
+        pluginCount: nextState.summary.pluginCount,
+        toolCount: nextState.summary.toolCount
+      });
+      telemetry?.recordPulse({
+        source: "mcp",
+        phase: "flash",
+        scene: "sync",
+        label: "插件热重载",
+        detail: `${nextState.summary.pluginCount} 插件 / ${nextState.summary.toolCount} 工具`,
+        ttlMs: 1400
+      });
+    } catch {}
+  }
+});
+await pluginRegistry.syncIfChanged({ force: true });
 const NON_DESTRUCTIVE_MIXED_TOOLS = new Set([
   "run_checks", "project_diagnostics", "local_memory", "mcp_hub", "web_fetch",
   "run_pipeline", "terminal_session", "browser_ask_user",
@@ -655,6 +682,13 @@ function createMcpServer(requestContext = {}) {
     memorySync,
     getRegisteredToolNames: () => [...registeredToolNames],
     getToolCatalog: () => [...toolCatalog],
+    getHubRuntimeDiagnostics: () => ({
+      version: HUB_VERSION,
+      mcpPool: mcpServerPool.getStats(),
+      sqliteAudit: sqliteAuditStore.getStats(),
+      plugins: pluginRegistry.getSummary(),
+      tunnel: tunnelSupervisor.getStatus()
+    }),
     invokeInternalTool: async (name, args, extra) => {
       const h = server.server?._requestHandlers?.get("tools/call");
       if (typeof h !== "function") throw new Error("Internal tools/call handler unavailable");
@@ -673,7 +707,7 @@ function createMcpServer(requestContext = {}) {
   registerTerminalTools(server, toolCtx);
   registerPowerTools(server, toolCtx);
   registerCqrsFacadeTools(server, toolCtx);
-  registerLoadedPlugins(server, loadedPluginState.plugins, toolCtx, {
+  registerLoadedPlugins(server, pluginRegistry.getPlugins(), toolCtx, {
     registerToolGroup: registerDynamicPluginTool,
     registerToolPolicy: registerDynamicToolPolicy,
     markReadOnlyAnnotation: (toolName) => READ_ONLY_ANNOTATION_TOOLS.add(toolName)
@@ -693,7 +727,8 @@ function createMcpServer(requestContext = {}) {
       const exposureMode = (rawExp === "cqrs" || rawExp === "progressive" || rawExp === "full")
         ? rawExp
         : (IS_STDIO_MODE ? "full" : "cqrs");
-      const cacheKey = `${configStore.getPolicyEpoch()}|${groupsKey}|${explicitToolsKey}|${exposureMode}|${getExtToolsSignature()}`;
+      await pluginRegistry.syncIfChanged();
+      const cacheKey = `${configStore.getPolicyEpoch()}|${groupsKey}|${explicitToolsKey}|${exposureMode}|${getExtToolsSignature()}|p${pluginRegistry.getEpoch()}`;
       const cached = toolsListCache.get(cacheKey);
       if (cached) {
         toolsListCache.delete(cacheKey);
@@ -943,6 +978,7 @@ const httpServer = http.createServer(async (req, res) => {
       res.end(JSON.stringify({ ok: true, status: "healthy" }));
       return;
     }
+    await pluginRegistry.syncIfChanged();
     const mcpPort = config.port || 28790;
     sendCompressedJson(req, res, 200, JSON.stringify({
       ok: true, service: "gemini-local-master-hub", version: HUB_VERSION, platform: process.platform,
@@ -954,7 +990,7 @@ const httpServer = http.createServer(async (req, res) => {
       exposureMode: String(config.exposureMode || "cqrs").trim().toLowerCase() || "cqrs",
       mcpPool: mcpServerPool.getStats(),
       sqliteAudit: sqliteAuditStore.getStats(),
-      plugins: loadedPluginState.summary,
+      plugins: pluginRegistry.getSummary(),
       tunnel: tunnelSupervisor.getStatus(),
       sharedMemorySync: config.sharedMemorySync !== false, activeLocks: resourceLocker.getLocks(),
       adminPort: config.disableAdminConsole ? null : (config.adminPort || (mcpPort + 1))
@@ -1040,8 +1076,9 @@ const httpServer = http.createServer(async (req, res) => {
     }
     attachMcpResponseCompression(req, res);
 
+    await pluginRegistry.syncIfChanged();
     const lease = mcpServerPool.acquire({
-      epochKey: `${configStore.getPolicyEpoch()}|${getExtToolsSignature()}`,
+      epochKey: `${configStore.getPolicyEpoch()}|${getExtToolsSignature()}|p${pluginRegistry.getEpoch()}`,
       poolKey: `${requestClientId}|${requestPrincipal}|${JSON.stringify(requestPolicyOverrides)}`,
       createServer: () => createMcpServer({ principal: requestPrincipal, clientId: requestClientId, policyOverrides: requestPolicyOverrides })
     });

@@ -1,6 +1,11 @@
 # Drop-In Plugin Extension SDK (`*.plugin.mjs`)
 
-Gemini Local Master Hub (`v6.1+`) includes a **Zero-Core-Edit Plugin Microkernel**. You can add brand-new MCP tools without modifying `server.mjs`, `tool-groups.mjs`, or `policy-engine.mjs`.
+Gemini Local Master Hub (`v6.2+`) includes a **Zero-Core-Edit Plugin Microkernel with Zero-Restart Live Hot-Reload**. Dropping, editing, or removing any `*.plugin.mjs` file automatically reloads tools, invalidates warm `McpServer` pool leases, and updates `tools/list` on the next request with **0ms downtime and no daemon restart**.
+
+## Built-In Production Plugins (`hub/plugins/`)
+
+- `vault-proxy.plugin.mjs` (`vault_query` [RO] + `vault_proxy` [Power]): AES-256-GCM encrypted zero-knowledge credential vault & domain-allowlisted HTTPS proxy with HMAC-SHA256 execution receipts.
+- `devops-doctor.plugin.mjs` (`devops_doctor` [RO] + `local_scheduler` [Power]): 360-degree toolchain/security/SQLite WAL health doctor, read-only Docker/Podman/WSL2 container & log inspector, and persistent local interval/file-watch job scheduler.
 
 ## Where to Place Plugins
 

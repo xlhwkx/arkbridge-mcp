@@ -8,7 +8,7 @@
 
 *同时原生兼容 Meta Muse、Today、Manus Cue、Claude、ChatGPT、Open WebUI 等常见云端 AI，一台电脑一套服务全打通*
 
-*支持 Windows / macOS / Linux · v6.1 微内核架构（支持 `*.plugin.mjs` 零改核热插拔扩展）：默认暴露 22 个 CQRS 读写分离领域门面工具（内部 100% 兼容 65 个原子工具，Schema 直降 65%+ 且只读免确认）· 已编译 McpServer 实例池（热路径 `<0.4ms`）· .NET 10 Win32/FlaUI UIA3 桌面引擎 + Skydive 穿透标注 & 双击 Esc 急停 · SQLite WAL 统一审计与 `sqlite-vec` 语义记忆 · 25s 端到端公网穿透保活 · 原生灵动岛（今日 / 24h / 30天持久化遥测）*
+*支持 Windows / macOS / Linux · v6.2 微内核架构（支持 `*.plugin.mjs` 零重启热插拔热重载）：默认暴露 CQRS 读写分离领域门面工具（14 个 `readOnlyHint: true` 免确认只读门面 + 12 个写/执行门面，内部 100% 兼容 65 个原子工具）· 已编译 McpServer 实例池（热路径 `<0.4ms`）· AES-256-GCM 零知识凭证保险箱与域名锁定 API 代理（大模型零明文接触 Token）· 360° 自检医生与 Docker/WSL 容器巡检 + 本地持久化定时/文件监听调度 · .NET 10 Win32/FlaUI UIA3 桌面引擎 + 原生灵动岛（今日 / 24h / 30天持久化遥测）*
 
 <p>
   <strong>中文</strong> · <a href="./README_EN.md">English</a> · <a href="./ARCHITECTURE.md">架构设计</a> · <a href="./hub/plugins/README.md">插件扩展 SDK</a> · <a href="./CONTRIBUTING.md">贡献指南</a> · <a href="./NOTICE">上游致谢 (NOTICE)</a> · <a href="./SECURITY.md">安全策略</a> · <a href="./LICENSE">AGPL-3.0</a>

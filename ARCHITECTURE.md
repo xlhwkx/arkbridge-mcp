@@ -1,4 +1,4 @@
-# Architecture Guide (v6.1 Microkernel + CQRS)
+# Architecture Guide (v6.2 Microkernel + CQRS + Zero-Restart Hot-Reload)
 
 Gemini Local Master Hub is structured as a **5-Layer Pluggable Agentic Microkernel** designed for sub-2ms local MCP dispatch, minimal context token footprint, and zero-core-edit capability expansion.
 
@@ -12,7 +12,7 @@ Gemini Local Master Hub is structured as a **5-Layer Pluggable Agentic Microkern
    - Remote HTTP defaults to `exposureMode: "cqrs"`, exposing **22 cohesive domain facades** (`12` pure `readOnlyHint: true` query facades for zero confirmation friction + `10` write/execution facades) while keeping all **65 atomic tool names** callable via internal alias routing (`tools/call`, `code_mode`, `run_pipeline`).
 3. **Layer 3 — ServiceContainer & Drop-In Plugin SDK (`hub/core/service-container.mjs`, `hub/core/plugin-loader.mjs`)**
    - Organizes internal capabilities into 11 frozen domain namespaces (`env`, `request`, `config`, `security`, `fs`, `exec`, `desktop`, `browser`, `agents`, `memory`, `mcp`).
-   - Auto-discovers `*.plugin.mjs` packs in `hub/plugins/` and `<DATA_DIR>/plugins/` at boot with per-plugin fault isolation and dynamic `PolicyEngine` registration.
+   - Auto-discovers `*.plugin.mjs` packs in `hub/plugins/` and `<DATA_DIR>/plugins/` with **sub-millisecond mtime hot-reload** (`createHotPluginRegistry`, zero daemon restart), per-plugin fault isolation, dynamic `PolicyEngine` registration, and built-in production plugins (`vault-proxy.plugin.mjs` AES-256-GCM zero-knowledge vault & domain-locked API proxy + `devops-doctor.plugin.mjs` 360-degree Doctor, Docker/WSL inspector & persistent local scheduler).
 4. **Layer 4 — Native Execution & Two-Tier Desktop Engine (`hub/core/*-pool.mjs`, `hub/native/*`)**
    - Persistent UTF-8 PowerShell & Python warm worker pools + QuickJS WebAssembly sandbox (`code_mode`).
    - **Tier-1 Primary Desktop Engine**: Precompiled `.NET 10` C# `win32-fast-worker.exe` (Win32 BitBlt, WinRT OCR, FlaUI UIA3 accessibility tree, Skydive click-through overlay, Double-Esc emergency stop).

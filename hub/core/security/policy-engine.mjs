@@ -75,11 +75,27 @@ const ALWAYS_SHELL_TOOLS = new Set([
   "agent_dispatch"
 ]);
 
+const DYNAMIC_WRITE_TOOLS = new Set();
+const DYNAMIC_POWER_TOOLS = new Set();
+
 export function registerDynamicToolPolicy({ name, mutating = false, requiresPower = false } = {}) {
   const clean = String(name || "").trim();
   if (!clean) return;
-  if (mutating) ALWAYS_WRITE_TOOLS.add(clean);
-  if (requiresPower) ALWAYS_SHELL_TOOLS.add(clean);
+  if (mutating) {
+    ALWAYS_WRITE_TOOLS.add(clean);
+    DYNAMIC_WRITE_TOOLS.add(clean);
+  }
+  if (requiresPower) {
+    ALWAYS_SHELL_TOOLS.add(clean);
+    DYNAMIC_POWER_TOOLS.add(clean);
+  }
+}
+
+export function unregisterDynamicToolPolicy(name) {
+  const clean = String(name || "").trim();
+  if (!clean) return;
+  if (DYNAMIC_WRITE_TOOLS.delete(clean)) ALWAYS_WRITE_TOOLS.delete(clean);
+  if (DYNAMIC_POWER_TOOLS.delete(clean)) ALWAYS_SHELL_TOOLS.delete(clean);
 }
 
 const MUTATING_FS_ACTIONS = new Set(["mkdir", "move", "copy", "delete", "restore_backup", "restore_checkpoint"]);

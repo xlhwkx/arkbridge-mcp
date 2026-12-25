@@ -1,11 +1,12 @@
-# Gemini Local Master Hub (v6.1.0 Microkernel + CQRS Edition)
+# Gemini Local Master Hub (v6.2.0 Microkernel + CQRS + Zero-Knowledge Vault Edition)
 
 > Open-source (AGPL-3.0-only) local Streamable HTTP & stdio MCP microkernel (https://github.com/xlhwkx/gemini-local-master-hub) turning Gemini Web/Desktop/Mobile, Claude, ChatGPT, Meta Muse, Today, Manus Cue, and Open WebUI into a full local PC engineering & desktop automation agent.
 
-## Key Architectural Highlights (v6.1.0)
-- **22-Tool CQRS Read/Write Domain Facades**: Exposes 12 pure `readOnlyHint: true` query facades (zero confirmation popups) + 10 write/execution facades (-57% schema tokens) while maintaining 100% backwards-compatibility with all 65 atomic tools.
+## Key Architectural Highlights (v6.2.0)
+- **CQRS Read/Write Domain Facades**: Exposes 22 core CQRS facades + 4 built-in plugin CQRS facades (`14` pure `readOnlyHint: true` query facades for zero confirmation popups + `12` write/execution facades) while maintaining 100% backwards-compatibility with all 65 atomic tools.
 - **Sub-2ms Pooled Dispatcher**: Epoch-versioned per-client compiled `McpServer` lease pool (`~1.98ms` warm HTTP latency).
-- **Zero-Core-Edit Plugin SDK**: Drop `*.plugin.mjs` files into `hub/plugins/` or `<DATA_DIR>/plugins/` via `defineHubPlugin`.
+- **Zero-Restart Hot-Reload Plugin SDK**: Drop, edit, or delete `*.plugin.mjs` files in `hub/plugins/` or `<DATA_DIR>/plugins/` via `defineHubPlugin` with automatic live hot-reload and zero daemon restart.
+- **Zero-Knowledge Encrypted Credential Vault & DevOps Doctor**: Built-in AES-256-GCM `vault_query` / `vault_proxy` (domain-allowlisted API proxy with HMAC-SHA256 receipts, zero raw token exposure to LLMs) + `devops_doctor` (toolchain/security/SQLite WAL audit, Docker/Podman/WSL2 container & log inspector) + `local_scheduler` (persistent interval & file-watch triggers).
 - **25s End-to-End Tunnel Keepalive**: Single-process Cloudflare Tunnel supervisor with `--no-prechecks` and 25s public edge `/health` probes eliminating idle NAT `502` drops.
 - **.NET 10 Native Desktop & Dynamic Island**: Precompiled `win32-fast-worker.exe` (FlaUI UIA3 tree/invoke, Skydive click-through overlay, Double-Esc emergency stop, WinRT OCR) + WebView2 Dynamic Island (`hub-panel.exe`) with persistent `today / 24h / 30d / session` metrics.
 - **SQLite WAL + sqlite-vec Intelligence**: Hybrid FTS5 + `sqlite-vec` semantic memory (`memory_recall` / `memory_write`) & `doc_search`, `hub-audit.sqlite` structured WAL audit, QuickJS WASM `code_mode`, `ast_grep`, `code_graph`, DuckDB `data_query`, `everything_search`, `repo_pack`, `media_transcribe` (`faster-whisper`), and `render_artifact` (Typst/Mermaid).

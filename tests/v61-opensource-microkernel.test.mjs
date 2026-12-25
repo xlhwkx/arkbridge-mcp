@@ -128,7 +128,7 @@ test("v6.1.0 Modular file-size discipline & Open-Source AGPL-3.0 governance / np
   }
 
   // 4. npm pack --dry-run succeeds and includes plugins/ + new submodules
-  const packOut = execFileSync(process.platform === "win32" ? "npm.cmd" : "npm", ["pack", "--dry-run", "--json"], {
+  const packOut = execFileSync(process.platform === "win32" ? "npm.cmd" : "npm", ["pack", "--dry-run", "--ignore-scripts", "--json"], {
     cwd: path.join(REPO_ROOT, "hub"),
     encoding: "utf8",
     shell: process.platform === "win32"

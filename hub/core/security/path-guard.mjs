@@ -64,6 +64,9 @@ export function buildSensitivePathRules({ userHome = os.homedir(), dataDir = "",
     files.push(path.join(dataDir, "config.json.tmp"));
     files.push(path.join(dataDir, "oauth-state.json"));
     files.push(path.join(dataDir, "oauth-state.json.tmp"));
+    files.push(path.join(dataDir, "secret-vault.enc.json"));
+    files.push(path.join(dataDir, "secret-vault.enc.json.tmp"));
+    files.push(path.join(dataDir, ".vault-master.key"));
     files.push(path.join(dataDir, "tunnel-config.yml"));
     files.push(path.join(dataDir, "current-public-url.txt"));
     files.push(path.join(dataDir, "client-urls.txt"));

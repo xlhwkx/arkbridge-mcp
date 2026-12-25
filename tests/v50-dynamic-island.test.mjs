@@ -130,5 +130,7 @@ test("v5.0+ native Program.cs DynamicIslandForm 8-bit transparent fixed pill & -
   assert.ok(!islandClassSrc.includes("new Region("), "DynamicIslandForm must not use jagged 1-bit GDI Region");
   assert.ok(islandCss.includes("background: transparent"), "island.css must use transparent body background");
   assert.ok(islandCss.includes("box-shadow:"), "island.css must include smooth GPU drop shadow");
-  assert.ok(fs.existsSync(path.join(REPO_ROOT, "hub", "bin", "hub-panel.exe")));
+  if (process.platform === "win32") {
+    assert.ok(fs.existsSync(path.join(REPO_ROOT, "hub", "bin", "hub-panel.exe")));
+  }
 });

@@ -24,9 +24,17 @@ jobs:
           node-version: "24"
           cache: "npm"
           cache-dependency-path: hub/package-lock.json
+      - name: Setup .NET 10 SDK (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
       - name: Install hub dependencies
         working-directory: hub
         run: npm ci
+      - name: Build .NET 10 native binaries (Windows)
+        if: runner.os == 'Windows'
+        run: node scripts/build-native.mjs
       - name: Syntax check
         run: |
           node -e '

@@ -233,7 +233,9 @@ print("PDF_OK")
     assert.match(progSrc, /DefaultExpandedWidthDip\s*=\s*420;/);
     assert.match(progSrc, /panel-bounds\.json/);
     assert.match(progSrc, /case "setStatus":/);
-    assert.ok(fs.existsSync(path.join(REPO_ROOT, "hub", "bin", "hub-panel.exe")));
+    if (process.platform === "win32") {
+      assert.ok(fs.existsSync(path.join(REPO_ROOT, "hub", "bin", "hub-panel.exe")));
+    }
 
     const uiFiles = ["hub/admin-console.mjs", "hub/ui/index.html", "hub/ui/styles.css", "hub/ui/app.js"];
     const totalLines = uiFiles.reduce((acc, f) => acc + fs.readFileSync(path.join(REPO_ROOT, f), "utf8").split(/\r?\n/).length, 0);

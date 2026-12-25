@@ -6,6 +6,12 @@ hub/config.json
 hub/config.json.tmp*
 hub/oauth-state.json
 hub/oauth-state.json*.tmp
+hub/secret-vault.enc.json
+hub/secret-vault.enc.json*.tmp
+hub/.vault-master.key
+hub/local-schedules.json
+hub/local-schedules.json*.tmp
+hub/hub-audit.sqlite*
 hub/tunnel-config.yml
 hub/current-public-url.txt
 hub/start-hub-daemon.cmd

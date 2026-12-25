@@ -4,6 +4,16 @@ All notable changes to **Gemini Local Master Hub** are documented in this file.
 
 ---
 
+## [6.2.0] - 2026-12-25
+
+### Zero-Restart Plugin Hot-Reload, AES-256-GCM Zero-Knowledge Credential Vault, 360-Degree DevOps Doctor, Local Scheduler & Automated .NET 10 Release CI
+- **Zero-Restart Live Plugin Hot-Reload (`hub/core/plugin-loader.mjs`, `hub/server.mjs`)**: Added `createHotPluginRegistry` with sub-millisecond mtime signature polling and clean dynamic unregistration so adding, editing, or deleting `*.plugin.mjs` packs updates `McpServerPool` and `tools/list` live without restarting the daemon.
+- **Zero-Knowledge Credential Vault & Domain-Guarded API Proxy (`hub/lib/secret-vault.mjs`, `hub/plugins/vault-proxy.plugin.mjs`)**: Added `vault_query` (`readOnlyHint: true`) and `vault_proxy` storing API secrets encrypted with AES-256-GCM (`secret-vault.enc.json`, shielded by `sensitivePathGuard`), enforcing domain allowlists, SSRF & cross-origin redirect blocking, upstream secret-echo scrubbing, and HMAC-SHA256 execution receipts.
+- **360-Degree DevOps Doctor, Container Inspector & Local Scheduler (`hub/lib/devops-doctor.mjs`, `hub/plugins/devops-doctor.plugin.mjs`)**: Added `devops_doctor` (`readOnlyHint: true` toolchain/security/SQLite WAL auditor, Docker/Podman container & sanitized log inspector, WSL2 status) and `local_scheduler` (persistent `interval` & `file_watch` local automation triggers).
+- **Open-Source Release CI & Official MCP Registry Manifest (`.github/workflows/release-binaries.yml`, `scripts/build-native.mjs`, `server.json`)**: Automated `.NET 10` Windows binary builds + SHA-256 checksums for GitHub Releases and official MCP Registry `server.json` discovery manifest.
+
+---
+
 ## [5.2.0] - 2026-12-25
 
 ### FlaUI UIA3 Control Tree, Skydive Overlay & Double-Esc Stop, sqlite-vec Hybrid Search, QuickJS WASM Sandbox & Crawl4AI Fallback
