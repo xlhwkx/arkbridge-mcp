@@ -75,12 +75,27 @@ internal sealed class HubPanelForm : Form
 {
     private const int DwmwaUseImmersiveDarkMode = 20;
     private const int DwmwaUseImmersiveDarkModeBefore20H1 = 19;
+    private const uint ModAlt = 0x0001;
+    private const uint ModControl = 0x0002;
+    private const uint ModNoRepeat = 0x4000;
+    private const uint VkH = 0x48;
+    private const int WmHotkey = 0x0312;
+    private const int HotkeyId = 0x4848;
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool DestroyIcon(IntPtr hIcon);
@@ -98,6 +113,7 @@ internal sealed class HubPanelForm : Form
     private bool _themeOverridden;
     private bool _showingErrorPage;
     private bool _webViewReady;
+    private bool _hotkeyRegistered;
 
     public HubPanelForm(string targetUrl, uint wmShow)
     {
@@ -133,7 +149,7 @@ internal sealed class HubPanelForm : Form
         _retryTimer.Tick += (_, _) => RetryNavigation();
 
         var menu = new ContextMenuStrip();
-        var toggleItem = new ToolStripMenuItem("显示 / 隐藏侧边窗");
+        var toggleItem = new ToolStripMenuItem("显示 / 隐藏侧边窗 (Ctrl+Alt+H)");
         toggleItem.Click += (_, _) => ToggleVisibility();
 
         _pinMenuItem = new ToolStripMenuItem("窗口置顶 (Always on Top)")
@@ -157,7 +173,7 @@ internal sealed class HubPanelForm : Form
         _trayIcon = new NotifyIcon
         {
             Icon = _appIcon,
-            Text = "Local Master Hub",
+            Text = "Local Master Hub (Ctrl+Alt+H)",
             Visible = true,
             ContextMenuStrip = menu
         };
@@ -178,6 +194,31 @@ internal sealed class HubPanelForm : Form
     {
         base.OnHandleCreated(e);
         ApplyDarkTitleBar(_isDark);
+        try
+        {
+            _hotkeyRegistered = RegisterHotKey(Handle, HotkeyId, ModControl | ModAlt | ModNoRepeat, VkH);
+        }
+        catch
+        {
+            _hotkeyRegistered = false;
+        }
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        if (_hotkeyRegistered)
+        {
+            try
+            {
+                UnregisterHotKey(Handle, HotkeyId);
+            }
+            catch
+            {
+                // Ignore unregister failure during teardown
+            }
+            _hotkeyRegistered = false;
+        }
+        base.OnHandleDestroyed(e);
     }
 
     protected override void WndProc(ref Message m)
@@ -185,6 +226,18 @@ internal sealed class HubPanelForm : Form
         if (_wmShow != 0 && m.Msg == (int)_wmShow)
         {
             ShowAndFocus();
+            return;
+        }
+        if (m.Msg == WmHotkey && m.WParam == new IntPtr(HotkeyId))
+        {
+            if (Visible && WindowState != FormWindowState.Minimized && GetForegroundWindow() == Handle)
+            {
+                Hide();
+            }
+            else
+            {
+                ShowAndFocus();
+            }
             return;
         }
         base.WndProc(ref m);

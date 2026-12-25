@@ -46,6 +46,9 @@
     $("dotTunnel").className = "dot " + (st === "online" ? "ok" : (st === "connecting" ? "warn" : (st === "offline" ? "err" : "off")));
     $("txtTunnel").textContent = st === "online" ? (tun.readyConnections > 0 ? `隧道 ${tun.readyConnections}` : "隧道") : (st === "connecting" ? "隧道中" : (st === "offline" ? "隧道断" : "本地"));
     $("pillTunnel").title = [tun.mode || "local", tun.protocol, tun.publicDomain, st].filter(Boolean).join(" · ");
+    const hasMcp = Array.isArray(LIVE.externalMcp) && LIVE.externalMcp.length > 0;
+    $("pillMcp").hidden = !hasMcp;
+    $("drawerMcpGroup").hidden = !hasMcp;
     const mcp = primaryMcp(), label = mcp?.id ? mcp.id[0].toUpperCase() + mcp.id.slice(1) : "MCP";
     if (!mcp) { $("dotMcp").className = "dot off"; $("txtMcp").textContent = "MCP"; $("pillMcp").title = "未配置外部 MCP"; }
     else if (mcp.connected) { $("dotMcp").className = "dot ok"; $("txtMcp").textContent = `${label} ${mcp.toolCount || 0}`; $("pillMcp").title = `${mcp.id} 已连接 (${mcp.toolCount || 0} 工具，点击重连)`; }
@@ -139,6 +142,11 @@
     $("swAllowAll").checked = Boolean(pol.allowAllPaths);
     const roots = Array.isArray(pol.allowedRoots) ? pol.allowedRoots : [];
     $("drawerRootsList").innerHTML = roots.length ? roots.map((r, i) => `<div class="root-item"><span class="root-path mono" title="${esc(r)}">${esc(r)}</span><button class="btn btn-xs btn-danger-soft" type="button" data-action="rm-root" data-idx="${i}">×</button></div>`).join("") : '<span class="d-sub">未配置白名单目录</span>';
+    const rawGrps = pol.enabledToolGroups;
+    const grps = Array.isArray(rawGrps) && rawGrps.length ? new Set(rawGrps.map((g) => String(g).trim().toLowerCase())) : null;
+    $("swGrpDesktop").checked = !grps || grps.has("desktop");
+    $("swGrpBrowser").checked = !grps || grps.has("browser");
+    $("swGrpMemory").checked = !grps || grps.has("memory");
     $("swAutoOpen").checked = pol.autoOpenStudio !== "off";
   }
 
@@ -255,6 +263,13 @@
   $("rotatePinBtn").onclick = async () => { if ((await apiPost("/api/oauth/rotate-pin"))?.ok) { toast("已换新 PIN"); fetchState(); } };
   $("revokeAllBtn").onclick = async () => { if ((await apiPost("/api/oauth/revoke", { all: true }))?.ok) { toast("已吊销全部 Token"); fetchState(); } };
   $("swAllowAll").onchange = (e) => updatePolicy({ allowAllPaths: e.target.checked }, e.target.checked ? "已允许任意路径" : "已开启白名单限制");
+  const CORE_GROUPS = ["core", "git", "exec", "agents", "mcp_hub"];
+  const OPT_GROUPS = [["swGrpDesktop", "desktop"], ["swGrpBrowser", "browser"], ["swGrpMemory", "memory"]];
+  const syncToolGroups = () => {
+    const opt = OPT_GROUPS.filter(([id]) => $(id).checked).map(([, g]) => g);
+    updatePolicy({ enabledToolGroups: opt.length === OPT_GROUPS.length ? null : [...CORE_GROUPS, ...opt] }, "已更新工具组（秒级热生效）");
+  };
+  OPT_GROUPS.forEach(([id]) => { $(id).onchange = syncToolGroups; });
   $("addRootBtn").onclick = addRoot;
   $("newRootInput").onkeydown = (e) => { if (e.key === "Enter") addRoot(); };
   $("drawerRootsList").onclick = (e) => { const b = e.target.closest("[data-action='rm-root']"); if (b) updatePolicy({ allowedRoots: (STATE?.policy?.allowedRoots || []).filter((_, i) => i !== Number(b.getAttribute("data-idx"))) }, "已移除目录"); };

@@ -42,6 +42,7 @@ export {
   looksLikeRegexPattern,
   batchSearchSafe,
   codeOutlineSafe,
+  findSymbolRangeSafe,
   batchOutlineSafe,
   resolveRipgrepPath
 } from "./lib/file-search.mjs";

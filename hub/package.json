@@ -1,6 +1,6 @@
 {
   "name": "gemini-local-master-hub",
-  "version": "4.1.0",
+  "version": "4.2.0",
   "license": "AGPL-3.0-only",
   "type": "module",
   "description": "Private self-hosted Windows Streamable HTTP & stdio MCP hub (49 tools, 8 groups) for Gemini Web & local dev automation — single-process tunnel supervisor, precompiled Win32 desktop worker, live process & speed telemetry, Chrome DevTools & whisper-quiet Companion Side-Card UI.",

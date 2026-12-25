@@ -12,7 +12,7 @@
     <div class="pill-row">
       <span class="status-pill" id="pillHub" title="Hub 状态"><i class="dot off" id="dotHub"></i><span id="txtHub">Hub</span></span>
       <span class="status-pill" id="pillTunnel" title="隧道状态"><i class="dot off" id="dotTunnel"></i><span id="txtTunnel">本地</span></span>
-      <button class="status-pill is-btn" id="pillMcp" type="button" title="点击重连外部 MCP"><i class="dot off" id="dotMcp"></i><span id="txtMcp">Blender</span></button>
+      <button class="status-pill is-btn" id="pillMcp" type="button" title="点击重连外部 MCP" hidden><i class="dot off" id="dotMcp"></i><span id="txtMcp">MCP</span></button>
     </div>
     <div class="z1-actions">
       <button class="icon-btn" id="pinBtn" type="button" title="窗口置顶" aria-label="窗口置顶" aria-pressed="false" hidden>📌</button>
@@ -77,12 +77,18 @@
             </div>
           </div>
         </div>
-        <div class="d-group">
+        <div class="d-group" id="drawerMcpGroup" hidden>
           <div class="d-label">外部 MCP</div>
           <div class="d-row">
             <span class="d-sub" id="drawerMcpStatus">检测中...</span>
-            <button class="btn btn-xs" id="drawerReconnectMcpBtn" type="button">重连 Blender</button>
+            <button class="btn btn-xs" id="drawerReconnectMcpBtn" type="button">重连 MCP</button>
           </div>
+        </div>
+        <div class="d-group">
+          <div class="d-label">按需工具组（关即省 Token）</div>
+          <div class="d-row"><span class="d-sub">桌面视觉 (desktop · ~2.8k)</span><label class="switch"><input type="checkbox" id="swGrpDesktop"><span class="slider"></span></label></div>
+          <div class="d-row"><span class="d-sub">浏览器桥 (browser · ~530)</span><label class="switch"><input type="checkbox" id="swGrpBrowser"><span class="slider"></span></label></div>
+          <div class="d-row"><span class="d-sub">共享记忆 (memory · ~390)</span><label class="switch"><input type="checkbox" id="swGrpMemory"><span class="slider"></span></label></div>
         </div>
         <div class="d-group">
           <div class="d-row">

@@ -196,7 +196,8 @@ export function startAdminConsole(opts = {}) {
         autoOpenStudio: pickEnum(cfg.autoOpenStudio, ENUMS.autoOpenStudio, "on-activity"),
         studioWindowMode: pickEnum(cfg.studioWindowMode, ENUMS.studioWindowMode, "app"),
         securityProfile: pickEnum(cfg.securityProfile, ENUMS.securityProfile, "power"),
-        authMode, tunnelMode, strictBuiltInPaths: Boolean(cfg.strictBuiltInPaths), allowBuiltInMcpScan: Boolean(cfg.allowBuiltInMcpScan)
+        authMode, tunnelMode, strictBuiltInPaths: Boolean(cfg.strictBuiltInPaths), allowBuiltInMcpScan: Boolean(cfg.allowBuiltInMcpScan),
+        enabledToolGroups: cfg.enabledToolGroups ?? null
       },
       oauth: {
         enabled: oa?.enabled !== undefined ? Boolean(oa.enabled) : authMode !== "legacy",

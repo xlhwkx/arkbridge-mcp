@@ -173,7 +173,8 @@ const LIST_DIR_SCHEMA = {
 const READ_FILE_SCHEMA = {
   filePath: z.string().describe("Absolute file path"),
   startLine: z.number().int().min(1).optional().default(1),
-  endLine: z.number().int().min(1).optional().describe("Inclusive end line (default startLine+249)")
+  endLine: z.number().int().min(1).optional().describe("Inclusive end line (default startLine+249)"),
+  symbol: z.string().optional().describe("Function/class/method name to jump directly to its definition block")
 };
 
 const WRITE_FILE_SCHEMA = {
@@ -210,7 +211,11 @@ const EDIT_FILE_SCHEMA = {
   fuzzyMatch: z.boolean().optional().default(true).describe("Allow unique trimmed-whitespace match"),
   returnDiff: z.boolean().optional().default(false),
   expectedSha256: z.string().optional(),
-  idempotencyKey: z.string().optional()
+  idempotencyKey: z.string().optional(),
+  verifyCommand: z.string().optional().describe("Optional post-edit check command (uses warm shell pool)"),
+  verifyCwd: z.string().optional(),
+  verifyTimeoutSec: z.number().int().min(5).max(55).optional().default(25),
+  rollbackOnFail: z.boolean().optional().default(false)
 };
 
 const FIND_FILES_SCHEMA = {
@@ -346,6 +351,7 @@ export function registerCoreFsGitTools(server, ctx) {
     spawnAsyncJob,
     runManagedSyncProcess,
     runWarmShell,
+    runWarmPython,
     recordCallProgress,
     fileReceipts,
     checkpointStore,
@@ -392,12 +398,13 @@ export function registerCoreFsGitTools(server, ctx) {
   // 2. Full filesystem: read
   server.tool(
     "read_file",
-    "Read a text file with optional line range (streams >10MB files safely).",
+    "Read a text file with optional line range or symbol jump (streams >10MB files safely).",
     READ_FILE_SCHEMA,
-    async ({ filePath, startLine, endLine }) => {
+    async ({ filePath, startLine, endLine, symbol }) => {
       const resolved = resolvePathSafe(filePath);
+      const trimmedSymbol = typeof symbol === "string" ? symbol.trim() : "";
       const effectiveEndLine = endLine !== undefined ? endLine : (startLine + 249);
-      audit("read_file", { resolved, startLine, endLine: effectiveEndLine });
+      audit("read_file", { resolved, startLine, endLine: effectiveEndLine, ...(trimmedSymbol ? { symbol: trimmedSymbol } : {}) });
       if (!fs.existsSync(resolved)) {
         return { content: [{ type: "text", text: `File not found: ${resolved}` }], isError: true };
       }
@@ -418,6 +425,30 @@ export function registerCoreFsGitTools(server, ctx) {
             content: [{
               type: "text",
               text: `[Binary${IMAGE_EXTS.has(ext) ? " image" : ""} file] ${resolved} (${localTools.formatBytesHuman(st.size)} / ${st.size} B | encoding=${enc} | mtime=${mtime})\n${hint}`
+            }]
+          };
+        }
+        if (trimmedSymbol) {
+          const sym = localTools.findSymbolRangeSafe(resolved, trimmedSymbol);
+          if (!sym.found) {
+            const sugText = Array.isArray(sym.suggestions) && sym.suggestions.length > 0
+              ? `\nAvailable symbols: ${sym.suggestions.join(", ")}`
+              : "\nNo symbols detected in file (try code_outline or read_file with line ranges).";
+            return {
+              content: [{ type: "text", text: `Symbol "${sym.symbol || trimmedSymbol}" not found in ${resolved}.${sugText}` }],
+              isError: true
+            };
+          }
+          const res = readFileLineRangeSafe(resolved, sym.startLine, sym.endLine);
+          const { rangeNote, out } = formatReadFileRangeOutput(res);
+          const symHeader = `Symbol: ${sym.symbol} (${sym.kind}, lines ${sym.startLine}-${sym.endLine}${sym.truncatedBlock ? ", truncated" : ""})`;
+          const otherNote = Array.isArray(sym.otherMatches) && sym.otherMatches.length > 0
+            ? `\nOther matches: ${sym.otherMatches.map((m) => `${m.symbol} (${m.kind} L${m.line})`).join(", ")}`
+            : "";
+          return {
+            content: [{
+              type: "text",
+              text: `File: ${resolved} (${rangeNote})\n${symHeader}${otherNote}\n\n${out}`
             }]
           };
         }
@@ -571,11 +602,34 @@ export function registerCoreFsGitTools(server, ctx) {
   // 5. Native Node.js / Python script execution
   server.tool(
     "run_script",
-    "Run Node.js or Python code directly via temp UTF-8 file (zero shell quoting issues).",
+    "Run Node.js or Python code directly via temp UTF-8 file (zero shell quoting issues; uses warm Python worker when available).",
     RUN_SCRIPT_SCHEMA,
     async ({ runtime, code, args, cwd, esm, asyncMode, timeoutSec }, extra) => {
       const resolvedCwd = resolvePathSafe(cwd || getEffectiveDefaultCwd());
       audit("run_script", { runtime, cwd: resolvedCwd, esm, asyncMode, argCount: args.length, codeLen: code.length });
+      const maxOutputChars = Number(config.maxOutputChars) > 0 ? Number(config.maxOutputChars) : 32000;
+
+      if (runtime === "python" && !asyncMode && typeof runWarmPython === "function") {
+        const warmRes = await runWarmPython({
+          code,
+          args,
+          cwd: resolvedCwd,
+          timeoutMs: timeoutSec * 1000,
+          maxOutputChars,
+          signal: extra?.signal,
+          onProgressTail: typeof recordCallProgress === "function" ? recordCallProgress : null
+        });
+        if (warmRes) {
+          return {
+            content: [{
+              type: "text",
+              text: `Runtime: python\nExitCode: ${warmRes.exitCode}\n--- STDOUT ---\n${warmRes.stdout}\n--- STDERR ---\n${warmRes.stderr}`
+            }],
+            isError: warmRes.isError
+          };
+        }
+      }
+
       const tmp = prepareTempScriptFile({ runtime, code, esm, tmpDir: TMP_CAPTURES_DIR });
 
       const rawExe = runtime === "node" ? process.execPath : (config.pythonPath || (IS_WIN ? "python" : "python3"));
@@ -623,7 +677,7 @@ export function registerCoreFsGitTools(server, ctx) {
           cwd: resolvedCwd,
           env: { ...process.env, ...extraEnv },
           timeoutMs: timeoutSec * 1000,
-          maxOutputChars: Number(config.maxOutputChars) > 0 ? Number(config.maxOutputChars) : 32000,
+          maxOutputChars,
           signal: extra?.signal
         });
         return {
@@ -642,12 +696,26 @@ export function registerCoreFsGitTools(server, ctx) {
   // 6. Surgical edit_file
   server.tool(
     "edit_file",
-    "Replace a substring in a file preserving CRLF/LF & BOM, with backup, fuzzyMatch, dryRun & optional diff.",
+    "Replace a substring in a file preserving CRLF/LF & BOM, with backup, fuzzyMatch, dryRun, diff & optional post-edit verify/rollback.",
     EDIT_FILE_SCHEMA,
-    async ({ filePath, target, replacement, replaceAll, dryRun, fuzzyMatch, returnDiff, expectedSha256, idempotencyKey }) => {
+    async ({ filePath, target, replacement, replaceAll, dryRun, fuzzyMatch, returnDiff, expectedSha256, idempotencyKey, verifyCommand, verifyCwd, verifyTimeoutSec, rollbackOnFail }, extra) => {
       const resolved = resolvePathSafe(filePath);
-      audit("edit_file", { resolved, replaceAll, dryRun, fuzzyMatch, returnDiff, targetLen: target.length, repLen: replacement.length });
+      const trimmedVerifyCmd = typeof verifyCommand === "string" ? verifyCommand.trim() : "";
+      audit("edit_file", {
+        resolved,
+        replaceAll,
+        dryRun,
+        fuzzyMatch,
+        returnDiff,
+        hasVerify: Boolean(trimmedVerifyCmd),
+        rollbackOnFail,
+        targetLen: target.length,
+        repLen: replacement.length
+      });
       try {
+        const verifyDir = (!dryRun && trimmedVerifyCmd)
+          ? resolvePathSafe(verifyCwd || path.dirname(resolved))
+          : null;
         let dupCheck = { duplicate: false, key: "", payloadHash: "" };
         if (!dryRun && idempotencyKey) {
           dupCheck = fileReceipts.checkDuplicate({ op: "edit_file", filePath: resolved, payload: `${target}\0${replacement}`, idempotencyKey });
@@ -691,6 +759,97 @@ export function registerCoreFsGitTools(server, ctx) {
           });
           res.receiptId = receipt.id;
           res.sha256After = sha256After || res.sha256After;
+
+          if (trimmedVerifyCmd) {
+            const maxOutputChars = Number(config.maxOutputChars) > 0 ? Number(config.maxOutputChars) : 32000;
+            const timeoutMs = (verifyTimeoutSec || 25) * 1000;
+            let vRes = null;
+            if (IS_WIN && typeof runWarmShell === "function") {
+              vRes = await runWarmShell({
+                command: trimmedVerifyCmd,
+                cwd: verifyDir,
+                timeoutMs,
+                maxOutputChars,
+                signal: extra?.signal,
+                onProgressTail: typeof recordCallProgress === "function" ? recordCallProgress : null
+              });
+            }
+            if (!vRes) {
+              const inv = buildShellInvocation(trimmedVerifyCmd, { tmpDir: TMP_CAPTURES_DIR, prefix: "hub_edv" });
+              try {
+                vRes = await runManagedSyncProcess({
+                  exe: inv.exe,
+                  args: inv.args,
+                  cwd: verifyDir,
+                  timeoutMs,
+                  maxOutputChars,
+                  signal: extra?.signal
+                });
+              } finally {
+                inv.cleanup();
+              }
+            }
+            res.verify = {
+              ok: !vRes.isError && vRes.exitCode === 0,
+              exitCode: vRes.exitCode,
+              stdout: String(vRes.stdout || "").slice(0, 6000),
+              stderr: String(vRes.stderr || "").slice(0, 4000),
+              warmHit: Boolean(vRes.warmHit)
+            };
+
+            if (!res.verify.ok) {
+              if (rollbackOnFail) {
+                if (res.backupPath && fs.existsSync(res.backupPath)) {
+                  try {
+                    if (!fs.existsSync(resolved)) {
+                      res.ok = false;
+                      res.rolledBack = false;
+                      res.rollbackError = `Refused rollback for ${resolved}: file was deleted on disk after edit_file. Backup kept at ${res.backupPath}.`;
+                    } else {
+                      const currentSha = crypto.createHash("sha256").update(fs.readFileSync(resolved)).digest("hex");
+                      if (res.sha256After && currentSha !== res.sha256After) {
+                        res.ok = false;
+                        res.rolledBack = false;
+                        res.rollbackError = `Refused rollback for ${resolved}: file was modified on disk after edit_file (expected sha256 ${res.sha256After.slice(0, 12)}, found ${currentSha.slice(0, 12)}). Backup kept at ${res.backupPath}.`;
+                      } else {
+                        const verifiedBackup = readAndVerifyEditBackup(res.backupPath, { expectedSha256: res.sha256Before || sha256Before || null });
+                        let origMode = verifiedBackup.originalMode;
+                        if (origMode === null) {
+                          try { origMode = fs.statSync(resolved).mode & 0o777; } catch {}
+                        }
+                        atomicWriteFilePreserveMode(resolved, verifiedBackup.buf, origMode);
+                        res.ok = false;
+                        res.rolledBack = true;
+                      }
+                    }
+                  } catch (rbErr) {
+                    res.ok = false;
+                    res.rolledBack = false;
+                    res.rollbackError = rbErr?.message || String(rbErr);
+                  }
+                } else {
+                  res.ok = false;
+                  res.rolledBack = false;
+                  res.rollbackError = `Backup missing for ${resolved}; cannot roll back.`;
+                }
+                return {
+                  content: [{ type: "text", text: JSON.stringify(res) }],
+                  isError: true
+                };
+              }
+              if (res.backupPath) {
+                const cp = checkpointStore.recordCheckpoint({ tool: "edit_file", files: [res] });
+                res.checkpointId = cp.id;
+              }
+              res.ok = false;
+              res.rolledBack = false;
+              return {
+                content: [{ type: "text", text: JSON.stringify(res) }],
+                isError: true
+              };
+            }
+          }
+
           if (res.backupPath) {
             const cp = checkpointStore.recordCheckpoint({ tool: "edit_file", files: [res] });
             res.checkpointId = cp.id;

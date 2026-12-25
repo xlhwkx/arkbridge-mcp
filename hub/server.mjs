@@ -43,11 +43,12 @@ import {
 } from "./core/config-store.mjs";
 import { createWin32WorkerClient, IDEMPOTENT_WIN32_ACTIONS } from "./core/win32-worker-client.mjs";
 import { createWarmShellPool } from "./core/shell-pool.mjs";
+import { createWarmPythonPool } from "./core/python-pool.mjs";
 import { createTaskEngine, createLiveTelemetry, isPidAlive } from "./core/task-engine.mjs";
 import { createTunnelSupervisor } from "./core/tunnel-supervisor.mjs";
 
 const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
-let HUB_VERSION = "4.1.0";
+let HUB_VERSION = "4.2.0";
 try {
   const pkgJson = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8").replace(/^\uFEFF/, ""));
   if (pkgJson?.version) HUB_VERSION = String(pkgJson.version);
@@ -271,6 +272,11 @@ reconfigureBridgesFromConfig(configStore.getConfig(), null);
 const DEFAULT_CWD = getDefaultCwd();
 const shellPool = createWarmShellPool({ defaultCwd: DEFAULT_CWD });
 const runWarmShell = (opts) => shellPool.run(opts);
+const pythonPool = createWarmPythonPool({
+  getPythonPath: () => config.pythonPath,
+  defaultCwd: DEFAULT_CWD
+});
+const runWarmPython = (opts) => pythonPool.run(opts);
 
 const resolvePathSafe = (p) => configStore.resolvePathSafe(p, mcpCallContext.getStore());
 const getEffectiveDefaultWorkspace = () => configStore.getEffectiveDefaultWorkspace(mcpCallContext.getStore());
@@ -470,7 +476,7 @@ function createMcpServer(requestContext = {}) {
     { name: "gemini-local-master-hub", version: HUB_VERSION },
     {
       instructions:
-        "Prefer dedicated local tools (system_inspect, find_files, grep_search, batch_search, read_file, batch_read, code_outline, write_file, edit_file, batch_edit, fs_manage, run_script, run_checks, git_inspect, git_action, mcp_hub, run_pipeline) over run_shell. Keep wait_task maxWaitSec within 10-15s over remote MCP."
+        "Prefer dedicated local tools (system_inspect, find_files, grep_search, batch_search, read_file(symbol), batch_read, code_outline, write_file, edit_file(verifyCommand), batch_edit, fs_manage, run_script, run_checks, git_inspect, git_action, mcp_hub, run_pipeline) over run_shell to save round-trips. Keep wait_task maxWaitSec within 10-15s over remote MCP."
     }
   );
   const _origRegisterTool = server.tool.bind(server);
@@ -545,6 +551,7 @@ function createMcpServer(requestContext = {}) {
     spawnAsyncJob,
     runManagedSyncProcess,
     runWarmShell,
+    runWarmPython,
     recordCallProgress: (tail) => {
       const cid = mcpCallContext.getStore()?.callId;
       if (cid) telemetry?.recordCallProgress(cid, tail);
@@ -972,6 +979,7 @@ process.on("uncaughtException", (err) => {
     Promise.resolve().then(() => mcpHub.closeAll()),
     Promise.resolve().then(() => terminalSessions.closeAll()),
     Promise.resolve().then(() => shellPool.close()),
+    Promise.resolve().then(() => pythonPool.close()),
     Promise.resolve().then(() => closeWin32DesktopWorker()),
     Promise.resolve().then(() => closeDevtoolsBridge())
   ]);
@@ -987,12 +995,14 @@ process.on("unhandledRejection", (reason) => {
 });
 process.on("exit", () => {
   try { shellPool.close(); } catch {}
+  try { pythonPool.close(); } catch {}
   releaseDaemonLock();
 });
 
 if (IS_STDIO_MODE) {
   process.stdin.once("end", () => {
     try { shellPool.close(); } catch {}
+    try { pythonPool.close(); } catch {}
     try { closeWin32DesktopWorker({ immediate: true }); } catch {}
   });
   (async () => {
@@ -1048,6 +1058,7 @@ if (IS_STDIO_MODE) {
       setTimeout(() => {
         try { Promise.resolve(prewarmWin32Worker?.()).catch(() => {}); } catch {}
         try { Promise.resolve(shellPool.prewarm()).catch(() => {}); } catch {}
+        try { Promise.resolve(pythonPool.prewarm()).catch(() => {}); } catch {}
       }, 150).unref();
     }
   });
@@ -1094,6 +1105,7 @@ function gracefulShutdown(exitCode = 0) {
     Promise.resolve().then(() => mcpHub.closeAll()),
     Promise.resolve().then(() => terminalSessions.closeAll()),
     Promise.resolve().then(() => shellPool.close()),
+    Promise.resolve().then(() => pythonPool.close()),
     Promise.resolve().then(() => closeWin32DesktopWorker()),
     Promise.resolve().then(() => closeDevtoolsBridge())
   ]);

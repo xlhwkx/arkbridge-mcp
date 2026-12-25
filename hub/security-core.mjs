@@ -828,6 +828,9 @@ export function evaluateToolPolicy(toolName, args = {}, policy = {}) {
     if (name === "batch_edit" && (args?.verify || args?.verifyCommand)) {
       return { allowed: false, reason: "Blocked by policy (securityProfile=standard): batch_edit(verify) executes shell commands and requires securityProfile=power." };
     }
+    if (name === "edit_file" && Boolean(String(args?.verifyCommand || "").trim())) {
+      return { allowed: false, reason: "Blocked by policy (securityProfile=standard): edit_file(verifyCommand) executes shell commands and requires securityProfile=power." };
+    }
     if (name === "dispatch_agent" && action === "run") {
       return { allowed: false, reason: "Blocked by policy (securityProfile=standard): dispatch_agent(run) requires securityProfile=power." };
     }
@@ -854,6 +857,9 @@ export function evaluateToolPolicy(toolName, args = {}, policy = {}) {
     }
     if (name === "batch_edit" && (args?.verify || args?.verifyCommand)) {
       return { allowed: false, reason: "Blocked by policy: batch_edit(verify) executes shell commands and is disabled while disableShell=true." };
+    }
+    if (name === "edit_file" && Boolean(String(args?.verifyCommand || "").trim())) {
+      return { allowed: false, reason: "Blocked by policy: edit_file(verifyCommand) executes shell commands and is disabled while disableShell=true." };
     }
     if (name === "manage_process" && MUTATING_MANAGE_PROCESS_ACTIONS.has(action)) {
       return { allowed: false, reason: `Blocked by policy: manage_process(${action}) is disabled while disableShell=true.` };
