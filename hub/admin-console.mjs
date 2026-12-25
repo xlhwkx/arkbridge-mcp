@@ -77,6 +77,12 @@ function openStudioWindow(portNum, mode = "app") {
     if (process.platform !== "win32") return { ok: false, error: "Studio window popout is only supported on Windows" };
     const url = `http://127.0.0.1:${p}`;
     if (String(mode || "app").toLowerCase() !== "browser") {
+      const nativePanel = path.join(__dirname, "bin", "hub-panel.exe");
+      if (fs.existsSync(nativePanel)) {
+        const child = spawn(nativePanel, [`--url=${url}`], { detached: true, stdio: "ignore", windowsHide: false });
+        child.on("error", () => {}); child.unref();
+        return { ok: true, method: "native-panel", binary: "hub-panel.exe" };
+      }
       const pf = process.env.ProgramFiles || "C:\\Program Files", pf86 = process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)", la = process.env.LOCALAPPDATA || "";
       const bins = [
         path.join(pf86, "Microsoft", "Edge", "Application", "msedge.exe"),
@@ -88,7 +94,7 @@ function openStudioWindow(portNum, mode = "app") {
       ].filter(Boolean);
       const bin = bins.find((b) => { try { return fs.existsSync(b); } catch { return false; } });
       if (bin) {
-        const child = spawn(bin, [`--app=${url}`, "--window-size=380,820"], { detached: true, stdio: "ignore", windowsHide: false });
+        const child = spawn(bin, [`--app=${url}`, "--window-size=380,820", `--user-data-dir=${path.join(os.tmpdir(), "gemini-hub-studio-profile")}`], { detached: true, stdio: "ignore", windowsHide: false });
         child.on("error", () => {}); child.unref();
         return { ok: true, method: "app-window", binary: path.basename(bin) };
       }

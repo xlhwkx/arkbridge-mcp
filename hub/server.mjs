@@ -42,11 +42,12 @@ import {
   collapseTextBlocks, injectSharedMemoryNote, createConfigStore
 } from "./core/config-store.mjs";
 import { createWin32WorkerClient, IDEMPOTENT_WIN32_ACTIONS } from "./core/win32-worker-client.mjs";
+import { createWarmShellPool } from "./core/shell-pool.mjs";
 import { createTaskEngine, createLiveTelemetry, isPidAlive } from "./core/task-engine.mjs";
 import { createTunnelSupervisor } from "./core/tunnel-supervisor.mjs";
 
 const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
-let HUB_VERSION = "4.0.0";
+let HUB_VERSION = "4.1.0";
 try {
   const pkgJson = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8").replace(/^\uFEFF/, ""));
   if (pkgJson?.version) HUB_VERSION = String(pkgJson.version);
@@ -143,7 +144,7 @@ function canUseWin32DesktopFallback() {
 }
 
 const {
-  runWin32DesktopFallback, runWin32WorkerAction,
+  runWin32DesktopFallback, runWin32WorkerAction, prewarmWin32Worker,
   captureToTempPng, clickWithFallback, closeWin32DesktopWorker
 } = createWin32WorkerClient({
   win32Script: WIN32_DESKTOP_SCRIPT,
@@ -268,6 +269,8 @@ const tunnelSupervisor = createTunnelSupervisor({
 
 reconfigureBridgesFromConfig(configStore.getConfig(), null);
 const DEFAULT_CWD = getDefaultCwd();
+const shellPool = createWarmShellPool({ defaultCwd: DEFAULT_CWD });
+const runWarmShell = (opts) => shellPool.run(opts);
 
 const resolvePathSafe = (p) => configStore.resolvePathSafe(p, mcpCallContext.getStore());
 const getEffectiveDefaultWorkspace = () => configStore.getEffectiveDefaultWorkspace(mcpCallContext.getStore());
@@ -541,6 +544,11 @@ function createMcpServer(requestContext = {}) {
     expandAgentArgs,
     spawnAsyncJob,
     runManagedSyncProcess,
+    runWarmShell,
+    recordCallProgress: (tail) => {
+      const cid = mcpCallContext.getStore()?.callId;
+      if (cid) telemetry?.recordCallProgress(cid, tail);
+    },
     loadTask,
     reconcileTaskIfDead,
     sliceIncremental,
@@ -963,6 +971,7 @@ process.on("uncaughtException", (err) => {
   const cleanup = Promise.allSettled([
     Promise.resolve().then(() => mcpHub.closeAll()),
     Promise.resolve().then(() => terminalSessions.closeAll()),
+    Promise.resolve().then(() => shellPool.close()),
     Promise.resolve().then(() => closeWin32DesktopWorker()),
     Promise.resolve().then(() => closeDevtoolsBridge())
   ]);
@@ -976,9 +985,16 @@ process.on("unhandledRejection", (reason) => {
   console.error("[gemini-local-master-hub] Unhandled rejection:", msg);
   try { audit("unhandled_rejection", msg.slice(0, 500)); } catch {}
 });
-process.on("exit", () => releaseDaemonLock());
+process.on("exit", () => {
+  try { shellPool.close(); } catch {}
+  releaseDaemonLock();
+});
 
 if (IS_STDIO_MODE) {
+  process.stdin.once("end", () => {
+    try { shellPool.close(); } catch {}
+    try { closeWin32DesktopWorker({ immediate: true }); } catch {}
+  });
   (async () => {
     await mcpHub.warmDirectServers().catch(() => {});
     const stdioServer = createMcpServer({ principal: "stdio" });
@@ -1028,6 +1044,12 @@ if (IS_STDIO_MODE) {
     console.log(`[gemini-local-master-hub] Health check: http://${listenHost}:${listenPort}/health`);
     mcpHub.warmDirectServers().catch(() => {});
     if (WITH_TUNNEL) tunnelSupervisor.start();
+    if (!IS_STDIO_MODE && process.env.NODE_ENV !== "test") {
+      setTimeout(() => {
+        try { Promise.resolve(prewarmWin32Worker?.()).catch(() => {}); } catch {}
+        try { Promise.resolve(shellPool.prewarm()).catch(() => {}); } catch {}
+      }, 150).unref();
+    }
   });
 
   if (!config.disableAdminConsole) {
@@ -1071,6 +1093,7 @@ function gracefulShutdown(exitCode = 0) {
   const cleanup = Promise.allSettled([
     Promise.resolve().then(() => mcpHub.closeAll()),
     Promise.resolve().then(() => terminalSessions.closeAll()),
+    Promise.resolve().then(() => shellPool.close()),
     Promise.resolve().then(() => closeWin32DesktopWorker()),
     Promise.resolve().then(() => closeDevtoolsBridge())
   ]);

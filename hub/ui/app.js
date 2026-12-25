@@ -1,6 +1,7 @@
 (function () {
   "use strict";
   const $ = (id) => document.getElementById(id);
+  const nativeHost = window.chrome?.webview || null;
   let STATE = null, expandedCallId = null, es = null, sseState = "connecting", sseBackoff = 1500, sseTimer = null, tickTimer = null, theme = "system";
   let LIVE = {
     uptimeSec: 0, inFlight: [], recentActivity: [], tasks: [], runningTasksCount: 0, activeLocks: {},
@@ -24,11 +25,18 @@
   const copyText = (txt, okMsg = "已复制") => (!txt || txt === "-") ? toast("暂无可复制内容") : navigator.clipboard?.writeText(txt).then(() => toast(okMsg)).catch(() => toast(txt));
   const primaryMcp = () => { const l = Array.isArray(LIVE.externalMcp) ? LIVE.externalMcp : []; return l.find((s) => s.enabled) || l[0] || null; };
 
+  function syncNativeTheme() {
+    if (!nativeHost) return;
+    const isDark = theme === "dark" || (theme === "system" && Boolean(window.matchMedia?.("(prefers-color-scheme: dark)")?.matches));
+    try { nativeHost.postMessage({ type: "setTheme", dark: isDark }); } catch {}
+  }
+
   function applyTheme(val) {
     theme = ["system", "light", "dark"].includes(val) ? val : "system";
     if (theme === "system") document.documentElement.removeAttribute("data-theme"); else document.documentElement.setAttribute("data-theme", theme);
     try { localStorage.setItem("hub_theme", theme); } catch {}
     document.querySelectorAll("[data-theme-val]").forEach((b) => b.classList.toggle("active", b.getAttribute("data-theme-val") === theme));
+    syncNativeTheme();
   }
 
   function renderZone1() {
@@ -261,6 +269,23 @@
   $("feedList").onclick = (e) => { const r = e.target.closest(".feed-row"); if (r) { const cid = r.getAttribute("data-call-id"); expandedCallId = expandedCallId === cid ? null : cid; renderZone4(); } };
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("drawerBackdrop").hidden) toggleDrawer(false); });
 
+  if (nativeHost) {
+    const pinBtn = $("pinBtn");
+    pinBtn.hidden = false;
+    pinBtn.onclick = () => { try { nativeHost.postMessage({ type: "togglePin" }); } catch {} };
+    nativeHost.addEventListener("message", (ev) => {
+      try {
+        const d = typeof ev?.data === "string" ? JSON.parse(ev.data) : ev?.data;
+        if (d?.type === "pinState") {
+          const on = Boolean(d.pinned);
+          pinBtn.classList.toggle("active", on);
+          pinBtn.setAttribute("aria-pressed", on ? "true" : "false");
+          pinBtn.title = on ? "取消置顶" : "窗口置顶";
+        }
+      } catch {}
+    });
+  }
+  window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener?.("change", () => { if (theme === "system") syncNativeTheme(); });
   try { applyTheme(localStorage.getItem("hub_theme") || "system"); } catch { applyTheme("system"); }
   Promise.all([fetchState(), fetchLive()]).then(connectSse);
   setInterval(fetchLive, 60000);

@@ -840,7 +840,7 @@ export function prepareTempScriptFile({ runtime, code, esm = false, tmpDir }) {
   };
 }
 
-export async function runChecksSafe(checks, resolvePathSafe, { timeoutSec = 45, defaultCwd } = {}) {
+export async function runChecksSafe(checks, resolvePathSafe, { timeoutSec = 45, defaultCwd, runWarmShell = null } = {}) {
   const resolvedChecks = checks.map((chk, idx) => ({
     chk,
     idx,
@@ -850,12 +850,32 @@ export async function runChecksSafe(checks, resolvePathSafe, { timeoutSec = 45, 
   const settled = await Promise.all(
     resolvedChecks.map(async ({ chk, idx, name, cwd }) => {
       const t0 = Date.now();
+      const timeoutMs = (chk.timeoutSec || timeoutSec) * 1000;
+      if (process.platform === "win32" && typeof runWarmShell === "function") {
+        try {
+          const warm = await runWarmShell({
+            command: chk.command,
+            cwd,
+            timeoutMs,
+            maxOutputChars: 2 * 1024 * 1024
+          });
+          if (warm) {
+            const combined = `${warm.stdout || ""}\n${warm.stderr || ""}`.trim();
+            if (!warm.isError && warm.exitCode === 0) {
+              const compact = compactLogSafe(combined, { maxChars: 2000, headLines: 12, tailLines: 20 });
+              return { name, ok: true, exitCode: 0, durationMs: Date.now() - t0, output: compact.text };
+            }
+            const compact = compactLogSafe(combined, { maxChars: 2500, headLines: 12, tailLines: 25 });
+            return { name, ok: false, exitCode: warm.exitCode ?? 1, timedOut: Boolean(warm.timedOut), durationMs: Date.now() - t0, output: compact.text };
+          }
+        } catch {}
+      }
       const inv = buildShellInvocation(chk.command, { prefix: `hub_chk_${idx}` });
       try {
         const { stdout, stderr } = await execManagedProcess(
           inv.exe,
           inv.args,
-          { cwd, timeoutMs: (chk.timeoutSec || timeoutSec) * 1000, maxOutputBytes: 2 * 1024 * 1024 }
+          { cwd, timeoutMs, maxOutputBytes: 2 * 1024 * 1024 }
         );
         const combined = `${stdout || ""}\n${stderr || ""}`.trim();
         const compact = compactLogSafe(combined, { maxChars: 2000, headLines: 12, tailLines: 20 });

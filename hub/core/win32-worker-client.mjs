@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { execPowershellAsync, killProcessTreeBestEffort } from "../lib/exec-utils.mjs";
 
 const WIN32_NUMERIC_FLAGS = new Set([
-  "TargetPid", "WindowId", "OnScreenOnly", "MaxDimension",
+  "TargetPid", "WindowId", "OnScreenOnly", "MaxDimension", "MaxDim",
   "X", "Y", "ToX", "ToY", "DurationMs", "Steps", "HasPoint",
   "Count", "Amount", "IncludeText",
   "Quality", "CropX", "CropY", "CropW", "CropH", "NoCache",
@@ -14,6 +14,7 @@ const WIN32_NUMERIC_FLAGS = new Set([
 
 export const IDEMPOTENT_WIN32_ACTIONS = new Set([
   "list-windows",
+  "list-ports",
   "capture",
   "clipboard-read",
   "get-cursor",
@@ -50,11 +51,26 @@ export function createWin32WorkerClient({
   win32Script,
   tmpCapturesDir,
   dataDir: _dataDir,
-  canUseWin32DesktopFallback
+  canUseWin32DesktopFallback,
+  nativeWorkerExe
 }) {
+  const resolvedNativeWorkerExe = nativeWorkerExe ||
+    (win32Script ? path.join(path.dirname(win32Script), "bin", "win32-fast-worker.exe") : "");
+  let nativeWorkerDisabled = false;
   let win32Worker = null;
   let win32WorkerQueue = Promise.resolve();
   let win32WorkerReqSeq = 0;
+
+  function canUseNativeWorker() {
+    return process.platform === "win32" &&
+      !nativeWorkerDisabled &&
+      Boolean(resolvedNativeWorkerExe) &&
+      fs.existsSync(resolvedNativeWorkerExe);
+  }
+
+  function hasPowershellFallback() {
+    return process.platform === "win32" && Boolean(win32Script) && fs.existsSync(win32Script);
+  }
 
   function closeWin32DesktopWorker({ immediate = false } = {}) {
     const w = win32Worker;
@@ -102,21 +118,19 @@ export function createWin32WorkerClient({
     if (typeof w.idleTimer.unref === "function") w.idleTimer.unref();
   }
 
-  function ensureWin32DesktopWorker() {
-    if (win32Worker && win32Worker.ready && !win32Worker.closed) {
-      return Promise.resolve(win32Worker);
-    }
-    if (win32Worker && win32Worker.readyPromise && !win32Worker.closed) {
-      return win32Worker.readyPromise;
-    }
+  function spawnWin32DesktopWorker({ useNative }) {
     closeWin32DesktopWorker();
-    const child = spawn(
-      "powershell.exe",
-      ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", win32Script, "-Action", "worker"],
-      { stdio: ["pipe", "pipe", "pipe"], windowsHide: true }
-    );
+    const child = useNative
+      ? spawn(resolvedNativeWorkerExe, [], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
+      : spawn(
+          "powershell.exe",
+          ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", win32Script, "-Action", "worker"],
+          { stdio: ["pipe", "pipe", "pipe"], windowsHide: true }
+        );
+    const startupTimeoutMs = useNative ? 8000 : 15000;
     const w = {
       child,
+      engine: useNative ? "native-dotnet" : "powershell",
       ready: false,
       closed: false,
       buffer: "",
@@ -132,9 +146,9 @@ export function createWin32WorkerClient({
       const readyTimer = setTimeout(() => {
         if (settled) return;
         settled = true;
-        if (win32Worker === w) closeWin32DesktopWorker();
-        reject(new Error("win32-desktop worker startup timed out"));
-      }, 15000);
+        if (win32Worker === w) closeWin32DesktopWorker({ immediate: true });
+        reject(new Error(`win32-desktop worker (${w.engine}) startup timed out`));
+      }, startupTimeoutMs);
       if (typeof readyTimer.unref === "function") readyTimer.unref();
 
       const failAll = (errMsg) => {
@@ -183,6 +197,7 @@ export function createWin32WorkerClient({
           }
           if (!w.ready && msg.ready) {
             w.ready = true;
+            if (msg.engine) w.engine = String(msg.engine);
             if (!settled) {
               settled = true;
               clearTimeout(readyTimer);
@@ -211,6 +226,39 @@ export function createWin32WorkerClient({
       child.on("exit", (code) => failAll(`win32-desktop worker exited (code=${code})${w.stderrTail.trim() ? `: ${w.stderrTail.trim().slice(-300)}` : ""}`));
     });
     return w.readyPromise;
+  }
+
+  async function ensureWin32DesktopWorker() {
+    if (win32Worker && win32Worker.ready && !win32Worker.closed) {
+      return win32Worker;
+    }
+    if (win32Worker && win32Worker.readyPromise && !win32Worker.closed) {
+      return win32Worker.readyPromise;
+    }
+    if (canUseNativeWorker()) {
+      try {
+        return await spawnWin32DesktopWorker({ useNative: true });
+      } catch (nativeErr) {
+        nativeWorkerDisabled = true;
+        if (!hasPowershellFallback()) {
+          throw nativeErr;
+        }
+      }
+    }
+    if (!hasPowershellFallback()) {
+      throw new Error("No Win32 desktop worker available (native binary unavailable and win32-desktop.ps1 not found)");
+    }
+    return await spawnWin32DesktopWorker({ useNative: false });
+  }
+
+  function prewarmWin32Worker() {
+    if (process.platform !== "win32") return Promise.resolve(false);
+    const hasNative = canUseNativeWorker();
+    const hasPs = typeof canUseWin32DesktopFallback === "function"
+      ? canUseWin32DesktopFallback()
+      : hasPowershellFallback();
+    if (!hasNative && !hasPs) return Promise.resolve(false);
+    return ensureWin32DesktopWorker().then(() => true).catch(() => false);
   }
 
   async function runWin32DesktopFallbackOneShot(psArgs, timeoutMs = 20000) {
@@ -251,7 +299,7 @@ export function createWin32WorkerClient({
     win32WorkerQueue = new Promise((r) => { release = r; });
     await prev;
     try {
-      const actionName = String(payload?.Action || "").trim().toLowerCase();
+      const actionName = String(payload?.Action || payload?.action || "").trim().toLowerCase();
       const isIdempotent = IDEMPOTENT_WIN32_ACTIONS.has(actionName);
       let dispatchedToWorker = false;
       try {
@@ -346,6 +394,7 @@ export function createWin32WorkerClient({
     runWin32WorkerAction,
     captureToTempPng,
     clickWithFallback,
-    closeWin32DesktopWorker
+    closeWin32DesktopWorker,
+    prewarmWin32Worker
   };
 }

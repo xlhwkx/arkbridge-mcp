@@ -42,8 +42,10 @@ body { font-family: var(--font); font-size: 12.5px; line-height: 1.4; background
 .status-pill { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 8px; border-radius: 99px; background: var(--pill); color: var(--fg-2); font: 500 11.5px/1 var(--font); white-space: nowrap; border: 0; }
 .status-pill.is-btn { cursor: pointer; }
 .status-pill.is-btn:hover { background: var(--pill-hover); color: var(--fg); }
+.z1-actions { display: inline-flex; align-items: center; gap: 2px; flex: 0 0 auto; }
 .icon-btn { width: 28px; height: 28px; flex: 0 0 28px; border: 0; border-radius: 7px; background: transparent; color: var(--fg-2); font-size: 15px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
 .icon-btn:hover, .icon-btn.active { background: var(--pill); color: var(--fg); }
+#pinBtn.active { background: var(--accent-soft); color: var(--accent); }
 .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex: 0 0 7px; }
 .dot.ok { background: var(--green); }
 .dot.busy { background: var(--accent); }

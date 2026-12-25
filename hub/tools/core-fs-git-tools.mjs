@@ -345,6 +345,8 @@ export function registerCoreFsGitTools(server, ctx) {
     prepareTempScriptFile,
     spawnAsyncJob,
     runManagedSyncProcess,
+    runWarmShell,
+    recordCallProgress,
     fileReceipts,
     checkpointStore,
     resolveRipgrepPath,
@@ -507,6 +509,28 @@ export function registerCoreFsGitTools(server, ctx) {
     async ({ command, cwd, asyncMode, timeoutSec, asyncTimeoutSec }, extra) => {
       const resolvedCwd = resolvePathSafe(cwd || getEffectiveDefaultCwd());
       audit("run_shell", { cwd: resolvedCwd, asyncMode, command: command.slice(0, 300) });
+      const maxOutputChars = Number(config.maxOutputChars) > 0 ? Number(config.maxOutputChars) : 32000;
+
+      if (IS_WIN && !asyncMode && typeof runWarmShell === "function") {
+        const warmRes = await runWarmShell({
+          command,
+          cwd: resolvedCwd,
+          timeoutMs: timeoutSec * 1000,
+          maxOutputChars,
+          signal: extra?.signal,
+          onProgressTail: typeof recordCallProgress === "function" ? recordCallProgress : null
+        });
+        if (warmRes) {
+          return {
+            content: [{
+              type: "text",
+              text: `ExitCode: ${warmRes.exitCode}\n--- STDOUT ---\n${warmRes.stdout}\n--- STDERR ---\n${warmRes.stderr}`
+            }],
+            isError: warmRes.isError
+          };
+        }
+      }
+
       const inv = buildShellInvocation(command, { tmpDir: TMP_CAPTURES_DIR, prefix: "hub_sh" });
 
       if (asyncMode) {
@@ -528,7 +552,7 @@ export function registerCoreFsGitTools(server, ctx) {
           args: inv.args,
           cwd: resolvedCwd,
           timeoutMs: timeoutSec * 1000,
-          maxOutputChars: Number(config.maxOutputChars) > 0 ? Number(config.maxOutputChars) : 32000,
+          maxOutputChars,
           signal: extra?.signal
         });
         return {
@@ -876,7 +900,7 @@ export function registerCoreFsGitTools(server, ctx) {
           const checkRes = await localTools.runChecksSafe(
             [{ name: "verify", command: verify.command, cwd: vCwd, timeoutSec: verify.timeoutSec || 30 }],
             resolvePathSafe,
-            { timeoutSec: verify.timeoutSec || 30 }
+            { timeoutSec: verify.timeoutSec || 30, runWarmShell }
           );
           res.verify = checkRes.results[0];
           const verifyPassed = Boolean(res.verify && (res.verify.ok ?? res.verify.passed));
@@ -1204,7 +1228,7 @@ export function registerCoreFsGitTools(server, ctx) {
     async ({ checks, timeoutSec }) => {
       audit("run_checks", { count: checks.length });
       try {
-        const res = await localTools.runChecksSafe(checks, resolvePathSafe, { timeoutSec, defaultCwd: getEffectiveDefaultCwd() });
+        const res = await localTools.runChecksSafe(checks, resolvePathSafe, { timeoutSec, defaultCwd: getEffectiveDefaultCwd(), runWarmShell });
         return {
           content: [{ type: "text", text: JSON.stringify(res) }],
           ...(res && res.allPassed === false ? { isError: true } : {})

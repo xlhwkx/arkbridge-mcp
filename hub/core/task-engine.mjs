@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { sanitizeChildEnv, redactSecrets } from "../security-core.mjs";
 import { stripPowershellClixml } from "../lib/exec-utils.mjs";
 import { atomicWriteJsonWithRetry, resolveEffectiveAuthMode } from "./config-store.mjs";
@@ -295,44 +295,84 @@ export function createTaskEngine({
     EXEC_RESOLVE_CACHE.set(key, { at: Date.now(), value });
   }
 
-  function resolveExecutablePathUncached(cmdOrPath) {
-    const raw = String(cmdOrPath || "").trim();
-    if (!raw) return null;
-    if (/[\\/]/.test(raw)) {
-      const abs = path.resolve(raw);
-      return fs.existsSync(abs) ? abs : null;
-    }
-    // Fast pure-Node PATH + cached registry PATH scan (zero subprocess overhead)
-    const exts = /\.[a-z0-9]+$/i.test(raw) ? [""] : [".exe", ".cmd", ".bat", ".com"];
+  let PATH_DIR_INDEX_CACHE = { key: "", at: 0, entries: null };
+  const PATH_DIR_INDEX_TTL_MS = 60_000;
+
+  function getPathDirIndex() {
     const pathEnv = process.env.PATH || process.env.Path || "";
+    const key = `${pathEnv}|${FRESH_PATH_CACHE.at}`;
+    if (PATH_DIR_INDEX_CACHE.entries && PATH_DIR_INDEX_CACHE.key === key && (Date.now() - PATH_DIR_INDEX_CACHE.at) < PATH_DIR_INDEX_TTL_MS) {
+      return PATH_DIR_INDEX_CACHE.entries;
+    }
     const seenDirs = new Set();
-    const searchDirs = [];
-    for (const d of [...pathEnv.split(path.delimiter), ...getFreshPathDirs()]) {
+    const entries = [];
+    const extraDirs = IS_WIN && localAppData
+      ? [path.join(localAppData, "Microsoft", "WindowsApps")]
+      : [];
+    for (const d of [...pathEnv.split(path.delimiter), ...getFreshPathDirs(), ...extraDirs]) {
       const cleaned = String(d || "").trim().replace(/^"|"$/g, "");
       if (!cleaned) continue;
       const low = cleaned.toLowerCase();
       if (seenDirs.has(low)) continue;
       seenDirs.add(low);
-      searchDirs.push(cleaned);
+      try {
+        const names = fs.readdirSync(cleaned);
+        const fileSet = new Set();
+        for (let i = 0; i < names.length; i++) {
+          fileSet.add(IS_WIN ? names[i].toLowerCase() : names[i]);
+        }
+        entries.push({ dir: cleaned, files: fileSet });
+      } catch {}
     }
-    for (const dir of searchDirs) {
+    PATH_DIR_INDEX_CACHE = { key, at: Date.now(), entries };
+    return entries;
+  }
+
+  function resolveExecutablePathUncached(cmdOrPath) {
+    const raw = String(cmdOrPath || "").trim();
+    if (!raw) return null;
+    if (/[\\/]/.test(raw)) {
+      const abs = path.resolve(raw);
+      try {
+        return fs.existsSync(abs) && !fs.statSync(abs).isDirectory() ? abs : null;
+      } catch {
+        return fs.existsSync(abs) ? abs : null;
+      }
+    }
+    // Pure-JS indexed PATH + PATHEXT + cached registry PATH scan (zero child processes / zero where.exe spawns)
+    let exts;
+    if (!IS_WIN) {
+      exts = [""];
+    } else if (/\.[a-z0-9]+$/i.test(raw)) {
+      exts = [""];
+    } else {
+      const rawPathExt = (process.env.PATHEXT || ".EXE;.CMD;.BAT;.COM")
+        .split(";")
+        .map((e) => e.trim().toLowerCase())
+        .filter((e) => e.startsWith("."));
+      exts = [];
+      for (const preferred of [".exe", ".cmd", ".bat", ".com"]) {
+        if (rawPathExt.includes(preferred)) exts.push(preferred);
+      }
+      for (const ext of rawPathExt) {
+        if (!exts.includes(ext)) exts.push(ext);
+      }
+      if (!exts.length) exts = [".exe", ".cmd", ".bat", ".com"];
+    }
+    const baseName = IS_WIN ? raw.toLowerCase() : raw;
+    const dirEntries = getPathDirIndex();
+    for (const { dir, files } of dirEntries) {
       for (const ext of exts) {
+        const target = baseName + ext;
+        if (!files.has(target)) continue;
         const candidate = path.join(dir, raw + ext);
-        if (/\.(exe|cmd|bat|com)$/i.test(candidate) && fs.existsSync(candidate)) {
+        if (fs.existsSync(candidate)) {
+          try {
+            if (fs.statSync(candidate).isDirectory()) continue;
+          } catch {}
           return candidate;
         }
       }
-    }
-    // Last-resort where.exe probe for App Execution Aliases or PATHEXT quirks
-    if (IS_WIN) {
-      try {
-        const res = spawnSync("where.exe", [raw], { windowsHide: true, encoding: "utf8", timeout: 2500 });
-        if (res.status === 0 && res.stdout) {
-          const lines = res.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-          const found = lines.find((p) => /\.(exe|cmd|bat|com)$/i.test(p) && fs.existsSync(p));
-          if (found) return found;
-        }
-      } catch {}
     }
     return null;
   }
@@ -1176,12 +1216,19 @@ export function createTaskEngine({
     return getConfig()?.geminiCliPath || "gemini.cmd";
   }
 
+  let AGENT_REGISTRY_CACHE = { key: "", at: 0, entries: null };
+  const AGENT_REGISTRY_TTL_MS = 60_000;
+
   function buildAgentRegistry() {
     const liveCfg = readFreshConfigSafe();
+    const hasExplicitAgentsBlock = Object.prototype.hasOwnProperty.call(liveCfg || {}, "agents");
+    const cacheKey = `${hasExplicitAgentsBlock ? "1" : "0"}|${JSON.stringify(liveCfg.agents || {})}|${liveCfg.agyPath || ""}|${liveCfg.agyStandardModel || ""}|${liveCfg.geminiCliPath || ""}|${liveCfg.geminiCliDefaultModel || ""}|${process.env.PATH || process.env.Path || ""}|${FRESH_PATH_CACHE.at}`;
+    if (AGENT_REGISTRY_CACHE.entries && AGENT_REGISTRY_CACHE.key === cacheKey && (Date.now() - AGENT_REGISTRY_CACHE.at) < AGENT_REGISTRY_TTL_MS) {
+      return { liveCfg, entries: AGENT_REGISTRY_CACHE.entries };
+    }
     const userAgents = (liveCfg.agents && typeof liveCfg.agents === "object" && !Array.isArray(liveCfg.agents))
       ? liveCfg.agents
       : {};
-    const hasExplicitAgentsBlock = Object.prototype.hasOwnProperty.call(liveCfg || {}, "agents");
     const entries = {};
 
     for (const [id, preset] of Object.entries(BUILTIN_AGENT_PRESETS)) {
@@ -1261,6 +1308,7 @@ export function createTaskEngine({
       };
     }
 
+    AGENT_REGISTRY_CACHE = { key: cacheKey, at: Date.now(), entries };
     return { liveCfg, entries };
   }
 

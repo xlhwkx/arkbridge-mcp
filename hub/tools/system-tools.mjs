@@ -193,17 +193,74 @@ export function registerSystemTools(server, ctx) {
             const out = lines.slice(0, 45).join("\n").trim();
             return { content: [{ type: "text", text: out || "[]" }] };
           }
-          const filter = Array.isArray(ports) && ports.length > 0
-            ? `Where-Object { $_.LocalPort -in @(${ports.join(",")}) } | `
-            : "";
-          const ps = `$seen = @{}; $arr = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | ${filter}Sort-Object LocalPort, LocalAddress | ForEach-Object { $k = "$($_.LocalPort):$($_.OwningProcess):$($_.LocalAddress)"; if (-not $seen.ContainsKey($k)) { $seen[$k] = $true; $p = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue; [ordered]@{ localAddress=[string]$_.LocalAddress; port=[int]$_.LocalPort; pid=[int]$_.OwningProcess; name=$p.ProcessName } } } | Select-Object -First 40); ConvertTo-Json -InputObject $arr -Compress`;
-          const inv = buildPowershellInvocation(ps, { tmpDir: TMP_CAPTURES_DIR, prefix: "mp_ports" });
-          try {
-            const { stdout } = await execPowershellAsync(inv.args, { timeout: 15000 });
-            return { content: [{ type: "text", text: stdout.trim() || "[]" }] };
-          } finally {
-            inv.cleanup();
+          const portFilter = Array.isArray(ports) && ports.length > 0
+            ? ports.map((p) => Number(p)).filter((p) => Number.isInteger(p) && p > 0)
+            : [];
+          const portFilterSet = portFilter.length > 0 ? new Set(portFilter) : null;
+
+          // Tier 1: Native Win32 GetExtendedTcpTable via resident worker (<10ms)
+          if (typeof ctx.runWin32WorkerAction === "function") {
+            try {
+              const nativeRes = await ctx.runWin32WorkerAction(
+                { Action: "list-ports", ...(portFilter.length ? { Ports: portFilter } : {}) },
+                8000
+              );
+              if (nativeRes && nativeRes.ok !== false && Array.isArray(nativeRes.ports)) {
+                const seen = new Set();
+                const rows = [];
+                for (const item of nativeRes.ports) {
+                  const localAddress = String(item?.localAddress ?? item?.LocalAddress ?? "");
+                  const port = Number(item?.port ?? item?.Port ?? item?.localPort ?? 0);
+                  const pidNum = Number(item?.pid ?? item?.Pid ?? item?.owningProcess ?? 0);
+                  const name = String(item?.name ?? item?.processName ?? item?.Name ?? "");
+                  if (!Number.isInteger(port) || port <= 0) continue;
+                  if (portFilterSet && !portFilterSet.has(port)) continue;
+                  const k = `${localAddress}:${port}:${pidNum}`;
+                  if (seen.has(k)) continue;
+                  seen.add(k);
+                  rows.push({ localAddress, port, pid: pidNum, name });
+                }
+                rows.sort((a, b) => a.port - b.port || a.localAddress.localeCompare(b.localAddress));
+                return { content: [{ type: "text", text: JSON.stringify(rows.slice(0, 40)) }] };
+              }
+            } catch {}
           }
+
+          // Tier 2: Fast pure-Node netstat + tasklist (~35ms; zero PowerShell cold-start!)
+          const [tcp4Res, tcp6Res, taskRes] = await Promise.all([
+            execFileAsync("netstat.exe", ["-ano", "-p", "TCP"], { timeout: 8000 }),
+            execFileAsync("netstat.exe", ["-ano", "-p", "TCPv6"], { timeout: 8000 }).catch(() => ({ stdout: "" })),
+            execFileAsync("tasklist.exe", ["/FO", "CSV", "/NH"], { timeout: 8000 }).catch(() => ({ stdout: "" }))
+          ]);
+          const pidNames = new Map();
+          for (const line of String(taskRes.stdout || "").split(/\r?\n/)) {
+            const m = line.match(/^"([^"]*)","(\d+)"/);
+            if (m) pidNames.set(Number(m[2]), m[1].replace(/\.exe$/i, ""));
+          }
+          const seen = new Set();
+          const rows = [];
+          const combinedNetstat = `${tcp4Res.stdout || ""}\n${tcp6Res.stdout || ""}`;
+          for (const line of combinedNetstat.split(/\r?\n/)) {
+            const m = line.match(/^\s*TCP\s+(\S+)\s+\S+\s+LISTENING\s+(\d+)\s*$/i);
+            if (!m) continue;
+            const endpoint = m[1];
+            const pidNum = Number(m[2]);
+            const lastColon = endpoint.lastIndexOf(":");
+            if (lastColon <= 0) continue;
+            let localAddress = endpoint.slice(0, lastColon);
+            if (localAddress.startsWith("[") && localAddress.endsWith("]")) {
+              localAddress = localAddress.slice(1, -1);
+            }
+            const port = Number(endpoint.slice(lastColon + 1));
+            if (!Number.isInteger(port) || port <= 0) continue;
+            if (portFilterSet && !portFilterSet.has(port)) continue;
+            const k = `${localAddress}:${port}:${pidNum}`;
+            if (seen.has(k)) continue;
+            seen.add(k);
+            rows.push({ localAddress, port, pid: pidNum, name: pidNames.get(pidNum) || "" });
+          }
+          rows.sort((a, b) => a.port - b.port || a.localAddress.localeCompare(b.localAddress));
+          return { content: [{ type: "text", text: JSON.stringify(rows.slice(0, 40)) }] };
         }
         if (action === "start_detached") {
           if (!commandLine) return { content: [{ type: "text", text: "commandLine is required for start_detached" }], isError: true };

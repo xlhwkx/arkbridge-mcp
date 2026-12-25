@@ -40,6 +40,11 @@ hub/LICENSE
 hub/bin/
 *.exe
 
+# Native build artifacts
+hub/native/*/bin/
+hub/native/*/obj/
+hub/native/*/out/
+
 # OS & editor files
 .DS_Store
 Thumbs.db
