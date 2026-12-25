@@ -97,8 +97,9 @@ test("v5.0.0 zero-emoji, zero-Magpie, <=960L core budget & version 5.0.0 parity"
   assert.ok(srv.includes('"5.0.0"'), "hub/server.mjs should declare version 5.0.0");
 });
 
-test("v5.0.0 native Program.cs DynamicIslandForm & --drawer compatibility contract", () => {
+test("v5.0.0 native Program.cs DynamicIslandForm per-pixel alpha & --drawer compatibility contract", () => {
   const prog = fs.readFileSync(path.join(REPO_ROOT, "hub", "native", "hub-panel", "Program.cs"), "utf8");
+  const islandCss = fs.readFileSync(path.join(REPO_ROOT, "hub", "ui", "island.css"), "utf8");
   const required = [
     'DefaultUrl = "http://127.0.0.1:28791/island"',
     '"--drawer"',
@@ -111,7 +112,11 @@ test("v5.0.0 native Program.cs DynamicIslandForm & --drawer compatibility contra
     "ChartsHeightDip = 336",
     "WsExNoActivate",
     "ShowWithoutActivation => true",
-    "ApplyRoundedRegion",
+    "DwmEnableBlurBehindWindow",
+    "WEBVIEW2_DEFAULT_BACKGROUND_COLOR",
+    "Color.Transparent",
+    "DwmwcpDoNotRound",
+    "DwmwaColorNone",
     "island-state.json",
     'case "islandMode":',
     'case "startDrag":',
@@ -123,5 +128,10 @@ test("v5.0.0 native Program.cs DynamicIslandForm & --drawer compatibility contra
   for (const token of required) {
     assert.ok(prog.includes(token), `Program.cs missing DynamicIslandForm token: ${token}`);
   }
+  const islandClassSrc = prog.slice(prog.indexOf("class DynamicIslandForm"));
+  assert.ok(!islandClassSrc.includes("ApplyRoundedRegion"), "DynamicIslandForm must not use jagged 1-bit ApplyRoundedRegion");
+  assert.ok(!islandClassSrc.includes("new Region("), "DynamicIslandForm must not use jagged 1-bit GDI Region");
+  assert.ok(islandCss.includes("background: transparent"), "island.css must use transparent body background");
+  assert.ok(islandCss.includes("box-shadow:"), "island.css must include smooth GPU drop shadow");
   assert.ok(fs.existsSync(path.join(REPO_ROOT, "hub", "bin", "hub-panel.exe")));
 });

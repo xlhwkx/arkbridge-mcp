@@ -1372,6 +1372,12 @@ internal sealed class DynamicIslandForm : Form
     private const int WsExTopMost = 0x00000008;
     private const int WsExToolWindow = 0x00000080;
     private const int WsExNoActivate = 0x08000000;
+    private const int DwmBbEnable = 0x1;
+    private const int DwmBbBlurRegion = 0x2;
+    private const int DwmwaWindowCornerPreference = 33;
+    private const int DwmwcpDoNotRound = 1;
+    private const int DwmwaBorderColor = 34;
+    private const int DwmwaColorNone = unchecked((int)0xFFFFFFFE);
     private const uint ModAlt = 0x0001;
     private const uint ModControl = 0x0002;
     private const uint ModNoRepeat = 0x4000;
@@ -1383,17 +1389,40 @@ internal sealed class DynamicIslandForm : Form
     private const uint SwpNoActivate = 0x0010;
     private const int MorphDurationMs = 180;
     private static readonly IntPtr HwndTopMost = new(-1);
-    private static readonly Color IslandBg = Color.FromArgb(13, 15, 20);
 
     private const int IdleWidthDip = 368;
     private const int IdleHeightDip = 38;
-    private const int IdleRadiusDip = 19;
     private const int BusyWidthDip = 456;
     private const int BusyHeightDip = 124;
-    private const int BusyRadiusDip = 22;
     private const int ChartsWidthDip = 456;
     private const int ChartsHeightDip = 336;
-    private const int ChartsRadiusDip = 20;
+    private const int ShadowPadX = 12;
+    private const int ShadowPadTop = 8;
+    private const int ShadowPadBottom = 14;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DWM_BLURBEHIND
+    {
+        public int dwFlags;
+        [MarshalAs(UnmanagedType.Bool)]
+        public bool fEnable;
+        public IntPtr hRgnBlur;
+        [MarshalAs(UnmanagedType.Bool)]
+        public bool fTransitionOnMaximized;
+    }
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmEnableBlurBehindWindow(IntPtr hWnd, ref DWM_BLURBEHIND pBlurBehind);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateRectRgn(int x1, int y1, int x2, int y2);
+
+    [DllImport("gdi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeleteObject(IntPtr hObject);
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
@@ -1424,7 +1453,6 @@ internal sealed class DynamicIslandForm : Form
     private string _mode = "idle";
     private int _anchorCenterX;
     private int _anchorTopY;
-    private int _currentRadiusPx;
     private bool _hasSavedAnchor;
     private bool _webViewReady;
     private bool _showingErrorPage;
@@ -1433,8 +1461,8 @@ internal sealed class DynamicIslandForm : Form
 
     private bool _morphActive;
     private long _morphStartTick;
-    private int _mStartX, _mStartY, _mStartW, _mStartH, _mStartR;
-    private int _mTargetX, _mTargetY, _mTargetW, _mTargetH, _mTargetR;
+    private int _mStartX, _mStartY, _mStartW, _mStartH;
+    private int _mTargetX, _mTargetY, _mTargetW, _mTargetH;
 
     private bool _dragging;
     private int _dragOffsetX;
@@ -1442,6 +1470,8 @@ internal sealed class DynamicIslandForm : Form
 
     public DynamicIslandForm(string targetUrl, uint wmShow)
     {
+        Environment.SetEnvironmentVariable("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "00000000");
+
         _targetUrl = targetUrl;
         _consoleUrl = DeriveConsoleRootUrl(targetUrl);
         _wmShow = wmShow;
@@ -1453,7 +1483,7 @@ internal sealed class DynamicIslandForm : Form
         MaximizeBox = false;
         MinimizeBox = false;
         StartPosition = FormStartPosition.Manual;
-        BackColor = IslandBg;
+        BackColor = Color.Black;
         Text = "Local Master Hub";
 
         _appIcon = HubPanelForm.LoadEmbeddedBrandIcon();
@@ -1461,19 +1491,17 @@ internal sealed class DynamicIslandForm : Form
 
         Rectangle wa = GetPrimaryWorkingArea();
         _anchorCenterX = wa.Left + wa.Width / 2;
-        _anchorTopY = wa.Top + ScaleDip(8);
+        _anchorTopY = wa.Top + ScaleDip(2);
         LoadIslandState();
 
-        (int initW, int initH, int initR) = GetModePixels("idle");
+        (int initW, int initH) = GetModePixels("idle");
         Rectangle initBounds = ComputeAnchoredBounds(initW, initH);
-        _currentRadiusPx = initR;
         Bounds = initBounds;
-        ApplyRoundedRegion(initBounds.Width, initBounds.Height, initR);
 
         _webView = new WebView2
         {
             Dock = DockStyle.Fill,
-            DefaultBackgroundColor = IslandBg
+            DefaultBackgroundColor = Color.Transparent
         };
         Controls.Add(_webView);
 
@@ -1557,50 +1585,66 @@ internal sealed class DynamicIslandForm : Form
         return (scr ?? Screen.PrimaryScreen)?.WorkingArea ?? new Rectangle(0, 0, 1920, 1080);
     }
 
-    private (int W, int H, int R) GetModePixels(string mode) => mode switch
+    private (int W, int H) GetModePixels(string mode)
     {
-        "busy" or "echo-ok" or "echo-err" => (ScaleDip(BusyWidthDip), ScaleDip(BusyHeightDip), ScaleDip(BusyRadiusDip)),
-        "charts" => (ScaleDip(ChartsWidthDip), ScaleDip(ChartsHeightDip), ScaleDip(ChartsRadiusDip)),
-        _ => (ScaleDip(IdleWidthDip), ScaleDip(IdleHeightDip), ScaleDip(IdleRadiusDip))
-    };
+        (int baseW, int baseH) = mode switch
+        {
+            "busy" or "echo-ok" or "echo-err" => (BusyWidthDip, BusyHeightDip),
+            "charts" => (ChartsWidthDip, ChartsHeightDip),
+            _ => (IdleWidthDip, IdleHeightDip)
+        };
+        return (ScaleDip(baseW + ShadowPadX * 2), ScaleDip(baseH + ShadowPadTop + ShadowPadBottom));
+    }
 
     private Rectangle ComputeAnchoredBounds(int widthPx, int heightPx)
     {
         Rectangle wa = GetAnchorWorkingArea();
-        int padX = ScaleDip(6);
-        int padTop = ScaleDip(4);
-        int padBottom = ScaleDip(6);
-        int minX = wa.Left + padX;
-        int maxX = Math.Max(minX, wa.Right - widthPx - padX);
-        int minY = wa.Top + padTop;
-        int maxY = Math.Max(minY, wa.Bottom - heightPx - padBottom);
+        int minX = wa.Left;
+        int maxX = Math.Max(minX, wa.Right - widthPx);
+        int minY = wa.Top;
+        int maxY = Math.Max(minY, wa.Bottom - heightPx);
         int x = Math.Clamp(_anchorCenterX - widthPx / 2, minX, maxX);
         int y = Math.Clamp(_anchorTopY, minY, maxY);
         return new Rectangle(x, y, widthPx, heightPx);
     }
 
-    private void ApplyRoundedRegion(int w, int h, int radius)
+    private void EnablePerPixelTransparency()
     {
-        if (w <= 0 || h <= 0) return;
-        int r = Math.Clamp(radius, 2, Math.Min(w, h) / 2);
-        int d = r * 2;
-        using var path = new GraphicsPath();
-        path.AddArc(0, 0, d, d, 180, 90);
-        path.AddArc(w - d, 0, d, d, 270, 90);
-        path.AddArc(w - d, h - d, d, d, 0, 90);
-        path.AddArc(0, h - d, d, d, 90, 90);
-        path.CloseFigure();
-        Region? old = Region;
-        Region = new Region(path);
-        old?.Dispose();
+        if (!IsHandleCreated) return;
+        try
+        {
+            int doNotRound = DwmwcpDoNotRound;
+            DwmSetWindowAttribute(Handle, DwmwaWindowCornerPreference, ref doNotRound, sizeof(int));
+            int colorNone = DwmwaColorNone;
+            DwmSetWindowAttribute(Handle, DwmwaBorderColor, ref colorNone, sizeof(int));
+
+            IntPtr rgn = CreateRectRgn(-1, -1, 0, 0);
+            try
+            {
+                var bb = new DWM_BLURBEHIND
+                {
+                    dwFlags = DwmBbEnable | DwmBbBlurRegion,
+                    fEnable = true,
+                    hRgnBlur = rgn
+                };
+                DwmEnableBlurBehindWindow(Handle, ref bb);
+            }
+            finally
+            {
+                if (rgn != IntPtr.Zero) DeleteObject(rgn);
+            }
+        }
+        catch
+        {
+            // Keep graceful fallback if DWM composition is unavailable
+        }
     }
 
     private void ApplyImmediateModeGeometry(string mode)
     {
         if (IsDisposed) return;
-        (int w, int h, int r) = GetModePixels(mode);
+        (int w, int h) = GetModePixels(mode);
         Rectangle target = ComputeAnchoredBounds(w, h);
-        _currentRadiusPx = r;
         if (IsHandleCreated)
         {
             SetWindowPos(Handle, HwndTopMost, target.X, target.Y, target.Width, target.Height, SwpNoActivate);
@@ -1609,7 +1653,6 @@ internal sealed class DynamicIslandForm : Form
         {
             Bounds = target;
         }
-        ApplyRoundedRegion(target.Width, target.Height, r);
     }
 
     private void MorphToMode(string rawMode)
@@ -1623,7 +1666,7 @@ internal sealed class DynamicIslandForm : Form
 
         if (_dragging || IsDisposed) return;
 
-        (int targetW, int targetH, int targetR) = GetModePixels(mode);
+        (int targetW, int targetH) = GetModePixels(mode);
         Rectangle target = ComputeAnchoredBounds(targetW, targetH);
 
         if (!Visible || !IsHandleCreated || (Math.Abs(Left - target.X) <= 2 && Math.Abs(Top - target.Y) <= 2 && Math.Abs(Width - target.Width) <= 2 && Math.Abs(Height - target.Height) <= 2))
@@ -1638,12 +1681,10 @@ internal sealed class DynamicIslandForm : Form
         _mStartY = Top;
         _mStartW = Width;
         _mStartH = Height;
-        _mStartR = _currentRadiusPx;
         _mTargetX = target.X;
         _mTargetY = target.Y;
         _mTargetW = target.Width;
         _mTargetH = target.Height;
-        _mTargetR = targetR;
         _morphStartTick = Environment.TickCount64;
         _morphActive = true;
         _morphTimer.Start();
@@ -1666,11 +1707,8 @@ internal sealed class DynamicIslandForm : Form
         int cy = (int)Math.Round(_mStartY + (_mTargetY - _mStartY) * eased);
         int cw = (int)Math.Round(_mStartW + (_mTargetW - _mStartW) * eased);
         int ch = (int)Math.Round(_mStartH + (_mTargetH - _mStartH) * eased);
-        int cr = (int)Math.Round(_mStartR + (_mTargetR - _mStartR) * eased);
-        _currentRadiusPx = cr;
 
         SetWindowPos(Handle, HwndTopMost, cx, cy, cw, ch, SwpNoActivate);
-        ApplyRoundedRegion(cw, ch, cr);
 
         if (t >= 1.0)
         {
@@ -1723,7 +1761,7 @@ internal sealed class DynamicIslandForm : Form
     {
         Rectangle wa = GetPrimaryWorkingArea();
         _anchorCenterX = wa.Left + wa.Width / 2;
-        _anchorTopY = wa.Top + ScaleDip(8);
+        _anchorTopY = wa.Top + ScaleDip(2);
         _hasSavedAnchor = true;
         SaveIslandState();
         if (!Visible) Show();
@@ -1774,6 +1812,7 @@ internal sealed class DynamicIslandForm : Form
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
+        EnablePerPixelTransparency();
         try
         {
             _hotkeyRegistered = RegisterHotKey(Handle, HotkeyId, ModControl | ModAlt | ModNoRepeat, VkH);
@@ -1822,7 +1861,7 @@ internal sealed class DynamicIslandForm : Form
             {
                 Rectangle wa = GetPrimaryWorkingArea();
                 _anchorCenterX = wa.Left + wa.Width / 2;
-                _anchorTopY = wa.Top + ScaleDip(8);
+                _anchorTopY = wa.Top + ScaleDip(2);
             }
             ApplyImmediateModeGeometry(_mode);
         });
@@ -1861,6 +1900,7 @@ internal sealed class DynamicIslandForm : Form
 
             if (IsDisposed || _webView.CoreWebView2 is null) return;
 
+            _webView.DefaultBackgroundColor = Color.Transparent;
             CoreWebView2 core = _webView.CoreWebView2;
             core.Settings.AreDefaultContextMenusEnabled = false;
             core.Settings.AreDevToolsEnabled = false;
@@ -2036,8 +2076,9 @@ internal sealed class DynamicIslandForm : Form
 <head>
 <meta charset="utf-8">
 <style>
-  html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#0d0f14;color:#f3f5fa;font:12px/1 "Segoe UI","Microsoft YaHei UI",sans-serif}
-  .bar{box-sizing:border-box;width:100%;height:100%;border-radius:19px;border:1.5px solid #2b3044;padding:0 12px;display:flex;align-items:center;justify-content:space-between;gap:8px}
+  html{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent}
+  body{margin:0;width:100%;height:100%;padding:8px 12px 14px;box-sizing:border-box;overflow:hidden;background:transparent;color:#f3f5fa;font:12px/1 "Segoe UI","Microsoft YaHei UI",sans-serif}
+  .bar{box-sizing:border-box;width:100%;height:100%;border-radius:19px;background:#0d0f14;border:1px solid rgba(255,255,255,0.13);box-shadow:0 4px 10px rgba(0,0,0,0.38);padding:0 12px;display:flex;align-items:center;justify-content:space-between;gap:8px}
   .dot{width:7px;height:7px;border-radius:50%;background:#fbbf24;display:inline-block;margin-right:6px}
   .txt{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#b4bad0;font-size:11.5px}
   button{border:0;border-radius:99px;padding:4px 10px;background:#6366f1;color:#fff;font:600 11px/1 sans-serif;cursor:pointer;flex:0 0 auto}
