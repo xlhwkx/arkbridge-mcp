@@ -4,6 +4,57 @@ All notable changes to **Gemini Local Master Hub** are documented in this file.
 
 ---
 
+## [5.1.0] - 2026-12-25
+
+### Locked Fixed-Size Multi-Scene Dynamic Island Pill, Full MCP Sync Pulses & Open Loopback `/api/pulse`
+- **Fixed-Size Multi-Scene Cyber Pill (`hub/native/hub-panel/`, `hub/ui/island.*`)**: Locked non-morphing 368×38 DIP true 8-bit per-pixel alpha transparent Windows Dynamic Island pill (eliminating jagged GDI edges) with dedicated scenes (idle, tool execution, think/pulse, sync flash, summary toggle).
+- **Open Loopback `/api/pulse` Telemetry (`hub/admin-console.mjs`, `hub/core/task-engine.mjs`)**: Added loopback-only `POST /api/pulse` lifecycle (`start`/`update`/`end`/`flash`) with TTL auto-expiry, 350ms sync-flash debounce, 16KB body cap, cross-origin 403 guard, and Secret Shield redaction.
+- **Test Coverage**: Expanded automated regression suite to **135/135** passing tests (`tests/v51-fixed-pill-multiscene.test.mjs`).
+
+---
+
+## [5.0.0] - 2026-12-25
+
+### Windows Dynamic Island Pill & Cyber Telemetry Stage
+- **Windows Dynamic Island (`hub/native/hub-panel/`, `hub/ui/island.*`)**: Added lightweight `/island` & `/?mode=island` WebView2 surface with `WsExNoActivate`, `DwmEnableBlurBehindWindow`, persistent position (`island-state.json`), and `--drawer` fallback compatibility.
+
+---
+
+## [4.6.0 – 4.9.0] - 2026-12-25
+
+### Obsidian Telemetry Drawer, Pure-Charts Cockpit & Cyber Motion
+- **v4.9.0**: Cyber telemetry execution stage, conic border beam, chart ripple, and edge laser scanner (`userSpaceOnUse` SVG gradient).
+- **v4.8.0**: Top 3-tab cockpit, pure-charts default view, and live MCP token telemetry.
+- **v4.7.0**: Frameless obsidian telemetry drawer, zero-emoji SVG icon system (`hub/ui/icons.js`), and interactive charts (`hub/ui/charts.js`).
+- **v4.6.0**: Obsidian Spark Hub brand icon and full-height right-edge collapsible native drawer.
+
+---
+
+## [4.3.0 – 4.5.0] - 2026-12-25
+
+### Power Tools Suite (57 Tools / 8 Groups), RTK Compactor & External MCP Catalog Bridge
+- **v4.5.0**: Added RTK-inspired command output compactor (`hub/lib/output-compactor.mjs`), scanned-PDF WinRT OCR fallback in `read_document`, incremental AST `code_graph`, proxy-bypassing `web_fetch`, and Node built-in SQLite FTS5 BM25 `doc_search`.
+- **v4.4.0**: Added `code_mode` (programmatic multi-tool composition), `ast_grep` (13-language AST search/rewrite), `read_document` (MarkItDown PDF/Office/EPUB/ZIP → Markdown), and `data_query` (sandboxed read-only DuckDB SQL).
+- **v4.3.0**: Upgraded `mcp_hub` catalog bridge (`list_namespaces`, multi-token search, disk tool cache) and added read-only whitelisted `local_skills` discovery (`SKILL.md`).
+
+---
+
+## [4.0.0 – 4.2.0] - 2026-12-25
+
+### Native .NET 10 Win32 Worker, WebView2 Panel & Warm Execution Pools
+- **v4.2.0**: Added `read_file(symbol)` jump, `edit_file(verifyCommand)`, warm Python worker pool (`hub/core/python-pool.mjs`), global `Ctrl+Alt+H` panel hotkey, and live tool-group switches.
+- **v4.1.0**: Introduced native .NET 10 Windows WebView2 panel (`hub-panel.exe`), precompiled .NET 10 Win32/WinRT OCR worker (`win32-fast-worker.exe`), warm PowerShell pool (`hub/core/shell-pool.mjs`), and cached local agent discovery.
+- **v4.0.0**: Single-process tunnel supervisor (`hub/core/tunnel-supervisor.mjs`), 360px companion side-card, Win32 DLL/OCR caching, and dead-stack slimming (57 tools across 8 groups).
+
+---
+
+## [3.0.0] - 2026-12-24
+
+### Modular Architecture & Native Streamable HTTP Performance Stack
+- Modularized `server.mjs`, `local-tools.mjs`, `tools/*`, `core/*`, `lib/*`, and `ui/*`; migrated to streamlined 8 tool groups and native Streamable HTTP MCP transport.
+
+---
+
 ## [2.11.8] - 2026-12-24
 
 ### Audited npm Baseline Merge (v2.11.6–v2.11.8) & Self-Hosted Private Fork

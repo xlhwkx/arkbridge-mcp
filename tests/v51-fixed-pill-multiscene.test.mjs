@@ -121,7 +121,7 @@ test("v5.1.0 POST /api/pulse E2E lifecycle: start/update/end, TTL auto-expiry, s
 test("v5.1.0 fixed-size multi-scene pill CSS/JS & locked non-morphing Program.cs contract", () => {
   const css = fs.readFileSync(path.join(REPO_ROOT, "hub", "ui", "island.css"), "utf8");
   const js = fs.readFileSync(path.join(REPO_ROOT, "hub", "ui", "island.js"), "utf8");
-  const prog = fs.readFileSync(path.join(REPO_ROOT, "hub", "native", "hub-panel", "Program.cs"), "utf8");
+  const islandClassSrc = fs.readFileSync(path.join(REPO_ROOT, "hub", "native", "hub-panel", "DynamicIslandForm.cs"), "utf8");
   const srv = fs.readFileSync(path.join(REPO_ROOT, "hub", "server.mjs"), "utf8");
 
   for (const scene of ["idle", "summary", "code", "vision", "search", "sync", "think", "ok", "err"]) {
@@ -133,7 +133,6 @@ test("v5.1.0 fixed-size multi-scene pill CSS/JS & locked non-morphing Program.cs
   assert.ok(js.includes("classifyToolScene"), "island.js missing classifyToolScene");
   assert.ok(!js.includes("islandMode"), "Fixed pill island.js must not emit window morph islandMode messages");
 
-  const islandClassSrc = prog.slice(prog.indexOf("class DynamicIslandForm"));
   for (const removed of ["MorphToMode", "OnMorphTick", "BusyWidthDip", "ChartsWidthDip", "_morphTimer", "ApplyRoundedRegion"]) {
     assert.ok(!islandClassSrc.includes(removed), `Fixed DynamicIslandForm must not contain morphing symbol: ${removed}`);
   }

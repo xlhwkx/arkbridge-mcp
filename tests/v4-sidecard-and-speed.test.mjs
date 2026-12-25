@@ -164,11 +164,15 @@ test("v4.0.0 Win32 precompiled DLL cache & 8x8 same-frame OCR cacheHit", async (
     const cachedDlls = fs.readdirSync(os.tmpdir()).filter((f) => /^gemini-hub-win32-helper-[0-9a-f]{16}\.dll$/i.test(f));
     assert.ok(cachedDlls.length >= 1, "Expected precompiled Win32 C# helper DLL cached in temp directory");
 
+    const framePath = path.join(tmpDir, "static-frame.png");
+    const cap = await client.runWin32WorkerAction({ Action: "capture", OutPath: framePath, Format: "png" });
+    assert.equal(cap.ok, true, "Initial live frame capture should succeed");
+
     const crop = { x: 0.25, y: 0.25, w: 0.4, h: 0.4 };
-    const r1 = await client.runWin32WorkerAction({ Action: "ocr", Crop: JSON.stringify(crop), Query: "nonexistent_probe_xyz" });
+    const r1 = await client.runWin32WorkerAction({ Action: "ocr", ImagePath: framePath, Crop: JSON.stringify(crop), Query: "nonexistent_probe_xyz" });
     assert.equal(r1.ok, true);
     const t0 = Date.now();
-    const r2 = await client.runWin32WorkerAction({ Action: "ocr", Crop: JSON.stringify(crop), Query: "another_probe_abc" });
+    const r2 = await client.runWin32WorkerAction({ Action: "ocr", ImagePath: framePath, Crop: JSON.stringify(crop), Query: "another_probe_abc" });
     const elapsed = Date.now() - t0;
     assert.equal(r2.ok, true);
     assert.equal(r2.cacheHit, true, "Second same-frame ROI OCR call must hit 8x8 grid-hash cache");

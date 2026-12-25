@@ -132,7 +132,7 @@ test("v4.8.0 top 3-tab drawer-free layout, pure-chart overview, HubCharts token/
   assert.ok(totalLines <= 960, `Core 4 UI+Admin line budget exceeded: ${totalLines} > 960`);
 
   const emojiRe = /\p{Extended_Pictographic}/u;
-  for (const rel of ["hub/ui/index.html", "hub/ui/styles.css", "hub/ui/app.js", "hub/ui/icons.js", "hub/ui/charts.js", "hub/native/hub-panel/Program.cs"]) {
+  for (const rel of ["hub/ui/index.html", "hub/ui/styles.css", "hub/ui/app.js", "hub/ui/icons.js", "hub/ui/charts.js", "hub/native/hub-panel/Program.cs", "hub/native/hub-panel/HubPanelForm.cs", "hub/native/hub-panel/EdgeHandleForm.cs", "hub/native/hub-panel/DynamicIslandForm.cs"]) {
     assert.equal(fs.readFileSync(path.join(REPO_ROOT, rel), "utf8").match(emojiRe), null, `Emoji found in ${rel}`);
   }
 

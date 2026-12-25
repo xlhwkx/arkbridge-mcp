@@ -95,7 +95,8 @@ test("v4.6.0 native HubPanel right-edge full-height drawer, EdgeHandleForm & saf
   assert.match(csproj, /<ApplicationIcon>app\.ico<\/ApplicationIcon>/);
   assert.match(csproj, /LogicalName="HubPanel\.app\.ico"/);
 
-  const prog = fs.readFileSync(path.join(REPO_ROOT, "hub", "native", "hub-panel", "Program.cs"), "utf8");
+  const panelDir = path.join(REPO_ROOT, "hub", "native", "hub-panel");
+  const prog = fs.readdirSync(panelDir).filter((f) => f.endsWith(".cs")).sort().map((f) => fs.readFileSync(path.join(panelDir, f), "utf8")).join("\n");
   for (const token of [
     "DefaultExpandedWidthDip = 420",
     "DwmGetWindowAttribute",

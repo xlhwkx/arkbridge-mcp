@@ -8,7 +8,7 @@
 
 *同时原生兼容 Meta Muse、Today、Manus Cue、Claude、ChatGPT、Open WebUI 等常见云端 AI，一台电脑一套服务全打通*
 
-*支持 Windows / macOS / Linux · 内置 53 个本地工具（9 大功能组按需开关）· ~9ms Win32 桌面引擎 · 可视控制面板 · 免费永久公网直连*
+*支持 Windows / macOS / Linux · 内置 57 个本地工具（8 大功能组按需开关）· ~9ms .NET 10 Win32 桌面引擎 · 原生灵动岛 / 侧边遥测面板 · 免费永久公网直连*
 
 <p>
   <a href="https://wool.softsky.site/?sort=new"><img src="https://img.shields.io/badge/SoftSky%20%E5%85%A8%E7%90%83%E7%BE%8A%E6%AF%9B%E7%BD%91-19200%2B%20%E5%85%8D%E8%B4%B9%20AI%2F%E4%BA%91%E8%B5%84%E6%BA%90-ff6b00?style=flat-square&logo=cloudflare&logoColor=white" alt="SoftSky 全球 AI & 云全免费资源雷达" /></a>
@@ -61,7 +61,7 @@
 
 平时用网页版或桌面版 **Gemini**，它只能隔着屏幕给你贴代码、出主意——碰不到你硬盘里的项目、跑不了终端和脚本、看不到网页报错、点不了桌面软件，也没法指挥你电脑里装的其他 AI 工具。
 
-**Gemini Local Master Hub（v2.11.5）** 原生支持 **Windows / macOS / Linux**，装在自己电脑上就能把 **53 个本地工具（9 大功能组）** 安全接进 Gemini，同时提供免费永久公网直连、**双向协同（支持 Antigravity 反向派单给本地 Gemini Desktop 省额度）**和**全新桌面级 Mission Control 可视控制面板**：
+**Gemini Local Master Hub（v5.1.0）** 原生支持 **Windows**（并兼容 macOS / Linux），装在自己电脑上就能把 **57 个本地工具（8 大功能组）** 安全接进 Gemini，同时提供单进程托管公网隧道、**常驻 PowerShell / Python 热池 + .NET 10 原生 Win32/OCR 引擎**、**Power Tools 高阶套件**（`code_mode` / `ast_grep` / `code_graph` / `doc_search` / `read_document` / `data_query` / `web_fetch` / `local_skills`）以及**原生 WebView2 灵动岛（Dynamic Island）与右侧折叠遥测控制台**：
 
 - **像本机编程助手一样写代码、改完不怕翻车**：批量读文件、查代码结构、搜全项目、一次改多个文件；改完自动跑检查，一旦报错**自动恢复原状**，还支持在控制台点一下按钮整批回滚。
 - **一句顶十句，省时间也省对话额度**：支持**多步连跑**（一次指令连做「搜文件 → 读代码 → 改代码 → 跑测试」），减少公网来回等待；自带**不会断线的中文交互终端**（PowerShell / Bash / Python / Node），变量和上下文跨轮保留，彻底告别中文乱码。
@@ -173,12 +173,18 @@
 
 ---
 
-## 完整工具功能速查表（53 工具 · 9 大可选分组 `enabledToolGroups`）
+## 完整工具功能速查表（57 工具 · 8 大可选分组 `enabledToolGroups`）
 
 | 分组 | 工具名称 | 能帮你干啥 | 啥时候用 |
 | :--- | :--- | :--- | :--- |
-| **`core`（14）** | `run_pipeline` *(v2.0 新增)* | **安全声明式多步编排**（无 `vm`/`eval`，1–15 步跨步 `{{steps.id.json.field}}` 插值） | 1 次公网往返连跑「查→读→改→验」，省 70%+ 往返与 Token |
-|  | `system_inspect` *(v2.0 新增)* | **零 Shell 硬件与系统体检**（磁盘含 MB、目录体积、文件编码/SHA-256、工具链、进程、端口/计划任务、整机概览） | 免开 Shell 秒查电脑状态与环境工具链 |
+| **`core`（20）** | `run_pipeline` | **安全声明式多步编排**（无 `vm`/`eval`，1–15 步自动 DAG 并行与跨步 `{{steps.id.json.field}}` 插值） | 1 次公网往返连跑「查→读→改→验」，省 70%+ 往返与 Token |
+|  | `ast_grep` *(v4.4 新增)* | **13 语言结构化 AST 搜索与语法感知重写**（支持 `$VAR`/`$$$ARGS` 元变量，默认 `dryRun=true` + 原子 Checkpoint） | 精准查找或重构代码模式，不误伤注释与字符串 |
+|  | `code_graph` *(v4.5 新增)* | **增量 AST 调用图分析**（`overview` / `callers` / `callees` / `impact`，跨 7 种语言） | 1 次调用摸清上游调用链与改动影响面 |
+|  | `doc_search` *(v4.5 新增)* | **Node 内置 SQLite FTS5 增量 BM25 文档检索**（按标题分块，支持中英文，零 GPU/常驻进程） | 秒搜大型 Markdown / 文本文档库 |
+|  | `read_document` *(v4.4–v4.5 新增)* | **本地文档转分页 Markdown**（PDF 含扫描件 WinRT OCR 兜底、DOCX/XLSX/PPTX/HTML/EPUB/CSV/XML/ZIP） | 直接阅读本地 PDF 与 Office 文档 |
+|  | `data_query` *(v4.4 新增)* | **只读 DuckDB SQL 分析**（`GROUP BY`/`JOIN`/`P95`/`SUMMARIZE`，直连 CSV/TSV/JSONL/Parquet/SQLite，受 `allowedRoots` 沙箱锁定） | 免写脚本直接对本地大数据文件做 SQL 聚合分析 |
+|  | `web_fetch` *(v4.5 新增)* | **抓取本机/局域网 API（自动绕过代理）或公网网页转精炼 Markdown**（带 Secret Shield 脱敏） | 调试 `localhost` 接口或读取网页文档 |
+|  | `system_inspect` | **零 Shell 硬件与系统体检**（磁盘含 MB、目录体积、文件编码/SHA-256、工具链、进程、端口/计划任务、整机概览） | 免开 Shell 秒查电脑状态与环境工具链 |
 |  | `list_dir` | 列出目录内文件与子文件夹（含精确字节大小与修改时间） | 查看目录结构 |
 |  | `code_outline` | 纯 Node 提取类/函数/标题行号目录（支持去 BOM JSON，省 80%+ 上下文） | 改大文件前先快速定位目标行段 |
 |  | `batch_outline` | 1 趟扫描最多 40 个文件大纲（水漫公平配额） | 跨模块快速摸清代码结构 |
@@ -194,7 +200,8 @@
 | **`git`（3）** | `project_bootstrap` | 一键汇总项目目录、Git 状态/提交、`package.json`、文档摘要与关联记忆 | 刚切进新项目 1 趟拿齐上下文 |
 |  | `git_inspect` | 只读查看 `git status` / `diff_stat` / `diff` / `log` | 核对改动与历史记录 |
 |  | `git_action` | 非交互式安全 Git 写操作（`add`/`commit`/`push`/`pull`/`stash`/`checkout`/`branch` 白名单） | 提交、暂存、切分支与推送 |
-| **`exec`（6）** | `terminal_session` *(v2.0 新增)* | **纯 Node 持久交互终端/REPL**（PowerShell 全流 UTF-8 零乱码、Bash/Git Bash、Python UTF-8、Node REPL） | 跨轮保留变量、交互命令与多步调试 |
+| **`exec`（7）** | `code_mode` *(v4.4 新增)* | **单趟 JS 编程式编排多个 Hub 工具**（`hub.call` / `hub.parallel` / `hub.mcp`，只回传精炼结果） | 复杂循环、条件分支与批量过滤 1 趟完成 |
+|  | `terminal_session` | **纯 Node 持久交互终端/REPL**（PowerShell 全流 UTF-8 零乱码、Bash/Git Bash、Python UTF-8、Node REPL） | 跨轮保留变量、交互命令与多步调试 |
 |  | `run_script` | **免 Shell 原生直跑 Node.js（CJS/ESM）或 Python 脚本**，支持传参、同步/异步与超时回收 | 跑数据处理与验证脚本，彻底避开引号转义 |
 |  | `run_shell` | 执行 PowerShell / Bash 命令（UTF-16LE `-EncodedCommand` + 超长溢出落盘 + 进程树超时回收） | 查系统环境、跑构建或命令行工具 |
 |  | `run_checks` | 并发执行最多 6 条校验命令并输出紧凑摘要 | 一次跑完语法、单测与构建校验 |

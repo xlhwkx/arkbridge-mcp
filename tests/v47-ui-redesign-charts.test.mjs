@@ -32,7 +32,11 @@ test("v4.7.0 zero-emoji policy, zero duplication & core UI+Admin line budget <= 
     "hub/ui/app.js",
     "hub/ui/icons.js",
     "hub/ui/charts.js",
-    "hub/native/hub-panel/Program.cs"
+    "hub/native/hub-panel/Program.cs",
+    "hub/native/hub-panel/PanelSettings.cs",
+    "hub/native/hub-panel/HubPanelForm.cs",
+    "hub/native/hub-panel/EdgeHandleForm.cs",
+    "hub/native/hub-panel/DynamicIslandForm.cs"
   ];
   const emojiRe = /\p{Extended_Pictographic}/u;
   for (const rel of zeroEmojiFiles) {
@@ -56,7 +60,7 @@ test("v4.7.0 zero-emoji policy, zero duplication & core UI+Admin line budget <= 
   assert.match(html, /id="focusCard" hidden/, "Focus card must be hidden when idle");
   assert.match(html, /id="sseStatusBtn"[^>]*hidden/, "SSE alert button must be hidden when healthy");
 
-  const prog = fs.readFileSync(path.join(REPO_ROOT, "hub", "native", "hub-panel", "Program.cs"), "utf8");
+  const prog = fs.readFileSync(path.join(REPO_ROOT, "hub", "native", "hub-panel", "HubPanelForm.cs"), "utf8");
   assert.match(prog, /FormBorderStyle = FormBorderStyle\.None;/);
   assert.match(prog, /WmNcLButtonDown = 0x00A1/);
   assert.match(prog, /HtLeft = 10/);

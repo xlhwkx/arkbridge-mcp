@@ -204,7 +204,8 @@ test("v4.2.0 createWarmPythonPool: fast warm execution, namespace isolation, exi
 });
 
 test("v4.2.0 native panel Ctrl+Alt+H hotkey & Admin Console enabledToolGroups hot switches", async () => {
-  const csSrc = fs.readFileSync(path.join(HUB_DIR, "native", "hub-panel", "Program.cs"), "utf8");
+  const panelDir = path.join(HUB_DIR, "native", "hub-panel");
+  const csSrc = fs.readdirSync(panelDir).filter((f) => f.endsWith(".cs")).sort().map((f) => fs.readFileSync(path.join(panelDir, f), "utf8")).join("\n");
   assert.match(csSrc, /RegisterHotKey/);
   assert.match(csSrc, /UnregisterHotKey/);
   assert.match(csSrc, /0x0312/); // WM_HOTKEY

@@ -75,7 +75,9 @@ test("v5.0+ zero-emoji, zero-Magpie, <=960L core budget & version parity", () =>
   const uiAll = [
     "hub/ui/island.html", "hub/ui/island.css", "hub/ui/island.js",
     "hub/ui/index.html", "hub/ui/styles.css", "hub/ui/app.js", "hub/ui/icons.js", "hub/ui/charts.js",
-    "hub/native/hub-panel/Program.cs"
+    "hub/native/hub-panel/Program.cs", "hub/native/hub-panel/PanelSettings.cs",
+    "hub/native/hub-panel/HubPanelForm.cs", "hub/native/hub-panel/EdgeHandleForm.cs",
+    "hub/native/hub-panel/DynamicIslandForm.cs"
   ];
   for (const rel of uiAll) {
     const src = fs.readFileSync(path.join(REPO_ROOT, rel), "utf8");
@@ -97,7 +99,9 @@ test("v5.0+ zero-emoji, zero-Magpie, <=960L core budget & version parity", () =>
 });
 
 test("v5.0+ native Program.cs DynamicIslandForm 8-bit transparent fixed pill & --drawer compatibility", () => {
-  const prog = fs.readFileSync(path.join(REPO_ROOT, "hub", "native", "hub-panel", "Program.cs"), "utf8");
+  const panelDir = path.join(REPO_ROOT, "hub", "native", "hub-panel");
+  const prog = fs.readdirSync(panelDir).filter((f) => f.endsWith(".cs")).sort().map((f) => fs.readFileSync(path.join(panelDir, f), "utf8")).join("\n");
+  const islandClassSrc = fs.readFileSync(path.join(panelDir, "DynamicIslandForm.cs"), "utf8");
   const islandCss = fs.readFileSync(path.join(REPO_ROOT, "hub", "ui", "island.css"), "utf8");
   const required = [
     'DefaultUrl = "http://127.0.0.1:28791/island"',
@@ -122,7 +126,6 @@ test("v5.0+ native Program.cs DynamicIslandForm 8-bit transparent fixed pill & -
   for (const token of required) {
     assert.ok(prog.includes(token), `Program.cs missing DynamicIslandForm token: ${token}`);
   }
-  const islandClassSrc = prog.slice(prog.indexOf("class DynamicIslandForm"));
   assert.ok(!islandClassSrc.includes("ApplyRoundedRegion"), "DynamicIslandForm must not use jagged 1-bit ApplyRoundedRegion");
   assert.ok(!islandClassSrc.includes("new Region("), "DynamicIslandForm must not use jagged 1-bit GDI Region");
   assert.ok(islandCss.includes("background: transparent"), "island.css must use transparent body background");

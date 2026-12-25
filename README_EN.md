@@ -8,7 +8,7 @@
 
 *Also works out of the box with Meta Muse, Today, Manus Cue, Claude, ChatGPT, Open WebUI & any Remote MCP or OpenAPI client*
 
-*Windows / macOS / Linux · 53 Local Tools (9 Selectable Groups) · ~9ms Win32 Desktop Worker · Free Permanent HTTPS · Mission Control UI*
+*Windows / macOS / Linux · 57 Local Tools (8 Selectable Groups) · ~9ms .NET 10 Win32 Worker · Native Dynamic Island & Telemetry Drawer · Free Permanent HTTPS*
 
 <p>
   <a href="https://wool.softsky.site/?sort=new"><img src="https://img.shields.io/badge/SoftSky%20Free%20AI%20Radar-19200%2B%20Free%20APIs%20%26%20Cloud-ff6b00?style=flat-square&logo=cloudflare&logoColor=white" alt="SoftSky Global Free AI & Cloud Resource Radar" /></a>
@@ -55,11 +55,11 @@
 > | 4 | `TRY1H-DCF3EB-EF8670` | 9 | `TRY1H-FB0E1E-664877` |
 > | 5 | `TRY1H-C0100C-F105E2` | 10 | `TRY1H-7F6C9E-2184F0` |
 
-> **Give Gemini Web, Desktop, and Mobile real hands and eyes on your local computer (`v2.11.5`, 53 tools across 9 groups + `ask-gemini-mcp` reverse bridge) — with a Mission Control desktop console (auto-opens on first client connect), live execution radar, per-module health matrix, edit auto-rollback, persistent UTF-8 terminals, multi-step pipelines, Chrome & desktop control, and local CLI agent dispatch.**
+> **Give Gemini Web, Desktop, and Mobile real hands and eyes on your local computer (`v5.1.0`, 57 tools across 8 groups) — with a native Windows Dynamic Island pill & collapsible telemetry drawer, `/api/pulse` live telemetry, warm PowerShell/Python pools, ~9ms .NET 10 Win32/OCR worker, RTK output compactor, `code_mode`, `ast_grep`, `code_graph`, `doc_search` (BM25), `read_document` (MarkItDown + OCR), `data_query` (DuckDB), `web_fetch`, and `local_skills`.**
 
 Out of the box, Gemini Web and Desktop stay trapped in the cloud — they cannot touch files on your disk, keep a terminal alive, run multi-step local tasks, inspect browser console errors, click desktop software, or coordinate the local coding agents already installed on your PC.
 
-**Gemini Local Master Hub (`v2.11.5`)** runs natively on **Windows, macOS, and Linux** and connects **Gemini** (plus any other cloud AI you use) to **53 local tools across 9 toggleable groups** over **Streamable HTTP MCP**, a built-in **OpenAPI 3.1 REST facade** (`/openapi.json`), or local **`--stdio`** — with free permanent HTTPS via **Tailscale Funnel**, **Cloudflare Tunnel**, or **`ngrok`**, a built-in **`ask-gemini-mcp`** reverse-delegation bridge, and a redesigned **Mission Control Desktop Console (`http://127.0.0.1:28791`)** that stays strictly on localhost:
+**Gemini Local Master Hub (`v5.1.0`)** runs natively on **Windows** (with macOS & Linux support) and connects **Gemini** (plus any other cloud AI you use) to **57 local tools across 8 toggleable groups** over **Streamable HTTP MCP** or local **`--stdio`** — with single-process HTTPS tunnel supervision (**Tailscale Funnel**, **Cloudflare Tunnel**, or **`ngrok`**) and a strictly localhost **Native WebView2 Dynamic Island & Telemetry Console (`http://127.0.0.1:28791`)**:
 
 - **Code Like a Local IDE — With an Automatic Safety Net**: Batch-read files, scan code outlines, search across your whole repo, and edit multiple files atomically; when post-edit checks fail, **`rollbackOnFail`** automatically restores everything, and every edit saves a **Checkpoint** you can roll back in one click.
 - **One Turn Instead of Ten — Faster & Cheaper**: Chain 1–15 local tool steps in a single remote round-trip via **`run_pipeline`** (zero `vm`/`eval`, recursion-guarded) and keep stateful **UTF-8 interactive terminals/REPLs** (`PowerShell`, `Bash`, `Python`, `Node`) alive across turns without native `node-pty` compilation or garbled CJK output.
@@ -217,7 +217,7 @@ One local hub simultaneously serves all your cloud AI products — each with its
 
 ---
 
-## Toolset Overview (53 Tools Across 9 Selectable Groups)
+## Toolset Overview (57 Tools Across 8 Selectable Groups)
 
 | Group | Count | Tools | Highlights |
 | :--- | :---: | :--- | :--- |

@@ -61,12 +61,13 @@ test("v4.9.0 GPU-only conic border beam, 420ms echo, reduced-motion, paused-when
   assert.match(app, /renderExecStage/);
   assert.match(app, /is-paused/);
 
-  const prog = fs.readFileSync(path.join(REPO_ROOT, "hub", "native", "hub-panel", "Program.cs"), "utf8");
+  const panelDir = path.join(REPO_ROOT, "hub", "native", "hub-panel");
+  const prog = fs.readdirSync(panelDir).filter((f) => f.endsWith(".cs")).sort().map((f) => fs.readFileSync(path.join(panelDir, f), "utf8")).join("\n");
   assert.match(prog, /LinearGradientBrush/);
   assert.match(prog, /Interval = 33/);
 
   const emojiRe = /\p{Extended_Pictographic}/u;
-  for (const rel of ["hub/ui/index.html", "hub/ui/styles.css", "hub/ui/app.js", "hub/ui/icons.js", "hub/ui/charts.js", "hub/native/hub-panel/Program.cs"]) {
+  for (const rel of ["hub/ui/index.html", "hub/ui/styles.css", "hub/ui/app.js", "hub/ui/icons.js", "hub/ui/charts.js", "hub/native/hub-panel/Program.cs", "hub/native/hub-panel/HubPanelForm.cs", "hub/native/hub-panel/EdgeHandleForm.cs", "hub/native/hub-panel/DynamicIslandForm.cs"]) {
     assert.equal(fs.readFileSync(path.join(REPO_ROOT, rel), "utf8").match(emojiRe), null, `Emoji found in ${rel}`);
   }
 

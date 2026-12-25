@@ -228,7 +228,8 @@ print("PDF_OK")
     }
 
     // ---- 4. Panel DPI-aware drawer + UI line budget <= 960L + tool groups ----
-    const progSrc = fs.readFileSync(path.join(REPO_ROOT, "hub", "native", "hub-panel", "Program.cs"), "utf8");
+    const panelDir = path.join(REPO_ROOT, "hub", "native", "hub-panel");
+    const progSrc = fs.readdirSync(panelDir).filter((f) => f.endsWith(".cs")).sort().map((f) => fs.readFileSync(path.join(panelDir, f), "utf8")).join("\n");
     assert.match(progSrc, /DefaultExpandedWidthDip\s*=\s*420;/);
     assert.match(progSrc, /panel-bounds\.json/);
     assert.match(progSrc, /case "setStatus":/);
