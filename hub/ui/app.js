@@ -116,7 +116,7 @@
 
     const tokTot = Number(tk.totalTokens) || 0, tokIn = Number(tk.inTokens) || 0, tokOut = Number(tk.outTokens) || 0;
     $("kpiTok").textContent = tokTot > 0 ? `~${fmtTok(tokTot)}` : "0";
-    $("kpiTokSub").textContent = `入 ${fmtTok(tokIn)} · 出 ${fmtTok(tokOut)}`;
+    $("kpiTokSub").textContent = `${fmtTok(tokIn)} / ${fmtTok(tokOut)}`;
     $("kpiP50").textContent = (tot > 0 || recentMs.length) ? fmtMs(s.p50Ms) : "—";
     $("kpiP95Sub").textContent = (tot > 0 || recentMs.length) ? `P95 ${fmtMs(s.p95Ms)}` : "P95 —";
 
