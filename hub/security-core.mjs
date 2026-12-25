@@ -697,6 +697,7 @@ const ALWAYS_SHELL_TOOLS = new Set([
   "run_shell",
   "run_script",
   "run_checks",
+  "code_mode",
   "dispatch_antigravity",
   "dispatch_gemini_cli",
   "project_diagnostics",
@@ -807,6 +808,7 @@ export function evaluateToolPolicy(toolName, args = {}, policy = {}) {
     (name === "browser_devtools" && (MUTATING_DEVTOOLS_ACTIONS.has(action) || isDevtoolsDiskWriteOrNav || Boolean(args?.reconnect) || Boolean(args?.browserUrl))) ||
     (name === "mcp_hub" && SPAWNING_MCP_HUB_ACTIONS.has(action)) ||
     (name === "terminal_session" && MUTATING_TERMINAL_ACTIONS.has(action)) ||
+    (name === "ast_grep" && action === "rewrite" && args?.dryRun === false) ||
     name.startsWith("mcp_ext_");
 
   if (policy.pauseWrites && (isWriteOrMutation || ALWAYS_SHELL_TOOLS.has(name))) {
@@ -818,6 +820,7 @@ export function evaluateToolPolicy(toolName, args = {}, policy = {}) {
       "run_shell",
       "run_script",
       "run_checks",
+      "code_mode",
       "project_diagnostics",
       "dispatch_antigravity",
       "dispatch_gemini_cli"
@@ -911,6 +914,9 @@ export function evaluateToolPolicy(toolName, args = {}, policy = {}) {
     }
     if (name === "terminal_session" && MUTATING_TERMINAL_ACTIONS.has(action)) {
       return { allowed: false, reason: `Blocked by policy: Read-Only Mode blocks terminal_session(${action}).` };
+    }
+    if (name === "ast_grep" && action === "rewrite" && args?.dryRun === false) {
+      return { allowed: false, reason: "Blocked by policy: Read-Only Mode blocks ast_grep(rewrite, dryRun=false)." };
     }
   }
 

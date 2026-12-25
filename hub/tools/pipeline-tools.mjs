@@ -27,7 +27,9 @@ const ALWAYS_READ_ONLY_TOOLS = new Set([
   "desktop_ocr_find",
   "desktop_find_image",
   "vision_inspect",
-  "local_skills"
+  "local_skills",
+  "read_document",
+  "data_query"
 ]);
 
 const READ_CONCURRENCY = 4;
@@ -43,6 +45,7 @@ function isReadOnlyPipelineStep(step) {
   if (tool === "dispatch_agent") return !action || action === "list" || action === "list_skills" || action === "read_skill";
   if (tool === "terminal_session") return action === "list";
   if (tool === "fs_manage") return action === "list_backups";
+  if (tool === "ast_grep") return !action || action === "search" || step?.arguments?.dryRun !== false;
   return false;
 }
 

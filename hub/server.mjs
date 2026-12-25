@@ -32,6 +32,7 @@ import { registerSystemTools } from "./tools/system-tools.mjs";
 import { registerAgentTaskTools } from "./tools/agent-task-tools.mjs";
 import { registerPipelineTools } from "./tools/pipeline-tools.mjs";
 import { registerTerminalTools } from "./tools/terminal-tools.mjs";
+import { registerPowerTools } from "./tools/power-tools.mjs";
 import { execFileAsync, execPowershellAsync, killProcessTreeBestEffort } from "./lib/exec-utils.mjs";
 import { createTerminalSessionManager } from "./lib/terminal-sessions.mjs";
 import { suggestClosestTools, applyCorsHeaders } from "./core/policy-utils.mjs";
@@ -48,7 +49,7 @@ import { createTaskEngine, createLiveTelemetry, isPidAlive } from "./core/task-e
 import { createTunnelSupervisor } from "./core/tunnel-supervisor.mjs";
 
 const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
-let HUB_VERSION = "4.3.0";
+let HUB_VERSION = "4.4.0";
 try {
   const pkgJson = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8").replace(/^\uFEFF/, ""));
   if (pkgJson?.version) HUB_VERSION = String(pkgJson.version);
@@ -392,7 +393,7 @@ const READ_ONLY_ANNOTATION_TOOLS = new Set([
   "system_inspect", "list_antigravity_conversations", "read_conversation_transcript",
   "get_task_status", "list_tasks",
   "desktop_list_windows", "desktop_get_window_state", "desktop_get_desktop_state",
-  "local_skills"
+  "local_skills", "read_document", "data_query"
 ]);
 const NON_DESTRUCTIVE_MIXED_TOOLS = new Set([
   "run_checks", "project_diagnostics", "local_memory", "mcp_hub",
@@ -477,7 +478,7 @@ function createMcpServer(requestContext = {}) {
     { name: "gemini-local-master-hub", version: HUB_VERSION },
     {
       instructions:
-        "Prefer dedicated local tools (system_inspect, find_files, grep_search, batch_search, read_file(symbol), batch_read, code_outline, write_file, edit_file(verifyCommand), batch_edit, fs_manage, run_script, run_checks, git_inspect, git_action, local_skills, mcp_hub(list_namespaces/search/call), run_pipeline) over run_shell to save round-trips. Use local_skills to discover/read local Magpie & agent SKILL.md SOPs, and mcp_hub to access bridged external MCP servers (such as Magpie) on demand. Keep wait_task maxWaitSec within 10-15s over remote MCP."
+        "Prefer dedicated local tools (system_inspect, find_files, grep_search, ast_grep, batch_search, read_file(symbol), read_document, data_query, batch_read, code_outline, write_file, edit_file(verifyCommand), batch_edit, fs_manage, run_script, run_checks, git_inspect, git_action, local_skills, mcp_hub(list_namespaces/search/call), code_mode, run_pipeline) over run_shell to save round-trips. Use code_mode to loop/filter/compose multiple Hub tools in 1 turn, ast_grep for syntax-aware search/refactor, read_document for PDF/Office->Markdown, data_query for DuckDB SQL on CSV/JSONL/Parquet, local_skills for local SKILL.md SOPs, and mcp_hub for external MCPs (e.g. Magpie). Keep wait_task maxWaitSec within 10-15s over remote MCP."
     }
   );
   const _origRegisterTool = server.tool.bind(server);
@@ -492,6 +493,7 @@ function createMcpServer(requestContext = {}) {
     IS_WIN,
     IS_STDIO_MODE,
     ROOT_DIR,
+    DATA_DIR,
     USER_HOME,
     BRAIN_DIR,
     TASKS_DIR,
@@ -568,6 +570,7 @@ function createMcpServer(requestContext = {}) {
     tasks,
     localMemorySafe,
     memorySync,
+    getRegisteredToolNames: () => [...registeredToolNames],
     invokeInternalTool: async (name, args, extra) => {
       const h = server.server?._requestHandlers?.get("tools/call");
       if (typeof h !== "function") throw new Error("Internal tools/call handler unavailable");
@@ -582,6 +585,7 @@ function createMcpServer(requestContext = {}) {
   registerAgentTaskTools(server, toolCtx);
   registerPipelineTools(server, toolCtx);
   registerTerminalTools(server, toolCtx);
+  registerPowerTools(server, toolCtx);
 
   const handlers = server.server?._requestHandlers;
   if (!(handlers instanceof Map)) {

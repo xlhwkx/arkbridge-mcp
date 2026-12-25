@@ -496,7 +496,8 @@ export function registerSystemTools(server, ctx) {
             redactText: typeof ctx.redactText === "function" ? ctx.redactText : (s) => s
           });
           if (!res.ok) {
-            return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }], isError: true };
+            const sugg = res.suggestions?.length ? ` (suggestions: ${res.suggestions.join(", ")})` : "";
+            return { content: [{ type: "text", text: `[local_skills] ${res.error}${sugg}` }], isError: true };
           }
           const headerLines = [
             `Skill: ${res.id} (file: ${res.file})`,

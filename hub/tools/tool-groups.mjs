@@ -13,7 +13,10 @@ export const TOOL_GROUPS = {
     "batch_search",
     "fs_manage",
     "system_inspect",
-    "run_pipeline"
+    "run_pipeline",
+    "ast_grep",
+    "read_document",
+    "data_query"
   ],
   git: [
     "git_inspect",
@@ -26,7 +29,8 @@ export const TOOL_GROUPS = {
     "run_checks",
     "project_diagnostics",
     "manage_process",
-    "terminal_session"
+    "terminal_session",
+    "code_mode"
   ],
   agents: [
     "dispatch_agent",
