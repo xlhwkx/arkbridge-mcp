@@ -86,12 +86,9 @@ function openStudioWindow(portNum, mode = "app") {
       }
       const pf = process.env.ProgramFiles || "C:\\Program Files", pf86 = process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)", la = process.env.LOCALAPPDATA || "";
       const bins = [
-        path.join(pf86, "Microsoft", "Edge", "Application", "msedge.exe"),
-        path.join(pf, "Microsoft", "Edge", "Application", "msedge.exe"),
-        path.join(pf, "Google", "Chrome", "Application", "chrome.exe"),
-        path.join(pf86, "Google", "Chrome", "Application", "chrome.exe"),
-        la && path.join(la, "Google", "Chrome", "Application", "chrome.exe"),
-        la && path.join(la, "Microsoft", "Edge", "Application", "msedge.exe")
+        path.join(pf86, "Microsoft", "Edge", "Application", "msedge.exe"), path.join(pf, "Microsoft", "Edge", "Application", "msedge.exe"),
+        path.join(pf, "Google", "Chrome", "Application", "chrome.exe"), path.join(pf86, "Google", "Chrome", "Application", "chrome.exe"),
+        la && path.join(la, "Google", "Chrome", "Application", "chrome.exe"), la && path.join(la, "Microsoft", "Edge", "Application", "msedge.exe")
       ].filter(Boolean);
       const bin = bins.find((b) => { try { return fs.existsSync(b); } catch { return false; } });
       if (bin) {
@@ -192,31 +189,26 @@ export function startAdminConsole(opts = {}) {
       version, platform: process.platform, mcpPort, adminPort: effPort, tunnelMode,
       endpoints: typeof opts.getEndpoints === "function" ? opts.getEndpoints(cfg) : fallbackEndpoints(cfg),
       policy: {
-        pauseWrites: Boolean(cfg.pauseWrites), allowAllPaths: Boolean(cfg.allowAllPaths),
-        allowedRoots: Array.isArray(cfg.allowedRoots) ? cfg.allowedRoots : [],
-        autoOpenStudio: pickEnum(cfg.autoOpenStudio, ENUMS.autoOpenStudio, "on-activity"),
-        studioWindowMode: pickEnum(cfg.studioWindowMode, ENUMS.studioWindowMode, "app"),
-        securityProfile: pickEnum(cfg.securityProfile, ENUMS.securityProfile, "power"),
-        authMode, tunnelMode, strictBuiltInPaths: Boolean(cfg.strictBuiltInPaths), allowBuiltInMcpScan: Boolean(cfg.allowBuiltInMcpScan),
-        enabledToolGroups: cfg.enabledToolGroups ?? null
+        pauseWrites: Boolean(cfg.pauseWrites), allowAllPaths: Boolean(cfg.allowAllPaths), allowedRoots: Array.isArray(cfg.allowedRoots) ? cfg.allowedRoots : [],
+        autoOpenStudio: pickEnum(cfg.autoOpenStudio, ENUMS.autoOpenStudio, "on-activity"), studioWindowMode: pickEnum(cfg.studioWindowMode, ENUMS.studioWindowMode, "app"),
+        securityProfile: pickEnum(cfg.securityProfile, ENUMS.securityProfile, "power"), authMode, tunnelMode,
+        strictBuiltInPaths: Boolean(cfg.strictBuiltInPaths), allowBuiltInMcpScan: Boolean(cfg.allowBuiltInMcpScan), enabledToolGroups: cfg.enabledToolGroups ?? null
       },
       oauth: {
-        enabled: oa?.enabled !== undefined ? Boolean(oa.enabled) : authMode !== "legacy",
-        pin: String(oa?.pin || ""),
+        enabled: oa?.enabled !== undefined ? Boolean(oa.enabled) : authMode !== "legacy", pin: String(oa?.pin || ""),
         tokens: toks.map((t) => ({ id: String(t.id || t.hash || ""), clientName: String(t.clientName || t.client_name || t.client_id || "client"), expiresAt: t.expiresAt || t.expires_at || null }))
       }
     };
   }
-
   function defaultLive() {
     const cfg = getConfig() || {};
     return {
       ts: new Date().toISOString(), uptimeSec: Math.floor(process.uptime()), inFlight: [], recentActivity: [], tasks: [], runningTasksCount: 0,
-      activeLocks: typeof opts.getLocks === "function" ? (opts.getLocks() || {}) : {},
-      pauseWrites: Boolean(cfg.pauseWrites), securityProfile: pickEnum(cfg.securityProfile, ENUMS.securityProfile, "power"),
+      activeLocks: typeof opts.getLocks === "function" ? (opts.getLocks() || {}) : {}, pauseWrites: Boolean(cfg.pauseWrites),
+      securityProfile: pickEnum(cfg.securityProfile, ENUMS.securityProfile, "power"),
       tunnel: typeof opts.getTunnelStatus === "function" ? opts.getTunnelStatus() : { mode: resolveTunnelMode(cfg), status: "local", readyConnections: 0, protocol: "", publicDomain: "", lastCheckedAt: null },
       externalMcp: opts.mcpHub?.listServers ? opts.mcpHub.listServers() : [],
-      speedStats: { totalCalls: 0, errCount: 0, lastMs: 0, p50Ms: 0, p95Ms: 0, recentMs: [] }
+      speedStats: { totalCalls: 0, errCount: 0, lastMs: 0, p50Ms: 0, p95Ms: 0, recentMs: [] }, activePulse: null
     };
   }
 
@@ -269,6 +261,15 @@ export function startAdminConsole(opts = {}) {
     const sfs = String(req.headers["sec-fetch-site"] || "").toLowerCase();
     if (sfs && sfs !== "same-origin" && sfs !== "none") return writeJson(res, 403, { error: "Cross-site request blocked." });
 
+    if (url.pathname === "/api/pulse" && req.method === "POST") {
+      try {
+        const b = await readJsonBody(req, 16 * 1024);
+        const pulse = typeof opts.recordPulse === "function" ? opts.recordPulse(b) : (broadcastSse({ type: "pulse", ...(b || {}) }), b || {});
+        return writeJson(res, 200, { ok: true, pulse });
+      } catch (err) {
+        return writeJson(res, err?.message === "Body too large" ? 413 : (err instanceof SyntaxError ? 400 : 500), { ok: false, error: err?.message === "Body too large" ? "Body too large" : (err instanceof SyntaxError ? "Invalid JSON body" : "Internal server error") });
+      }
+    }
     const cookies = parseCookies(req.headers.cookie);
     if (url.pathname === "/api/events" && req.method === "GET") {
       if (url.searchParams.has("csrf") || !safeEq(cookies.hub_admin_csrf, csrfToken)) return writeJson(res, 403, { error: "Invalid CSRF token." });

@@ -49,7 +49,7 @@ import { createTaskEngine, createLiveTelemetry, isPidAlive, estimateTextTokens, 
 import { createTunnelSupervisor } from "./core/tunnel-supervisor.mjs";
 
 const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
-let HUB_VERSION = "5.0.0";
+let HUB_VERSION = "5.1.0";
 try {
   const pkgJson = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8").replace(/^\uFEFF/, ""));
   if (pkgJson?.version) HUB_VERSION = String(pkgJson.version);
@@ -630,6 +630,10 @@ function createMcpServer(requestContext = {}) {
       if (cached) {
         toolsListCache.delete(cacheKey);
         toolsListCache.set(cacheKey, cached);
+        try {
+          const cnt = Array.isArray(cached?.tools) ? cached.tools.length : 0;
+          telemetry.recordPulse({ source: "mcp", phase: "flash", scene: "sync", label: "能力同步", detail: `${cnt} 工具`, ttlMs: 1200 });
+        } catch {}
         return cached;
       }
       const res = await origList(request, extra);
@@ -650,7 +654,9 @@ function createMcpServer(requestContext = {}) {
       toolsListCache.set(cacheKey, res);
       try {
         const listArr = Array.isArray(res?.tools) ? res.tools : [];
-        telemetry.recordSchemaSnapshot({ toolCount: listArr.length, schemaTokens: estimateTextTokens(JSON.stringify(listArr)) });
+        const scTok = estimateTextTokens(JSON.stringify(listArr));
+        telemetry.recordSchemaSnapshot({ toolCount: listArr.length, schemaTokens: scTok });
+        telemetry.recordPulse({ source: "mcp", phase: "flash", scene: "sync", label: "能力同步", detail: `${listArr.length} 工具`, ttlMs: 1200 });
       } catch {}
       return res;
     });
@@ -931,7 +937,18 @@ const httpServer = http.createServer(async (req, res) => {
   if (req.method === "POST") {
     const parsed = await readJsonBody(req, res, { allowEmpty: false });
     if (!parsed.ok) return;
-    telemetry.recordClientPresence(requestClientId, requestPrincipal, parsed.body?.method === "initialize" ? "connect" : (parsed.body?.method || "connect"));
+    const mcpMethod = String(parsed.body?.method || "");
+    telemetry.recordClientPresence(requestClientId, requestPrincipal, mcpMethod === "initialize" ? "connect" : (mcpMethod || "connect"));
+    if (mcpMethod && mcpMethod !== "tools/call" && mcpMethod !== "tools/list") {
+      telemetry.recordPulse({
+        source: "mcp",
+        phase: "flash",
+        scene: "sync",
+        label: mcpMethod === "initialize" ? "云端已连接" : (mcpMethod === "ping" ? "心跳同步" : "MCP 协议"),
+        detail: mcpMethod,
+        ttlMs: 1100
+      });
+    }
     attachMcpResponseCompression(req, res);
 
     const server = createMcpServer({ principal: requestPrincipal, clientId: requestClientId, policyOverrides: requestPolicyOverrides });
@@ -1120,6 +1137,7 @@ if (IS_STDIO_MODE) {
       getEndpoints,
       getLiveSnapshot: () => telemetry.getLiveSnapshot(),
       subscribeLiveEvents: (fn) => telemetry.subscribeLive(fn),
+      recordPulse: (p) => telemetry.recordPulse(p),
       cancelLiveTask,
       getLocks: () => resourceLocker.getLocks(),
       releaseLock: (slot) => {

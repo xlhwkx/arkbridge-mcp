@@ -1,7 +1,7 @@
 {
   "name": "gemini-local-master-hub",
   "displayName": "Gemini Local Master Hub",
-  "version": "5.0.0",
+  "version": "5.1.0",
   "description": "Private self-hosted Windows Streamable HTTP & stdio MCP hub (57 tools, 8 groups) for Gemini Web & cloud AI: single-process Cloudflare tunnel supervisor, precompiled Win32 desktop worker with ROI OCR & 8x8 frame cache, warm PowerShell/Python pools, RTK output compactor, code_mode, ast_grep, code_graph, doc_search (BM25), MarkItDown+OCR read_document, DuckDB data_query, web_fetch, Magpie catalog MCP bridge, local_skills, OAuth 2.1+PIN, Secret Shield & full-height right-edge collapsible desktop drawer with Obsidian Spark brand icon.",
   "logo": "assets/logo.svg",
   "homepage": "https://github.com/xlhwkx/gemini-local-master-hub",

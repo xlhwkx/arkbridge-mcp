@@ -9,18 +9,20 @@ import { startAdminConsole } from "../hub/admin-console.mjs";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
 
-test("v5.0.0 GET /island & /?mode=island serve lightweight Dynamic Island HTML with CSP/CSRF & live SSE access", async () => {
+test("v5.0+ GET /island & /?mode=island serve lightweight fixed Dynamic Pill HTML with CSP/CSRF & live API access", async () => {
   const admin = startAdminConsole({
     port: 0,
-    version: "5.0.0",
+    version: "5.1.0",
     getConfig: () => ({ securityProfile: "power", autoOpenStudio: "off" }),
     getLiveSnapshot: () => ({
       ts: new Date().toISOString(),
       inFlight: [],
       tasks: [],
+      recentActivity: [],
+      activePulse: null,
       tunnel: { status: "online", readyConnections: 4 },
       speedStats: { totalCalls: 12, errCount: 1, lastMs: 85, p50Ms: 64, p95Ms: 140, recentMs: [{ ms: 64, ok: true, tool: "run_python" }] },
-      tokenStats: { totalTokens: 4200, inTokens: 1200, outTokens: 3000, savedTokens: 800, schemaTokens: 2100, schemaToolCount: 15, recent: [{ inTok: 300, outTok: 700, savedTok: 200, ok: true, tool: "run_python" }] }
+      tokenStats: { totalTokens: 4200, inTokens: 1200, outTokens: 3000, savedTokens: 800, schemaTokens: 2100, schemaToolCount: 15, recent: [] }
     })
   });
 
@@ -39,16 +41,15 @@ test("v5.0.0 GET /island & /?mode=island serve lightweight Dynamic Island HTML w
       assert.match(setCookie, /hub_admin_csrf=[a-f0-9]+; HttpOnly; SameSite=Strict; Path=\/api/);
 
       for (const token of [
-        "HubIcons", "HubCharts", "island-root", "pill-bar", "island-stage", "island-charts",
-        "tokSvg", "trendSvg", "mCalls", "mRate", "mTok", "mLat", "islandMode", "startDrag", "contextMenu", "toggleCharts"
+        "HubIcons", "HubCharts", "island-root", "pill-body", "slotIdle", "slotScene", "slotSummary",
+        "mCalls", "mRate", "mTok", "mLat", "startDrag", "contextMenu", "toggleSummary"
       ]) {
         assert.ok(html.includes(token), `${reqPath} missing token: ${token}`);
       }
-      for (const forbidden of ["drawerBackdrop", "feedList", "swGrpDesktop", "pane-logs", "pane-settings", "mainTabs"]) {
-        assert.ok(!html.includes(forbidden), `${reqPath} should not contain heavy console element: ${forbidden}`);
+      for (const forbidden of ["drawerBackdrop", "feedList", "swGrpDesktop", "pane-logs", "pane-settings", "mainTabs", "island-charts", "tokSvg", "trendSvg"]) {
+        assert.ok(!html.includes(forbidden), `${reqPath} should not contain heavy/morphing element: ${forbidden}`);
       }
 
-      // Verify CSRF cookie & token embedded in /island can query /api/live
       const csrfMatch = html.match(/const CSRF = "([a-f0-9]+)"/);
       assert.ok(csrfMatch, `${reqPath} missing inline CSRF`);
       const cookieVal = setCookie.split(";")[0];
@@ -61,7 +62,6 @@ test("v5.0.0 GET /island & /?mode=island serve lightweight Dynamic Island HTML w
       assert.equal(live.tokenStats.totalTokens, 4200);
     }
 
-    // Root GET / must remain full 3-tab browser console
     const rootRes = await fetch(`${base}/`);
     assert.equal(rootRes.status, 200);
     const rootHtml = await rootRes.text();
@@ -71,7 +71,7 @@ test("v5.0.0 GET /island & /?mode=island serve lightweight Dynamic Island HTML w
   }
 });
 
-test("v5.0.0 zero-emoji, zero-Magpie, <=960L core budget & version 5.0.0 parity", () => {
+test("v5.0+ zero-emoji, zero-Magpie, <=960L core budget & version parity", () => {
   const uiAll = [
     "hub/ui/island.html", "hub/ui/island.css", "hub/ui/island.js",
     "hub/ui/index.html", "hub/ui/styles.css", "hub/ui/app.js", "hub/ui/icons.js", "hub/ui/charts.js",
@@ -92,24 +92,19 @@ test("v5.0.0 zero-emoji, zero-Magpie, <=960L core budget & version 5.0.0 parity"
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "hub", "package.json"), "utf8"));
   const plg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "plugin.json"), "utf8"));
   const srv = fs.readFileSync(path.join(REPO_ROOT, "hub", "server.mjs"), "utf8");
-  assert.equal(pkg.version, "5.0.0");
-  assert.equal(plg.version, "5.0.0");
-  assert.ok(srv.includes('"5.0.0"'), "hub/server.mjs should declare version 5.0.0");
+  assert.equal(pkg.version, plg.version);
+  assert.ok(srv.includes(`"${pkg.version}"`), `hub/server.mjs should declare version ${pkg.version}`);
 });
 
-test("v5.0.0 native Program.cs DynamicIslandForm per-pixel alpha & --drawer compatibility contract", () => {
+test("v5.0+ native Program.cs DynamicIslandForm 8-bit transparent fixed pill & --drawer compatibility", () => {
   const prog = fs.readFileSync(path.join(REPO_ROOT, "hub", "native", "hub-panel", "Program.cs"), "utf8");
   const islandCss = fs.readFileSync(path.join(REPO_ROOT, "hub", "ui", "island.css"), "utf8");
   const required = [
     'DefaultUrl = "http://127.0.0.1:28791/island"',
     '"--drawer"',
     "class DynamicIslandForm",
-    "IdleWidthDip = 368",
-    "IdleHeightDip = 38",
-    "BusyWidthDip = 456",
-    "BusyHeightDip = 124",
-    "ChartsWidthDip = 456",
-    "ChartsHeightDip = 336",
+    "PillWidthDip = 368",
+    "PillHeightDip = 38",
     "WsExNoActivate",
     "ShowWithoutActivation => true",
     "DwmEnableBlurBehindWindow",
@@ -118,10 +113,9 @@ test("v5.0.0 native Program.cs DynamicIslandForm per-pixel alpha & --drawer comp
     "DwmwcpDoNotRound",
     "DwmwaColorNone",
     "island-state.json",
-    'case "islandMode":',
     'case "startDrag":',
     'case "contextMenu":',
-    '"toggleCharts"',
+    '"toggleSummary"',
     "在浏览器打开完整控制台",
     "归位到屏幕顶部居中"
   ];

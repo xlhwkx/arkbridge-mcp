@@ -7,13 +7,21 @@
 <!--__STYLES__-->
 </head>
 <body>
-<div class="island-root" id="islandRoot" data-mode="idle">
-  <div class="pill-bar" id="pillBar" title="按住拖拽位置 · 单击查看双图 · 右键菜单">
+<div class="island-root" id="islandRoot" data-scene="idle">
+  <div class="fx-layer" aria-hidden="true">
+    <div class="fx-radar"></div>
+    <div class="fx-fiber"></div>
+    <div class="fx-aurora"></div>
+    <div class="fx-flash"></div>
+  </div>
+  <div class="pill-body" id="pillBar" title="按住拖拽位置 · 单击切换最近摘要 · 右键菜单">
     <div class="pill-brand">
+      <span class="brand-ring" aria-hidden="true"></span>
       <span id="brandMark"></span>
       <i class="tun-dot off" id="tunDot" title="本地"></i>
     </div>
-    <div class="pill-metrics" id="pillMetrics">
+
+    <div class="slot-idle" id="slotIdle">
       <span class="pm-item" title="总调用次数"><span class="pm-val mono num" id="mCalls">0</span><span class="pm-lbl">次</span></span>
       <i class="pm-sep"></i>
       <span class="pm-item pm-rate" id="mRateWrap" title="调用成功率"><span id="mRing"></span><span class="pm-val mono num" id="mRate">100%</span></span>
@@ -22,25 +30,27 @@
       <i class="pm-sep"></i>
       <span class="pm-item" title="P50 中位响应延迟"><span class="pm-val mono num" id="mLat">—</span></span>
     </div>
-  </div>
 
-  <div class="island-stage" id="islandStage" hidden></div>
+    <div class="slot-scene" id="slotScene" hidden>
+      <span class="sc-ico" id="scIco"></span>
+      <div class="sc-main">
+        <span class="sc-title mono" id="scTitle"></span>
+        <span class="sc-sub" id="scSub"></span>
+      </div>
+      <div class="sc-right">
+        <span class="eq-bars" id="scEq" hidden><i></i><i></i><i></i><i></i><i></i></span>
+        <span class="fiber-dots" id="scDots" hidden><i></i><i></i><i></i></span>
+        <span class="sc-chip mono num" id="scChip"></span>
+      </div>
+    </div>
 
-  <div class="island-charts" id="islandCharts" hidden>
-    <section class="ic-card">
-      <div class="ic-head">
-        <span class="ic-title"><span id="icoTok"></span>Token 消耗</span>
-        <div class="ic-badges"><span class="tok-badge mono num" id="schemaBadge" hidden>Schema ~0</span><span class="tok-badge is-save mono num" id="rtkBadge" hidden>RTK 省 ~0</span></div>
-      </div>
-      <div class="ic-wrap" id="tokWrap"><svg class="ic-svg" id="tokSvg" viewBox="0 0 380 98" preserveAspectRatio="none"></svg><div class="chart-tip" id="tokTip" hidden></div></div>
-    </section>
-    <section class="ic-card">
-      <div class="ic-head">
-        <span class="ic-title"><span id="icoTrend"></span>延迟趋势</span>
-        <span class="ic-meta mono num" id="trendMeta">近 0 次 · 末次 —</span>
-      </div>
-      <div class="ic-wrap is-lat" id="trendWrap"><svg class="ic-svg" id="trendSvg" viewBox="0 0 380 94" preserveAspectRatio="none"></svg><div class="chart-tip" id="chartTip" hidden></div></div>
-    </section>
+    <div class="slot-summary" id="slotSummary" hidden>
+      <span class="sum-tag">最近</span>
+      <span class="sum-ico" id="sumIco"></span>
+      <span class="sum-tool mono" id="sumTool">暂无记录</span>
+      <span class="sum-tok mono num" id="sumTok"></span>
+      <span class="sum-ms mono num" id="sumMs"></span>
+    </div>
   </div>
 </div>
 <!--__SCRIPT__-->

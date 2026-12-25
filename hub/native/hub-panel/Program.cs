@@ -1387,15 +1387,10 @@ internal sealed class DynamicIslandForm : Form
     private const int HotkeyId = 0x4849;
     private const uint SwpNoSize = 0x0001;
     private const uint SwpNoActivate = 0x0010;
-    private const int MorphDurationMs = 180;
     private static readonly IntPtr HwndTopMost = new(-1);
 
-    private const int IdleWidthDip = 368;
-    private const int IdleHeightDip = 38;
-    private const int BusyWidthDip = 456;
-    private const int BusyHeightDip = 124;
-    private const int ChartsWidthDip = 456;
-    private const int ChartsHeightDip = 336;
+    private const int PillWidthDip = 368;
+    private const int PillHeightDip = 38;
     private const int ShadowPadX = 12;
     private const int ShadowPadTop = 8;
     private const int ShadowPadBottom = 14;
@@ -1446,11 +1441,9 @@ internal sealed class DynamicIslandForm : Form
     private readonly NotifyIcon _trayIcon;
     private readonly ContextMenuStrip _trayMenu;
     private readonly Icon _appIcon;
-    private readonly System.Windows.Forms.Timer _morphTimer;
     private readonly System.Windows.Forms.Timer _dragTimer;
     private readonly System.Windows.Forms.Timer _retryTimer;
 
-    private string _mode = "idle";
     private int _anchorCenterX;
     private int _anchorTopY;
     private bool _hasSavedAnchor;
@@ -1458,11 +1451,6 @@ internal sealed class DynamicIslandForm : Form
     private bool _showingErrorPage;
     private bool _hotkeyRegistered;
     private bool _allowRealExit;
-
-    private bool _morphActive;
-    private long _morphStartTick;
-    private int _mStartX, _mStartY, _mStartW, _mStartH;
-    private int _mTargetX, _mTargetY, _mTargetW, _mTargetH;
 
     private bool _dragging;
     private int _dragOffsetX;
@@ -1494,7 +1482,7 @@ internal sealed class DynamicIslandForm : Form
         _anchorTopY = wa.Top + ScaleDip(2);
         LoadIslandState();
 
-        (int initW, int initH) = GetModePixels("idle");
+        (int initW, int initH) = GetFixedPillPixels();
         Rectangle initBounds = ComputeAnchoredBounds(initW, initH);
         Bounds = initBounds;
 
@@ -1504,9 +1492,6 @@ internal sealed class DynamicIslandForm : Form
             DefaultBackgroundColor = Color.Transparent
         };
         Controls.Add(_webView);
-
-        _morphTimer = new System.Windows.Forms.Timer { Interval = 15 };
-        _morphTimer.Tick += OnMorphTick;
 
         _dragTimer = new System.Windows.Forms.Timer { Interval = 15 };
         _dragTimer.Tick += OnDragTick;
@@ -1518,8 +1503,8 @@ internal sealed class DynamicIslandForm : Form
         var toggleItem = new ToolStripMenuItem("显示 / 隐藏灵动岛 (Ctrl+Alt+H)");
         toggleItem.Click += (_, _) => ToggleVisibility();
 
-        var chartsItem = new ToolStripMenuItem("切换实时趋势双图");
-        chartsItem.Click += (_, _) => ToggleChartsFromHost();
+        var summaryItem = new ToolStripMenuItem("切换最近消耗摘要 / 默认指标");
+        summaryItem.Click += (_, _) => ToggleSummaryFromHost();
 
         var resetPosItem = new ToolStripMenuItem("归位到屏幕顶部居中");
         resetPosItem.Click += (_, _) => ResetAnchorToTopCenter();
@@ -1531,7 +1516,7 @@ internal sealed class DynamicIslandForm : Form
         exitItem.Click += (_, _) => ExitApplication();
 
         _trayMenu.Items.Add(toggleItem);
-        _trayMenu.Items.Add(chartsItem);
+        _trayMenu.Items.Add(summaryItem);
         _trayMenu.Items.Add(resetPosItem);
         _trayMenu.Items.Add(openConsoleItem);
         _trayMenu.Items.Add(new ToolStripSeparator());
@@ -1556,7 +1541,7 @@ internal sealed class DynamicIslandForm : Form
         FormClosing += OnIslandFormClosing;
         Shown += async (_, _) =>
         {
-            ApplyImmediateModeGeometry(_mode);
+            ApplyFixedPillGeometry();
             await InitializeWebViewAsync();
         };
     }
@@ -1585,16 +1570,8 @@ internal sealed class DynamicIslandForm : Form
         return (scr ?? Screen.PrimaryScreen)?.WorkingArea ?? new Rectangle(0, 0, 1920, 1080);
     }
 
-    private (int W, int H) GetModePixels(string mode)
-    {
-        (int baseW, int baseH) = mode switch
-        {
-            "busy" or "echo-ok" or "echo-err" => (BusyWidthDip, BusyHeightDip),
-            "charts" => (ChartsWidthDip, ChartsHeightDip),
-            _ => (IdleWidthDip, IdleHeightDip)
-        };
-        return (ScaleDip(baseW + ShadowPadX * 2), ScaleDip(baseH + ShadowPadTop + ShadowPadBottom));
-    }
+    private (int W, int H) GetFixedPillPixels() =>
+        (ScaleDip(PillWidthDip + ShadowPadX * 2), ScaleDip(PillHeightDip + ShadowPadTop + ShadowPadBottom));
 
     private Rectangle ComputeAnchoredBounds(int widthPx, int heightPx)
     {
@@ -1640,10 +1617,10 @@ internal sealed class DynamicIslandForm : Form
         }
     }
 
-    private void ApplyImmediateModeGeometry(string mode)
+    private void ApplyFixedPillGeometry()
     {
         if (IsDisposed) return;
-        (int w, int h) = GetModePixels(mode);
+        (int w, int h) = GetFixedPillPixels();
         Rectangle target = ComputeAnchoredBounds(w, h);
         if (IsHandleCreated)
         {
@@ -1655,73 +1632,9 @@ internal sealed class DynamicIslandForm : Form
         }
     }
 
-    private void MorphToMode(string rawMode)
-    {
-        string mode = string.IsNullOrWhiteSpace(rawMode) ? "idle" : rawMode.Trim().ToLowerInvariant();
-        if (mode != "idle" && mode != "busy" && mode != "echo-ok" && mode != "echo-err" && mode != "charts")
-        {
-            mode = "idle";
-        }
-        _mode = mode;
-
-        if (_dragging || IsDisposed) return;
-
-        (int targetW, int targetH) = GetModePixels(mode);
-        Rectangle target = ComputeAnchoredBounds(targetW, targetH);
-
-        if (!Visible || !IsHandleCreated || (Math.Abs(Left - target.X) <= 2 && Math.Abs(Top - target.Y) <= 2 && Math.Abs(Width - target.Width) <= 2 && Math.Abs(Height - target.Height) <= 2))
-        {
-            _morphTimer.Stop();
-            _morphActive = false;
-            ApplyImmediateModeGeometry(mode);
-            return;
-        }
-
-        _mStartX = Left;
-        _mStartY = Top;
-        _mStartW = Width;
-        _mStartH = Height;
-        _mTargetX = target.X;
-        _mTargetY = target.Y;
-        _mTargetW = target.Width;
-        _mTargetH = target.Height;
-        _morphStartTick = Environment.TickCount64;
-        _morphActive = true;
-        _morphTimer.Start();
-    }
-
-    private void OnMorphTick(object? sender, EventArgs e)
-    {
-        if (!_morphActive || _dragging || IsDisposed || !IsHandleCreated)
-        {
-            _morphTimer.Stop();
-            _morphActive = false;
-            return;
-        }
-
-        double elapsed = Math.Max(0, Environment.TickCount64 - _morphStartTick);
-        double t = Math.Min(1.0, elapsed / MorphDurationMs);
-        double eased = 1.0 - Math.Pow(1.0 - t, 3.0);
-
-        int cx = (int)Math.Round(_mStartX + (_mTargetX - _mStartX) * eased);
-        int cy = (int)Math.Round(_mStartY + (_mTargetY - _mStartY) * eased);
-        int cw = (int)Math.Round(_mStartW + (_mTargetW - _mStartW) * eased);
-        int ch = (int)Math.Round(_mStartH + (_mTargetH - _mStartH) * eased);
-
-        SetWindowPos(Handle, HwndTopMost, cx, cy, cw, ch, SwpNoActivate);
-
-        if (t >= 1.0)
-        {
-            _morphTimer.Stop();
-            _morphActive = false;
-        }
-    }
-
     private void StartHostDrag()
     {
         if (IsDisposed || !Visible || !IsHandleCreated) return;
-        _morphTimer.Stop();
-        _morphActive = false;
         Point cur = Cursor.Position;
         _dragOffsetX = cur.X - Left;
         _dragOffsetY = cur.Y - Top;
@@ -1765,7 +1678,7 @@ internal sealed class DynamicIslandForm : Form
         _hasSavedAnchor = true;
         SaveIslandState();
         if (!Visible) Show();
-        MorphToMode(_mode);
+        ApplyFixedPillGeometry();
     }
 
     private void ToggleVisibility()
@@ -1773,27 +1686,25 @@ internal sealed class DynamicIslandForm : Form
         if (IsDisposed) return;
         if (Visible)
         {
-            _morphTimer.Stop();
-            _morphActive = false;
             Hide();
         }
         else
         {
             Show();
-            ApplyImmediateModeGeometry(_mode);
+            ApplyFixedPillGeometry();
         }
     }
 
-    private void ToggleChartsFromHost()
+    private void ToggleSummaryFromHost()
     {
         if (!Visible)
         {
             Show();
-            ApplyImmediateModeGeometry(_mode);
+            ApplyFixedPillGeometry();
         }
         if (_webViewReady && _webView.CoreWebView2 is not null && !_showingErrorPage)
         {
-            _webView.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { type = "toggleCharts" }));
+            _webView.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { type = "toggleSummary" }));
         }
     }
 
@@ -1838,7 +1749,7 @@ internal sealed class DynamicIslandForm : Form
         if (_wmShow != 0 && m.Msg == (int)_wmShow)
         {
             if (!Visible) Show();
-            ApplyImmediateModeGeometry(_mode);
+            ApplyFixedPillGeometry();
             return;
         }
 
@@ -1863,7 +1774,7 @@ internal sealed class DynamicIslandForm : Form
                 _anchorCenterX = wa.Left + wa.Width / 2;
                 _anchorTopY = wa.Top + ScaleDip(2);
             }
-            ApplyImmediateModeGeometry(_mode);
+            ApplyFixedPillGeometry();
         });
     }
 
@@ -1876,7 +1787,6 @@ internal sealed class DynamicIslandForm : Form
             Hide();
             return;
         }
-        _morphTimer.Stop();
         _dragTimer.Stop();
         _retryTimer.Stop();
         _trayIcon.Visible = false;
@@ -1943,7 +1853,6 @@ internal sealed class DynamicIslandForm : Form
         if (e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) return;
 
         _showingErrorPage = true;
-        MorphToMode("idle");
         _webView.CoreWebView2.NavigateToString(BuildIslandRetryHtml(e.WebErrorStatus.ToString()));
         _retryTimer.Start();
     }
@@ -1959,12 +1868,6 @@ internal sealed class DynamicIslandForm : Form
 
             switch (msgType)
             {
-                case "islandMode":
-                    if (doc.RootElement.TryGetProperty("mode", out JsonElement modeProp) && modeProp.ValueKind == JsonValueKind.String)
-                    {
-                        MorphToMode(modeProp.GetString() ?? "idle");
-                    }
-                    break;
                 case "startDrag":
                     StartHostDrag();
                     break;
@@ -2097,7 +2000,6 @@ internal sealed class DynamicIslandForm : Form
     private void ExitApplication()
     {
         _allowRealExit = true;
-        _morphTimer.Stop();
         _dragTimer.Stop();
         _retryTimer.Stop();
         _trayIcon.Visible = false;
@@ -2109,7 +2011,6 @@ internal sealed class DynamicIslandForm : Form
         if (disposing)
         {
             SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
-            _morphTimer.Dispose();
             _dragTimer.Dispose();
             _retryTimer.Dispose();
             _trayIcon.Visible = false;
@@ -2117,7 +2018,6 @@ internal sealed class DynamicIslandForm : Form
             _trayIcon.Dispose();
             _webView.Dispose();
             _appIcon.Dispose();
-            Region?.Dispose();
         }
         base.Dispose(disposing);
     }

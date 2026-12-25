@@ -1555,6 +1555,83 @@ export function createLiveTelemetry({
   let totalImages = 0;
   let schemaTokens = 0;
   let schemaToolCount = 0;
+  let activePulse = null;
+  let lastSyncFlashMs = 0;
+  const PULSE_SCENES = new Set(["code", "vision", "search", "sync", "think", "ok", "err"]);
+  const PULSE_PHASES = new Set(["start", "update", "end", "flash"]);
+
+  function getActivePulse(now = Date.now()) {
+    if (!activePulse) return null;
+    if (now >= activePulse.expiresAt) { activePulse = null; return null; }
+    return { ...activePulse, elapsedMs: Math.max(0, now - activePulse.startedMs) };
+  }
+
+  function recordPulse(raw = {}) {
+    const obj = (raw && typeof raw === "object") ? raw : {};
+    const now = Date.now();
+    const rawPhase = String(obj.phase || "flash").trim().toLowerCase();
+    const phase = PULSE_PHASES.has(rawPhase) ? rawPhase : "flash";
+    const rawScene = String(obj.scene || "think").trim().toLowerCase();
+    const scene = PULSE_SCENES.has(rawScene) ? rawScene : "think";
+    const source = sanitizeSummary(obj.source || "local", 24) || "local";
+    const label = sanitizeSummary(obj.label || "", 40);
+    const detail = sanitizeSummary(obj.detail || "", 80);
+    const inTokens = Math.max(0, Math.round(Number(obj.inTokens) || 0));
+    const outTokens = Math.max(0, Math.round(Number(obj.outTokens) || 0));
+    const durationMs = Math.max(0, Math.round(Number(obj.durationMs) || 0));
+    const ok = obj.ok !== false;
+
+    if (phase === "flash" && scene === "sync") {
+      if (now - lastSyncFlashMs < 350) return null;
+      lastSyncFlashMs = now;
+    }
+
+    if (phase === "end") {
+      const prev = activePulse;
+      activePulse = null;
+      const evt = {
+        phase: "end",
+        id: String(obj.id || prev?.id || ""),
+        source: obj.source ? source : (prev?.source || source),
+        scene: obj.scene ? scene : (prev?.scene || scene),
+        label: label || prev?.label || "完成",
+        detail,
+        ok,
+        inTokens,
+        outTokens,
+        durationMs: durationMs || (prev ? Math.max(0, now - prev.startedMs) : 0)
+      };
+      emitLiveEvent("pulse", evt);
+      return evt;
+    }
+
+    if (phase === "start" || phase === "update") {
+      const ttlMs = Math.max(500, Math.min(30000, Math.round(Number(obj.ttlMs) || 12000)));
+      const startedMs = (phase === "update" && activePulse && (!obj.id || obj.id === activePulse.id))
+        ? activePulse.startedMs
+        : now;
+      activePulse = {
+        id: String(obj.id || activePulse?.id || `p_${now}`),
+        source,
+        scene,
+        label: label || (scene === "think" ? "思考中" : "执行中"),
+        detail,
+        inTokens,
+        outTokens,
+        startedMs,
+        ttlMs,
+        expiresAt: now + ttlMs
+      };
+      const evt = { phase, ...activePulse, elapsedMs: Math.max(0, now - startedMs) };
+      emitLiveEvent("pulse", evt);
+      return evt;
+    }
+
+    const ttlMs = Math.max(400, Math.min(4000, Math.round(Number(obj.ttlMs) || 1100)));
+    const evt = { phase: "flash", source, scene, label: label || "脉冲", detail, ok, inTokens, outTokens, durationMs, ttlMs };
+    emitLiveEvent("pulse", evt);
+    return evt;
+  }
 
   function recordSchemaSnapshot({ toolCount = 0, schemaTokens: nextTokens = 0 } = {}) {
     const tc = Math.max(0, Math.round(Number(toolCount) || 0));
@@ -1862,7 +1939,8 @@ export function createLiveTelemetry({
       tunnel: getTunnelStatus(),
       externalMcp: getCompactExternalMcp(),
       speedStats: getSpeedStats(),
-      tokenStats: getTokenStats()
+      tokenStats: getTokenStats(),
+      activePulse: getActivePulse(now)
     };
   }
 
@@ -1957,6 +2035,7 @@ export function createLiveTelemetry({
     recordCallProgress,
     recordCallEnd,
     recordSchemaSnapshot,
+    recordPulse,
     getSpeedStats,
     getTokenStats,
     getLiveSnapshot,
