@@ -57,10 +57,12 @@ const docFiles = [
   "CONTRIBUTING.md",
   "SECURITY.md",
   "CHANGELOG.md",
+  "NOTICE",
   "llms.txt",
   "plugin.json",
   "server.json",
   "hub/package-lock.json",
+  "hub/core/config-store.mjs",
   "hub/plugins/README.md"
 ];
 
@@ -77,8 +79,12 @@ for (const rel of docFiles) {
   let after = before
     .replaceAll(`xlhwkx/${oldSlug}`, `${owner}/${newSlug}`)
     .replaceAll(`"name": "${oldSlug}"`, `"name": "${newSlug}"`)
+    .replaceAll(`"identifier": "${oldSlug}"`, `"identifier": "${newSlug}"`)
+    .replaceAll(`"${oldSlug}": "run-all.mjs"`, `"${newSlug}": "run-all.mjs"`)
+    .replaceAll(`"${oldSlug}-server": "server.mjs"`, `"${newSlug}-server": "server.mjs"`)
     .replaceAll(`io.github.xlhwkx/${oldSlug}`, `io.github.${owner}/${newSlug}`)
     .replaceAll(`"displayName": "Gemini Local Master Hub"`, `"displayName": "${newTitle}"`)
+    .replaceAll("Gemini Local Master Hub (v6.1+ Microkernel Edition)", `${newTitle} (v6.2+ Microkernel Edition)`)
     .replaceAll("# Gemini Local Master Hub", `# ${newTitle}`)
     .replaceAll("**Gemini Local Master Hub", `**${newTitle}`);
   if (after !== before) {

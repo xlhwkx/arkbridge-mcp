@@ -6,7 +6,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-import { createHotPluginRegistry } from "../hub/core/plugin-loader.mjs";
+import { createHotPluginRegistry, sanitizeMcpInputSchema, discoverHubPlugins } from "../hub/core/plugin-loader.mjs";
 import {
   CQRS_FACADE_TOOLS,
   registerDynamicPluginTool,
@@ -307,5 +307,72 @@ test("v6.2.0 DevOps Doctor, Container Log Sanitizer & Persistent Local Scheduler
     assert.equal(parsedRename.newSlug, "arkbridge-mcp");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("v6.2.0 Gemini/OpenAPI MCP Schema Poison-Immunity: sanitizeMcpInputSchema & 100% built-in plugin schema compliance", async () => {
+  const { createRequire } = await import("node:module");
+  const { pathToFileURL } = await import("node:url");
+  const hubRequire = createRequire(path.join(REPO_ROOT, "hub", "package.json"));
+  const { McpServer } = await import(pathToFileURL(hubRequire.resolve("@modelcontextprotocol/sdk/server/mcp.js")).href);
+
+  // 1. Poison schema containing untyped anyOf (z.union), array type, propertyNames & bare {} (z.any)
+  const poisoned = {
+    $schema: "draft-2020-12",
+    type: "object",
+    properties: {
+      unionBody: {
+        description: "String or JSON map",
+        anyOf: [
+          { type: "string" },
+          { type: "object", propertyNames: { type: "string" }, additionalProperties: {} }
+        ]
+      },
+      nullableNum: {
+        anyOf: [{ type: "integer", minimum: 1 }, { type: "null" }]
+      },
+      multiTypeArr: {
+        type: ["string", "null"]
+      },
+      rawAny: {
+        description: "Untyped z.any() slot"
+      }
+    }
+  };
+
+  const cleaned = sanitizeMcpInputSchema(poisoned);
+  assert.equal(cleaned.$schema, undefined);
+  assert.equal(cleaned.properties.unionBody.type, "string");
+  assert.equal(cleaned.properties.unionBody.anyOf, undefined);
+  assert.equal(cleaned.properties.nullableNum.type, "integer");
+  assert.equal(cleaned.properties.nullableNum.minimum, 1);
+  assert.equal(cleaned.properties.nullableNum.anyOf, undefined);
+  assert.equal(cleaned.properties.multiTypeArr.type, "string");
+  assert.equal(cleaned.properties.rawAny.type, "string");
+
+  // 2. Compile every built-in plugin through real McpServer + Zod -> JSON Schema and verify zero raw anyOf/oneOf without type
+  const discovered = await discoverHubPlugins({ dirs: [path.join(REPO_ROOT, "hub", "plugins")] });
+  assert.ok(discovered.plugins.length >= 2);
+  assert.equal(discovered.errors.length, 0);
+
+  const probeServer = new McpServer({ name: "schema-audit", version: "6.2.0" });
+  for (const plg of discovered.plugins) {
+    for (const tool of plg.tools) {
+      probeServer.tool(tool.name, tool.description, tool.schema, async () => ({ content: [] }));
+    }
+  }
+  const listHandler = probeServer.server._requestHandlers.get("tools/list");
+  const rawList = await listHandler({ method: "tools/list", params: {} }, {});
+  assert.ok(rawList.tools.length >= 4);
+
+  for (const t of rawList.tools) {
+    assert.equal(t.description.startsWith("[gh]"), false, `${t.name} must not duplicate [gh] prefix`);
+    const safeSchema = sanitizeMcpInputSchema(t.inputSchema);
+    assert.equal(safeSchema.type, "object");
+    for (const [propName, propVal] of Object.entries(safeSchema.properties || {})) {
+      assert.equal(typeof propVal.type, "string", `${t.name}.${propName} must have a single concrete OpenAPI type`);
+      assert.equal(propVal.anyOf, undefined, `${t.name}.${propName} must not leak raw anyOf`);
+      assert.equal(propVal.oneOf, undefined, `${t.name}.${propName} must not leak raw oneOf`);
+    }
   }
 });

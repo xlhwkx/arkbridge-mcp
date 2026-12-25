@@ -2,7 +2,7 @@
 
 <img src="./assets/logo.svg" width="84" height="84" alt="Gemini Local Master Hub Logo" />
 
-# Gemini Local Master Hub
+# ArkBridge MCP
 
 **Turn Gemini Web, Desktop & Mobile into Your Full Local PC Dev & Automation Agent — Antigravity-Grade Power on Your Own Machine**
 
@@ -22,7 +22,7 @@
 
 Out of the box, Gemini Web and Desktop stay trapped in the cloud — they cannot touch files on your disk, keep a terminal alive, run multi-step local tasks, inspect browser console errors, click desktop software, or coordinate the local coding agents already installed on your PC.
 
-**Gemini Local Master Hub (`v6.1.0`)** runs natively on **Windows** (with macOS & Linux support) and connects **Gemini** (plus any other cloud AI you use) to **65 local tools across 8 toggleable groups** over **Streamable HTTP MCP** or local **`--stdio`** — with single-process HTTPS tunnel supervision (**Tailscale Funnel**, **Cloudflare Tunnel**, or **`ngrok`**) and a strictly localhost **Native WebView2 Dynamic Island & Telemetry Console (`http://127.0.0.1:28791`)**:
+**ArkBridge MCP (`v6.1.0`)** runs natively on **Windows** (with macOS & Linux support) and connects **Gemini** (plus any other cloud AI you use) to **65 local tools across 8 toggleable groups** over **Streamable HTTP MCP** or local **`--stdio`** — with single-process HTTPS tunnel supervision (**Tailscale Funnel**, **Cloudflare Tunnel**, or **`ngrok`**) and a strictly localhost **Native WebView2 Dynamic Island & Telemetry Console (`http://127.0.0.1:28791`)**:
 
 - **Code Like a Local IDE — With an Automatic Safety Net**: Batch-read files, scan code outlines, search across your whole repo, and edit multiple files atomically; when post-edit checks fail, **`rollbackOnFail`** automatically restores everything, and every edit saves a **Checkpoint** you can roll back in one click.
 - **One Turn Instead of Ten — Faster & Cheaper**: Chain 1–15 local tool steps in a single remote round-trip via **`run_pipeline`** (zero `vm`/`eval`, recursion-guarded) and keep stateful **UTF-8 interactive terminals/REPLs** (`PowerShell`, `Bash`, `Python`, `Node`) alive across turns without native `node-pty` compilation or garbled CJK output.
@@ -200,7 +200,7 @@ npx -y gemini-local-master-hub --stdio
 2. **Clone & Initialize**:
    ```powershell
    # Windows
-   git clone https://github.com/xlhwkx/gemini-local-master-hub.git
+   git clone https://github.com/xlhwkx/arkbridge-mcp.git
    cd gemini-local-master-hub
    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1 -AllowedRoots @("D:\projects") -RegisterTask
    # Zero-domain permanent HTTPS + Studio Admin UI:
@@ -208,7 +208,7 @@ npx -y gemini-local-master-hub --stdio
    ```
    ```bash
    # macOS / Linux
-   git clone https://github.com/xlhwkx/gemini-local-master-hub.git
+   git clone https://github.com/xlhwkx/arkbridge-mcp.git
    cd gemini-local-master-hub
    ./scripts/setup.sh && ./scripts/start.sh --tailscale --open-ui
    ```
@@ -233,4 +233,4 @@ npx -y gemini-local-master-hub --stdio
 - **Defense-in-Depth Security**: `allowedRoots` realpath/8.3/ADS path sandbox, Sensitive Path Guard, Secret Shield output redaction, 3-tier profiles (`power` / `standard` / `readonly`), instant `423` Pause Writes, and atomic Checkpoints with `verifyCommand` auto-rollback (see [`SECURITY.md`](./SECURITY.md)).
 - **Upstream Attribution**: Originally forked from `@441777523/gemini-local-master-hub` (`v2.11.5`, AGPL-3.0-only). Re-architected in `v3.0–v6.1` by `@xlhwkx` into a 5-layer CQRS microkernel with pooled `McpServer` dispatch, zero-core-edit `*.plugin.mjs` SDK, `.NET 10` native FlaUI UIA3/Skydive worker, WebView2 Dynamic Island multi-window telemetry, SQLite WAL + `sqlite-vec` semantic memory, and 25s end-to-end tunnel keepalives (see [`NOTICE`](./NOTICE) and [`ARCHITECTURE.md`](./ARCHITECTURE.md)).
 - **License**: Distributed under **[GNU AGPL-3.0-only](./LICENSE)**. Any modified distribution or network service built upon this work must preserve copyright/modification notices and disclose full corresponding source code under AGPL-3.0-only.
-- **Issues & Contributions**: Open an issue at https://github.com/xlhwkx/gemini-local-master-hub/issues or extend capabilities via [`CONTRIBUTING.md`](./CONTRIBUTING.md).
+- **Issues & Contributions**: Open an issue at https://github.com/xlhwkx/arkbridge-mcp/issues or extend capabilities via [`CONTRIBUTING.md`](./CONTRIBUTING.md).

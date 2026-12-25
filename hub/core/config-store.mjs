@@ -365,7 +365,7 @@ export function atomicWriteJsonWithRetry(destPath, dataObj, mode = 0o600) {
   }
 }
 
-export function getUpdateStatus(version = "4.0.0", repoUrl = "https://github.com/xlhwkx/gemini-local-master-hub") {
+export function getUpdateStatus(version = "4.0.0", repoUrl = "https://github.com/xlhwkx/arkbridge-mcp") {
   return {
     current: version, latest: version, updateAvailable: false, disabled: true,
     reason: "self_hosted_private_fork", releaseUrl: repoUrl, releaseNotes: "",

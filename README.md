@@ -2,7 +2,7 @@
 
 <img src="./assets/logo.svg" width="84" height="84" alt="Gemini Local Master Hub Logo" />
 
-# Gemini Local Master Hub
+# ArkBridge MCP
 
 **让 Gemini 网页版 / 桌面端 / 手机端直接操作你的本地电脑 —— 一键拥有「本机 Antigravity（反重力）级」全能开发与自动化能力**
 
@@ -24,7 +24,7 @@
 
 平时用网页版或桌面版 **Gemini**，它只能隔着屏幕给你贴代码、出主意——碰不到你硬盘里的项目、跑不了终端和脚本、看不到网页报错、点不了桌面软件，也没法指挥你电脑里装的其他 AI 工具。
 
-**Gemini Local Master Hub（v6.1.0）** 原生支持 **Windows**（并兼容 macOS / Linux），采用 **CQRS 读写分离领域门面 + 已编译实例池微内核架构**：远程 MCP 默认仅暴露 **22 个高内聚门面工具**（其中 12 个纯只读门面标注 `readOnlyHint: true` 免弹窗确认，Schema 体积直降 65%+，同时底层 `tools/call` / `code_mode` 100% 兼容全部 **65 个原子能力**，支持 `exposureMode: "cqrs" | "progressive" | "full"` 按需切换），配合 **已编译 `McpServer` 租约池（热路径 `<0.4ms`）**、**25 秒公网边缘端到端保活单进程隧道**、**常驻 PowerShell / Python 热池 + .NET 10 原生 Win32/OCR/FlaUI UIA3 引擎**、**SQLite WAL 统一审计（`hub-audit.sqlite`）与 `sqlite-vec` 跨会话语义记忆**、**一键预设生态**（`dbhub` / `everything` / `omniparser` / `playwright` / `serena` / `context7`）以及**原生 WebView2 灵动岛（今日 / 24h / 30天持久化遥测）与右侧折叠遥测控制台**：
+**ArkBridge MCP（v6.1.0）** 原生支持 **Windows**（并兼容 macOS / Linux），采用 **CQRS 读写分离领域门面 + 已编译实例池微内核架构**：远程 MCP 默认仅暴露 **22 个高内聚门面工具**（其中 12 个纯只读门面标注 `readOnlyHint: true` 免弹窗确认，Schema 体积直降 65%+，同时底层 `tools/call` / `code_mode` 100% 兼容全部 **65 个原子能力**，支持 `exposureMode: "cqrs" | "progressive" | "full"` 按需切换），配合 **已编译 `McpServer` 租约池（热路径 `<0.4ms`）**、**25 秒公网边缘端到端保活单进程隧道**、**常驻 PowerShell / Python 热池 + .NET 10 原生 Win32/OCR/FlaUI UIA3 引擎**、**SQLite WAL 统一审计（`hub-audit.sqlite`）与 `sqlite-vec` 跨会话语义记忆**、**一键预设生态**（`dbhub` / `everything` / `omniparser` / `playwright` / `serena` / `context7`）以及**原生 WebView2 灵动岛（今日 / 24h / 30天持久化遥测）与右侧折叠遥测控制台**：
 
 - **像本机编程助手一样写代码、改完不怕翻车**：批量读文件、查代码结构、搜全项目、一次改多个文件；改完自动跑检查，一旦报错**自动恢复原状**，还支持在控制台点一下按钮整批回滚。
 - **一句顶十句，省时间也省对话额度**：支持**多步连跑**（一次指令连做「搜文件 → 读代码 → 改代码 → 跑测试」），减少公网来回等待；自带**不会断线的中文交互终端**（PowerShell / Bash / Python / Node），变量和上下文跨轮保留，彻底告别中文乱码。
@@ -215,7 +215,7 @@ npx -y gemini-local-master-hub --stdio
    - （可选）如需用 `vision_inspect` 识图或 `dispatch_gemini_cli`，配置 `GEMINI_API_KEY`（或在 `hub/config.json` 单独填 `visionGeminiApiKey` / `geminiCliApiKey`）；如需在 `run_script` 里跑 Python，留空会自动查找系统 `python`。
 2. **克隆并一键初始化**：
    ```powershell
-   git clone https://github.com/xlhwkx/gemini-local-master-hub.git
+   git clone https://github.com/xlhwkx/arkbridge-mcp.git
    cd gemini-local-master-hub
    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1 -AllowedRoots @("D:\projects") -RegisterTask
    ```
@@ -288,4 +288,4 @@ npx -y gemini-local-master-hub --stdio
 - **开源协议**：本项目严格遵循 **[GNU AGPL-3.0-only](./LICENSE)** 开源协议。任何修改、二次分发或基于本项目对外提供网络服务的衍生版本，均须保留完整版权声明并以相同 AGPL-3.0-only 协议开源全部对应源码（详见 [`NOTICE`](./NOTICE)）。
 - **上游致谢**：本项目早期基线（`v2.11.5`）衍生自上游开源项目 `@441777523/gemini-local-master-hub`（AGPL-3.0-only），特此致谢原作者奠定的多客户端路由与安全守卫基础。
 - **v3.0 ~ v6.1 微内核架构重构**：由 `@xlhwkx` 完成，重构为 **22 工具 CQRS 读写分离领域门面**（省 57%+ Schema Token 且 12 个只读门面免弹窗确认）、**已编译 `McpServer` 租约实例池（`<2ms` 热路径）**、**零改核 `*.plugin.mjs` 插件扩展 SDK**、**`.NET 10` C# `win32-fast-worker`（FlaUI UIA3 + Skydive 穿透标注/双击 Esc 急停）**、**原生 WebView2 灵动岛多窗口持久化遥测**、**SQLite WAL 审计与 `sqlite-vec` 混合语义记忆**，以及 **25 秒公网边缘穿透保活机制**（完整架构说明见 [`ARCHITECTURE.md`](./ARCHITECTURE.md)）。
-- **问题反馈与贡献**：欢迎通过仓库 Issues（https://github.com/xlhwkx/gemini-local-master-hub/issues）反馈问题，或阅读 [`CONTRIBUTING.md`](./CONTRIBUTING.md) 通过 `hub/plugins/*.plugin.mjs` 贡献新能力包。
+- **问题反馈与贡献**：欢迎通过仓库 Issues（https://github.com/xlhwkx/arkbridge-mcp/issues）反馈问题，或阅读 [`CONTRIBUTING.md`](./CONTRIBUTING.md) 通过 `hub/plugins/*.plugin.mjs` 贡献新能力包。

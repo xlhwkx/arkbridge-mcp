@@ -1,11 +1,11 @@
 {
-  "name": "gemini-local-master-hub",
-  "displayName": "Gemini Local Master Hub",
+  "name": "arkbridge-mcp",
+  "displayName": "ArkBridge MCP",
   "version": "6.2.0",
   "description": "Open-source (AGPL-3.0) Streamable HTTP & stdio MCP microkernel (v6.2.0) for Gemini Web & cloud AI: CQRS read/write domain facades, sub-2ms pooled McpServer hot-path, zero-restart hot-reload *.plugin.mjs SDK, AES-256-GCM zero-knowledge credential vault & domain-locked API proxy, 360-degree DevOps doctor & container inspector, persistent local scheduler, .NET 10 Win32/FlaUI UIA3 + Dynamic Island, SQLite WAL audit & sqlite-vec memory, and QuickJS WASM code_mode.",
   "logo": "assets/logo.svg",
-  "homepage": "https://github.com/xlhwkx/gemini-local-master-hub",
-  "repository": "https://github.com/xlhwkx/gemini-local-master-hub",
+  "homepage": "https://github.com/xlhwkx/arkbridge-mcp",
+  "repository": "https://github.com/xlhwkx/arkbridge-mcp",
   "suggestedPrompts": [
     "Help me configure Gemini Local Master Hub on Windows",
     "Verify my Gemini Local Master Hub public URL, browser DevTools, OCR, desktop control, and Blender MCP bridge"

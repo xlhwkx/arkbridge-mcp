@@ -324,3 +324,86 @@ export function createHotPluginRegistry({
     getEpoch: () => epoch
   };
 }
+
+// Normalizes MCP tool JSON Schemas so strict cloud MCP clients (Gemini Web, Vertex FunctionDeclaration,
+// OpenAPI 3.0 importers) never silently drop the entire connector due to untyped `anyOf`/`oneOf`/`z.union`/`z.any()`.
+const VALID_OPENAPI_TYPES = new Set(["string", "number", "integer", "boolean", "array", "object"]);
+
+export function sanitizeMcpInputSchema(schema) {
+  if (!schema || typeof schema !== "object" || Array.isArray(schema)) return schema;
+
+  function sanitizeNode(node, isPropertyOrItems = false) {
+    if (!node || typeof node !== "object" || Array.isArray(node)) return node;
+    const out = { ...node };
+    delete out.$schema;
+    delete out.propertyNames;
+    delete out.$defs;
+    delete out.definitions;
+
+    // 1. Resolve union keywords (`anyOf` / `oneOf`) that lack a concrete top-level `type`
+    for (const unionKey of ["anyOf", "oneOf"]) {
+      if (Array.isArray(out[unionKey])) {
+        const branches = out[unionKey].filter((b) => b && typeof b === "object" && b.type !== "null");
+        delete out[unionKey];
+        if (!out.type) {
+          if (branches.length === 1) {
+            const single = sanitizeNode(branches[0], true);
+            const desc = out.description || single.description;
+            Object.assign(out, single);
+            if (desc) out.description = desc;
+          } else if (branches.length > 1) {
+            const hasString = branches.some((b) => b.type === "string");
+            const chosen = hasString ? { type: "string" } : sanitizeNode(branches[0], true);
+            const desc = out.description;
+            out.type = VALID_OPENAPI_TYPES.has(chosen.type) ? chosen.type : "string";
+            if (out.type === "array" && chosen.items) out.items = sanitizeNode(chosen.items, true);
+            if (desc) out.description = desc;
+          } else {
+            out.type = "string";
+          }
+        }
+      }
+    }
+
+    // 2. Resolve JSON Schema Draft 2020-12 array `type: ["string", "null"]`
+    if (Array.isArray(out.type)) {
+      const nonNull = out.type.filter((t) => t !== "null" && VALID_OPENAPI_TYPES.has(t));
+      out.type = nonNull.includes("string") ? "string" : (nonNull[0] || "string");
+    }
+
+    // 3. Infer missing `type` on property/items nodes (e.g. `z.any()` / `z.unknown()`)
+    if (isPropertyOrItems && (!out.type || !VALID_OPENAPI_TYPES.has(out.type))) {
+      if (out.properties || out.additionalProperties !== undefined) out.type = "object";
+      else if (out.items) out.type = "array";
+      else if (Array.isArray(out.enum) && out.enum.length > 0 && typeof out.enum[0] === "number") out.type = "number";
+      else out.type = "string";
+    }
+
+    // 4. Recurse into object `properties`, `additionalProperties`, and array `items`
+    if (out.properties && typeof out.properties === "object" && !Array.isArray(out.properties)) {
+      const cleanProps = {};
+      for (const [k, v] of Object.entries(out.properties)) {
+        cleanProps[k] = sanitizeNode(v, true);
+      }
+      out.properties = cleanProps;
+    }
+    if (out.additionalProperties && typeof out.additionalProperties === "object" && !Array.isArray(out.additionalProperties)) {
+      const keys = Object.keys(out.additionalProperties);
+      out.additionalProperties = keys.length > 0 ? sanitizeNode(out.additionalProperties, true) : {};
+    }
+    if (out.items && typeof out.items === "object") {
+      out.items = Array.isArray(out.items)
+        ? (out.items[0] ? sanitizeNode(out.items[0], true) : { type: "string" })
+        : sanitizeNode(out.items, true);
+    }
+    if (out.type === "array" && !out.items) {
+      out.items = { type: "string" };
+    }
+
+    return out;
+  }
+
+  const root = sanitizeNode(schema, false);
+  if (!root.type) root.type = "object";
+  return root;
+}

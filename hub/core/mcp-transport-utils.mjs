@@ -22,7 +22,7 @@ const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
 
 export function isSelfRecursiveCommand(command, args = []) {
   const joined = `${String(command || "")} ${(args || []).join(" ")}`.toLowerCase();
-  return /gemini-local-master-hub|gemini-hub[\\/](?:server|run-all)\.mjs/i.test(joined);
+  return /arkbridge-mcp|gemini-local-master-hub|gemini-hub[\\/](?:server|run-all)\.mjs/i.test(joined);
 }
 
 export function parseValidatedHttpUrl(rawUrl) {
@@ -207,7 +207,7 @@ export function scanLocalMcpConfigs({ userHome = os.homedir() } = {}) {
       const servers = parsed?.mcpServers || parsed?.servers || {};
       for (const [name, cfg] of Object.entries(servers)) {
         if (!cfg || typeof cfg !== "object") continue;
-        if (/gemini-local-master-hub|gemini-hub/i.test(name)) continue;
+        if (/arkbridge-mcp|gemini-local-master-hub|gemini-hub/i.test(name)) continue;
         const id = String(name).trim();
         if (!id || seen.has(id)) continue;
 

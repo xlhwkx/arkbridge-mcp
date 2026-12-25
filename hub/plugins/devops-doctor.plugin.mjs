@@ -46,7 +46,7 @@ export default defineHubPlugin({
       group: "mcp_hub",
       readOnly: true,
       exposeInCqrs: true,
-      description: "[gh] Read-only DevOps & Hub health inspector: doctor (360-degree toolchain, security posture, SQLite WAL quick_check & remediation score), containers (Docker/Podman ps), container_logs (sanitized tail), wsl_status, or list_schedules.",
+      description: "Read-only DevOps & Hub health inspector: doctor (360-degree toolchain, security posture, SQLite WAL quick_check & remediation score), containers (Docker/Podman ps), container_logs (sanitized tail), wsl_status, or list_schedules.",
       schema: {
         action: z.enum(["doctor", "containers", "container_logs", "wsl_status", "list_schedules"]).default("doctor"),
         engine: z.enum(["auto", "docker", "podman"]).optional(),
@@ -92,7 +92,7 @@ export default defineHubPlugin({
       mutating: true,
       requiresPower: true,
       exposeInCqrs: true,
-      description: "[gh] Persistent local automation scheduler (stored in local-schedules.json): upsert interval or file_watch triggers, run_now (with SHA-256 execution receipt), toggle, or remove.",
+      description: "Persistent local automation scheduler (stored in local-schedules.json): upsert interval or file_watch triggers, run_now (with SHA-256 execution receipt), toggle, or remove.",
       schema: {
         action: z.enum(["upsert", "run_now", "toggle", "remove"]).default("upsert"),
         id: z.string().describe("Unique schedule ID (e.g. 'nightly-backup', 'watch-schema')"),

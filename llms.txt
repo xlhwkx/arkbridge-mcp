@@ -1,6 +1,6 @@
-# Gemini Local Master Hub (v6.2.0 Microkernel + CQRS + Zero-Knowledge Vault Edition)
+# ArkBridge MCP (v6.2.0 Microkernel + CQRS + Zero-Knowledge Vault Edition)
 
-> Open-source (AGPL-3.0-only) local Streamable HTTP & stdio MCP microkernel (https://github.com/xlhwkx/gemini-local-master-hub) turning Gemini Web/Desktop/Mobile, Claude, ChatGPT, Meta Muse, Today, Manus Cue, and Open WebUI into a full local PC engineering & desktop automation agent.
+> Open-source (AGPL-3.0-only) local Streamable HTTP & stdio MCP microkernel (https://github.com/xlhwkx/arkbridge-mcp) turning Gemini Web/Desktop/Mobile, Claude, ChatGPT, Meta Muse, Today, Manus Cue, and Open WebUI into a full local PC engineering & desktop automation agent.
 
 ## Key Architectural Highlights (v6.2.0)
 - **CQRS Read/Write Domain Facades**: Exposes 22 core CQRS facades + 4 built-in plugin CQRS facades (`14` pure `readOnlyHint: true` query facades for zero confirmation popups + `12` write/execution facades) while maintaining 100% backwards-compatibility with all 65 atomic tools.
@@ -12,7 +12,7 @@
 - **SQLite WAL + sqlite-vec Intelligence**: Hybrid FTS5 + `sqlite-vec` semantic memory (`memory_recall` / `memory_write`) & `doc_search`, `hub-audit.sqlite` structured WAL audit, QuickJS WASM `code_mode`, `ast_grep`, `code_graph`, DuckDB `data_query`, `everything_search`, `repo_pack`, `media_transcribe` (`faster-whisper`), and `render_artifact` (Typst/Mermaid).
 
 ## Links & Attribution
-- Repository: https://github.com/xlhwkx/gemini-local-master-hub
+- Repository: https://github.com/xlhwkx/arkbridge-mcp
 - Architecture: ./ARCHITECTURE.md
 - Plugin SDK: ./hub/plugins/README.md
 - Upstream Baseline Attribution: Forked and re-architected from @441777523/gemini-local-master-hub (v2.11.5, AGPL-3.0-only); see ./NOTICE.

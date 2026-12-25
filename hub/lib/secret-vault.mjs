@@ -322,8 +322,13 @@ export function createSecretVault({ dataDir }) {
     };
     if (body !== undefined && body !== null && !["GET", "HEAD"].includes(upperMethod)) {
       reqInit.body = typeof body === "string" ? body : JSON.stringify(body);
-      if (!Object.keys(outHeaders).some((h) => h.toLowerCase() === "content-type") && typeof body === "object") {
-        outHeaders["Content-Type"] = "application/json";
+      const hasCt = Object.keys(outHeaders).some((h) => h.toLowerCase() === "content-type");
+      if (!hasCt) {
+        if (typeof body === "object") {
+          outHeaders["Content-Type"] = "application/json";
+        } else if (typeof body === "string" && /^[\[{]/.test(body.trim())) {
+          try { JSON.parse(body); outHeaders["Content-Type"] = "application/json"; } catch {}
+        }
       }
     }
 

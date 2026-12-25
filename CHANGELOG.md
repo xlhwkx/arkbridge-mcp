@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to **Gemini Local Master Hub** are documented in this file.
+All notable changes to **ArkBridge MCP** are documented in this file.
 
 ---
 

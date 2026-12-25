@@ -50,7 +50,7 @@ import { suggestClosestTools, applyCorsHeaders } from "./core/policy-utils.mjs";
 import { createMcpServerPool } from "./core/mcp-server-pool.mjs";
 import { attachDomainServices } from "./core/service-container.mjs";
 import { createSqliteAuditStore } from "./core/sqlite-audit-store.mjs";
-import { createHotPluginRegistry, registerLoadedPlugins } from "./core/plugin-loader.mjs";
+import { createHotPluginRegistry, registerLoadedPlugins, sanitizeMcpInputSchema } from "./core/plugin-loader.mjs";
 import { registerDynamicToolPolicy, unregisterDynamicToolPolicy } from "./core/security/policy-engine.mjs";
 import {
   IS_WIN, DEVTOOLS_CONFIG_KEYS, maskSecretPath, resolveEffectiveAuthMode,
@@ -751,7 +751,9 @@ function createMcpServer(requestContext = {}) {
       }
       const res = { ...rawRes, tools: filteredTools };
       for (const t of res?.tools || []) {
-        if (t?.inputSchema && typeof t.inputSchema === "object") delete t.inputSchema.$schema;
+        if (t?.inputSchema && typeof t.inputSchema === "object") {
+          t.inputSchema = sanitizeMcpInputSchema(t.inputSchema);
+        }
         if (t?.name && !t.annotations) {
           t.annotations = READ_ONLY_ANNOTATION_TOOLS.has(t.name)
             ? { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }

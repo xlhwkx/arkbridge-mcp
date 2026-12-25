@@ -1,17 +1,17 @@
 {
-  "name": "io.github.xlhwkx/gemini-local-master-hub",
+  "name": "io.github.xlhwkx/arkbridge-mcp",
   "description": "Open-source (AGPL-3.0) Streamable HTTP & stdio MCP microkernel (v6.2.0) for Gemini Web & cloud AI: CQRS read/write domain facades, sub-2ms pooled McpServer hot-path, zero-restart hot-reload *.plugin.mjs SDK, AES-256-GCM zero-knowledge credential vault & domain-locked API proxy, 360-degree DevOps doctor & container inspector, persistent local scheduler, .NET 10 Win32/FlaUI UIA3 + Dynamic Island, SQLite WAL audit & sqlite-vec memory, and QuickJS WASM code_mode.",
   "version": "6.2.0",
   "license": "AGPL-3.0-only",
   "repository": {
-    "url": "https://github.com/xlhwkx/gemini-local-master-hub",
+    "url": "https://github.com/xlhwkx/arkbridge-mcp",
     "source": "github",
     "subfolder": "hub"
   },
   "packages": [
     {
       "registryType": "npm",
-      "identifier": "gemini-local-master-hub",
+      "identifier": "arkbridge-mcp",
       "version": "6.2.0",
       "runtimeHint": "npx",
       "transport": {
@@ -20,7 +20,7 @@
     },
     {
       "registryType": "npm",
-      "identifier": "gemini-local-master-hub",
+      "identifier": "arkbridge-mcp",
       "version": "6.2.0",
       "runtimeHint": "node",
       "transport": {
