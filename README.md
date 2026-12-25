@@ -8,7 +8,7 @@
 
 *同时原生兼容 Meta Muse、Today、Manus Cue、Claude、ChatGPT、Open WebUI 等常见云端 AI，一台电脑一套服务全打通*
 
-*支持 Windows / macOS / Linux · 内置 65 个本地工具（8 大功能组 + 渐进式披露 `tool_router`）· .NET 10 Win32/FlaUI UIA3 桌面引擎 + Skydive 穿透标注 & 双击 Esc 急停 · QuickJS WASM 沙箱 & SQLite WAL + FTS5 + sqlite-vec 语义记忆 · `everything_search` / `repo_pack` / `media_transcribe` / `render_artifact` · 原生灵动岛（今日 / 24h / 30天持久化遥测）· 免费永久公网直连*
+*支持 Windows / macOS / Linux · v6.0 微内核架构：默认暴露 22 个 CQRS 读写分离领域门面工具（内部 100% 兼容 65 个原子工具，Schema 直降 65%+ 且只读免确认）· 已编译 McpServer 实例池（热路径 `<0.4ms`）· .NET 10 Win32/FlaUI UIA3 桌面引擎 + Skydive 穿透标注 & 双击 Esc 急停 · SQLite WAL 统一审计与 `sqlite-vec` 语义记忆 · 25s 端到端公网穿透保活 · 原生灵动岛（今日 / 24h / 30天持久化遥测）*
 
 <p>
   <a href="https://wool.softsky.site/?sort=new"><img src="https://img.shields.io/badge/SoftSky%20%E5%85%A8%E7%90%83%E7%BE%8A%E6%AF%9B%E7%BD%91-19200%2B%20%E5%85%8D%E8%B4%B9%20AI%2F%E4%BA%91%E8%B5%84%E6%BA%90-ff6b00?style=flat-square&logo=cloudflare&logoColor=white" alt="SoftSky 全球 AI & 云全免费资源雷达" /></a>
@@ -61,7 +61,7 @@
 
 平时用网页版或桌面版 **Gemini**，它只能隔着屏幕给你贴代码、出主意——碰不到你硬盘里的项目、跑不了终端和脚本、看不到网页报错、点不了桌面软件，也没法指挥你电脑里装的其他 AI 工具。
 
-**Gemini Local Master Hub（v5.3.0）** 原生支持 **Windows**（并兼容 macOS / Linux），装在自己电脑上就能把 **65 个本地工具（8 大功能组，支持 `exposureMode: "progressive"` 渐进式披露 + `tool_router` 元路由，Token 占用直降 70%+）** 安全接进 Gemini，同时提供单进程托管公网隧道、**常驻 PowerShell / Python 热池 + .NET 10 原生 Win32/OCR/FlaUI UIA3 引擎**、**Power Tools 高阶套件**（`tool_router` / `everything_search` / `repo_pack` / `media_transcribe` / `render_artifact` / `code_mode` / `ast_grep` / `code_graph` / `doc_search` / `read_document` / `data_query` / `web_fetch` / `local_skills`）、**SQLite WAL + FTS5 + `sqlite-vec` 跨会话语义记忆（`local_memory`）**、**一键预设生态**（`dbhub` / `everything` / `omniparser` / `playwright` / `serena` / `context7`）以及**原生 WebView2 灵动岛（今日 / 24h / 30天持久化遥测）与右侧折叠遥测控制台**：
+**Gemini Local Master Hub（v6.0.0）** 原生支持 **Windows**（并兼容 macOS / Linux），采用 **CQRS 读写分离领域门面 + 已编译实例池微内核架构**：远程 MCP 默认仅暴露 **22 个高内聚门面工具**（其中 12 个纯只读门面标注 `readOnlyHint: true` 免弹窗确认，Schema 体积直降 65%+，同时底层 `tools/call` / `code_mode` 100% 兼容全部 **65 个原子能力**，支持 `exposureMode: "cqrs" | "progressive" | "full"` 按需切换），配合 **已编译 `McpServer` 租约池（热路径 `<0.4ms`）**、**25 秒公网边缘端到端保活单进程隧道**、**常驻 PowerShell / Python 热池 + .NET 10 原生 Win32/OCR/FlaUI UIA3 引擎**、**SQLite WAL 统一审计（`hub-audit.sqlite`）与 `sqlite-vec` 跨会话语义记忆**、**一键预设生态**（`dbhub` / `everything` / `omniparser` / `playwright` / `serena` / `context7`）以及**原生 WebView2 灵动岛（今日 / 24h / 30天持久化遥测）与右侧折叠遥测控制台**：
 
 - **像本机编程助手一样写代码、改完不怕翻车**：批量读文件、查代码结构、搜全项目、一次改多个文件；改完自动跑检查，一旦报错**自动恢复原状**，还支持在控制台点一下按钮整批回滚。
 - **一句顶十句，省时间也省对话额度**：支持**多步连跑**（一次指令连做「搜文件 → 读代码 → 改代码 → 跑测试」），减少公网来回等待；自带**不会断线的中文交互终端**（PowerShell / Bash / Python / Node），变量和上下文跨轮保留，彻底告别中文乱码。

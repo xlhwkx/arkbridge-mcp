@@ -56,7 +56,10 @@ const ALWAYS_WRITE_TOOLS = new Set([
   "desktop_type_text",
   "desktop_hotkey",
   "desktop_scroll",
-  "render_artifact"
+  "render_artifact",
+  "fs_edit",
+  "desktop_act",
+  "memory_write"
 ]);
 
 const ALWAYS_SHELL_TOOLS = new Set([
@@ -67,7 +70,9 @@ const ALWAYS_SHELL_TOOLS = new Set([
   "dispatch_antigravity",
   "dispatch_gemini_cli",
   "project_diagnostics",
-  "git_action"
+  "git_action",
+  "exec_run",
+  "agent_dispatch"
 ]);
 
 const MUTATING_FS_ACTIONS = new Set(["mkdir", "move", "copy", "delete", "restore_backup", "restore_checkpoint"]);

@@ -24,7 +24,15 @@ import {
 } from "./security-core.mjs";
 import { createOAuth2Manager } from "./oauth2.mjs";
 import { startAdminConsole } from "./admin-console.mjs";
-import { ALL_TOOL_GROUP_NAMES, PROGRESSIVE_CORE_TOOLS, normalizeToolGroups, isToolEnabledForGroups, getToolGroup } from "./tools/tool-groups.mjs";
+import {
+  ALL_TOOL_GROUP_NAMES,
+  PROGRESSIVE_CORE_TOOLS,
+  CQRS_FACADE_TOOLS,
+  CQRS_WRAPPER_ONLY_TOOLS,
+  normalizeToolGroups,
+  isToolEnabledForGroups,
+  getToolGroup
+} from "./tools/tool-groups.mjs";
 import { registerCoreFsGitTools, readTailLinesSafe } from "./tools/core-fs-git-tools.mjs";
 import { registerDesktopTools } from "./tools/desktop-tools.mjs";
 import { registerBrowserTools } from "./tools/browser-tools.mjs";
@@ -33,9 +41,13 @@ import { registerAgentTaskTools } from "./tools/agent-task-tools.mjs";
 import { registerPipelineTools } from "./tools/pipeline-tools.mjs";
 import { registerTerminalTools } from "./tools/terminal-tools.mjs";
 import { registerPowerTools } from "./tools/power-tools.mjs";
+import { registerCqrsFacadeTools } from "./tools/cqrs-facades.mjs";
 import { execFileAsync, execPowershellAsync, killProcessTreeBestEffort } from "./lib/exec-utils.mjs";
 import { createTerminalSessionManager } from "./lib/terminal-sessions.mjs";
 import { suggestClosestTools, applyCorsHeaders } from "./core/policy-utils.mjs";
+import { createMcpServerPool } from "./core/mcp-server-pool.mjs";
+import { attachDomainServices } from "./core/service-container.mjs";
+import { createSqliteAuditStore } from "./core/sqlite-audit-store.mjs";
 import {
   IS_WIN, DEVTOOLS_CONFIG_KEYS, maskSecretPath, resolveEffectiveAuthMode,
   timingSafeEqualStr, deriveOAuthClientBucketId, createAuthRateLimiter,
@@ -49,7 +61,7 @@ import { createTaskEngine, createLiveTelemetry, isPidAlive, estimateTextTokens, 
 import { createTunnelSupervisor } from "./core/tunnel-supervisor.mjs";
 
 const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
-let HUB_VERSION = "5.3.0";
+let HUB_VERSION = "6.0.0";
 try {
   const pkgJson = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8").replace(/^\uFEFF/, ""));
   if (pkgJson?.version) HUB_VERSION = String(pkgJson.version);
@@ -190,6 +202,7 @@ const configStore = createConfigStore({
   localAppData: LOCAL_APPDATA,
   onConfigChanged: (nextCfg, prevCfg) => {
     toolsListCache.clear();
+    mcpServerPool?.invalidateAll?.();
     reconfigureBridgesFromConfig(nextCfg, prevCfg);
   },
   onPolicyUpdated: (cfg) => {
@@ -220,7 +233,21 @@ const {
   assertPathNotSensitiveSafe, isSensitivePathSafe, checkSensitiveParentSafe
 } = configStore;
 
-const auditLogger = createAuditLogger({ dataDir: DATA_DIR, getSecretShieldEnabled: () => config.secretShield !== false });
+const mcpServerPool = createMcpServerPool({ maxBuckets: 16, maxIdlePerBucket: 4 });
+const sqliteAuditStore = createSqliteAuditStore({ dataDir: DATA_DIR });
+const rawAuditLogger = createAuditLogger({ dataDir: DATA_DIR, getSecretShieldEnabled: () => config.secretShield !== false });
+const auditLogger = {
+  ...rawAuditLogger,
+  log: (tool, detail, meta) => {
+    const res = rawAuditLogger.log(tool, detail, meta);
+    try {
+      const shield = config.secretShield !== false;
+      const safeDetail = redactSecrets(typeof detail === "string" ? detail : JSON.stringify(detail ?? {}), { enabled: shield }).text;
+      sqliteAuditStore.record(tool, safeDetail, meta);
+    } catch {}
+    return res;
+  }
+};
 const fileReceipts = createFileReceiptLedger({ dataDir: DATA_DIR });
 const checkpointStore = createCheckpointStore({ dataDir: DATA_DIR });
 mcpHub = createMcpHubManager({
@@ -394,7 +421,8 @@ const READ_ONLY_ANNOTATION_TOOLS = new Set([
   "get_task_status", "list_tasks",
   "desktop_list_windows", "desktop_get_window_state", "desktop_get_desktop_state",
   "everything_search", "repo_pack", "media_transcribe",
-  "local_skills", "read_document", "data_query", "code_graph", "doc_search"
+  "local_skills", "read_document", "data_query", "code_graph", "doc_search",
+  "fs_read", "fs_search", "code_intel", "desktop_observe", "task_query", "memory_recall"
 ]);
 const NON_DESTRUCTIVE_MIXED_TOOLS = new Set([
   "run_checks", "project_diagnostics", "local_memory", "mcp_hub", "web_fetch",
@@ -621,6 +649,8 @@ function createMcpServer(requestContext = {}) {
     }
   };
 
+  attachDomainServices(toolCtx);
+
   registerCoreFsGitTools(server, toolCtx);
   registerDesktopTools(server, toolCtx);
   registerBrowserTools(server, toolCtx);
@@ -629,6 +659,7 @@ function createMcpServer(requestContext = {}) {
   registerPipelineTools(server, toolCtx);
   registerTerminalTools(server, toolCtx);
   registerPowerTools(server, toolCtx);
+  registerCqrsFacadeTools(server, toolCtx);
 
   const handlers = server.server?._requestHandlers;
   if (!(handlers instanceof Map)) {
@@ -640,7 +671,10 @@ function createMcpServer(requestContext = {}) {
   const origList = handlers.get("tools/list");
   if (typeof origList === "function") {
     handlers.set("tools/list", async (request, extra) => {
-      const exposureMode = String(requestPolicyOverrides.exposureMode || config.exposureMode || "full").trim().toLowerCase() === "progressive" ? "progressive" : "full";
+      const rawExp = String(requestPolicyOverrides.exposureMode || config.exposureMode || "").trim().toLowerCase();
+      const exposureMode = (rawExp === "cqrs" || rawExp === "progressive" || rawExp === "full")
+        ? rawExp
+        : (IS_STDIO_MODE ? "full" : "cqrs");
       const cacheKey = `${configStore.getPolicyEpoch()}|${groupsKey}|${explicitToolsKey}|${exposureMode}|${getExtToolsSignature()}`;
       const cached = toolsListCache.get(cacheKey);
       if (cached) {
@@ -653,10 +687,16 @@ function createMcpServer(requestContext = {}) {
         return cached;
       }
       const rawRes = await origList(request, extra);
-      const filteredTools = exposureMode === "progressive"
-        ? (rawRes?.tools || []).filter((t) => PROGRESSIVE_CORE_TOOLS.has(t?.name))
-        : (rawRes?.tools || []);
-      const res = exposureMode === "progressive" ? { ...rawRes, tools: filteredTools } : rawRes;
+      const allTools = rawRes?.tools || [];
+      let filteredTools;
+      if (exposureMode === "cqrs") {
+        filteredTools = allTools.filter((t) => CQRS_FACADE_TOOLS.has(t?.name) || String(t?.name || "").startsWith("mcp_ext_"));
+      } else if (exposureMode === "progressive") {
+        filteredTools = allTools.filter((t) => PROGRESSIVE_CORE_TOOLS.has(t?.name) || String(t?.name || "").startsWith("mcp_ext_"));
+      } else {
+        filteredTools = allTools.filter((t) => !CQRS_WRAPPER_ONLY_TOOLS.has(t?.name));
+      }
+      const res = { ...rawRes, tools: filteredTools };
       for (const t of res?.tools || []) {
         if (t?.inputSchema && typeof t.inputSchema === "object") delete t.inputSchema.$schema;
         if (t?.name && !t.annotations) {
@@ -732,12 +772,15 @@ function createMcpServer(requestContext = {}) {
     if (lockSlot) telemetry.emitLiveEvent("locks_update", { activeLocks: resourceLocker.getLocks() });
 
     const callId = `c_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
-    const argsSummary = telemetry.summarizeLiveArgs(toolName, toolArgs);
+    const isInternalFacadeDelegation = Boolean(extra?.__hubInternal && !extra?.__hubCodeMode);
+    const argsSummary = isInternalFacadeDelegation ? "" : telemetry.summarizeLiveArgs(toolName, toolArgs);
     const callCtx = {
       toolName, detail: null, clientId: requestClientId, principal: requestPrincipal, callId,
       allowedRoots: Array.isArray(requestPolicyOverrides.allowedRoots) ? requestPolicyOverrides.allowedRoots : null
     };
-    telemetry.recordCallStart({ callId, clientId: requestClientId, principal: requestPrincipal, toolName, argsSummary, startedMs: t0 });
+    if (!isInternalFacadeDelegation) {
+      telemetry.recordCallStart({ callId, clientId: requestClientId, principal: requestPrincipal, toolName, argsSummary, startedMs: t0 });
+    }
     let rawRes;
     try {
       rawRes = typeof origCall !== "function"
@@ -745,10 +788,12 @@ function createMcpServer(requestContext = {}) {
         : await mcpCallContext.run(callCtx, () => origCall(request, extra));
     } catch (err) {
       const durationMs = Date.now() - t0;
-      const errMsg = String(err?.message || err).slice(0, 160);
-      const errTok = estimateMcpCallTokens(toolName, toolArgs, null);
-      telemetry.recordCallEnd({ callId, clientId: requestClientId, principal: requestPrincipal, toolName, argsSummary, ok: false, durationMs, errorSummary: errMsg, resultSummary: "", inTokens: errTok.inTokens, outTokens: 0, savedTokens: 0, imageCount: 0 });
-      auditLogger.log(toolName, callCtx.detail ?? { argKeys: Object.keys(toolArgs).slice(0, 12), error: String(err?.message || err).slice(0, 300) }, { ok: false, durationMs, redactedCount: 0, principal: requestPrincipal });
+      if (!isInternalFacadeDelegation) {
+        const errMsg = String(err?.message || err).slice(0, 160);
+        const errTok = estimateMcpCallTokens(toolName, toolArgs, null);
+        telemetry.recordCallEnd({ callId, clientId: requestClientId, principal: requestPrincipal, toolName, argsSummary, ok: false, durationMs, errorSummary: errMsg, resultSummary: "", inTokens: errTok.inTokens, outTokens: 0, savedTokens: 0, imageCount: 0 });
+        auditLogger.log(toolName, callCtx.detail ?? { argKeys: Object.keys(toolArgs).slice(0, 12), error: String(err?.message || err).slice(0, 300) }, { ok: false, durationMs, redactedCount: 0, principal: requestPrincipal });
+      }
       throw err;
     } finally {
       lockLease.release();
@@ -759,25 +804,27 @@ function createMcpServer(requestContext = {}) {
     const { result, redactedCount } = redactMcpToolResult(rawRes, { enabled: shieldOn });
     const durationMs = Date.now() - t0;
     const callOk = !result?.isError;
-    const firstLine = extractFirstNonEmptyLine(result, 160);
-    const tok = estimateMcpCallTokens(toolName, toolArgs, result);
-    telemetry.recordCallEnd({
-      callId,
-      clientId: requestClientId,
-      principal: requestPrincipal,
-      toolName,
-      argsSummary,
-      ok: callOk,
-      durationMs,
-      redactedCount,
-      errorSummary: callOk ? "" : firstLine,
-      resultSummary: callOk ? firstLine : "",
-      inTokens: tok.inTokens,
-      outTokens: tok.outTokens,
-      savedTokens: tok.savedTokens,
-      imageCount: tok.imageCount
-    });
-    auditLogger.log(toolName, callCtx.detail ?? { argKeys: Object.keys(toolArgs).slice(0, 12) }, { ok: callOk, durationMs, redactedCount, principal: requestPrincipal });
+    if (!isInternalFacadeDelegation) {
+      const firstLine = extractFirstNonEmptyLine(result, 160);
+      const tok = estimateMcpCallTokens(toolName, toolArgs, result);
+      telemetry.recordCallEnd({
+        callId,
+        clientId: requestClientId,
+        principal: requestPrincipal,
+        toolName,
+        argsSummary,
+        ok: callOk,
+        durationMs,
+        redactedCount,
+        errorSummary: callOk ? "" : firstLine,
+        resultSummary: callOk ? firstLine : "",
+        inTokens: tok.inTokens,
+        outTokens: tok.outTokens,
+        savedTokens: tok.savedTokens,
+        imageCount: tok.imageCount
+      });
+      auditLogger.log(toolName, callCtx.detail ?? { argKeys: Object.keys(toolArgs).slice(0, 12) }, { ok: callOk, durationMs, redactedCount, principal: requestPrincipal });
+    }
 
     collapseTextBlocks(result);
 
@@ -886,6 +933,9 @@ const httpServer = http.createServer(async (req, res) => {
       securityProfile: config.securityProfile || "power", pauseWrites: Boolean(config.pauseWrites),
       enabledToolGroups: normalizeToolGroups(config.enabledToolGroups) || ALL_TOOL_GROUP_NAMES,
       win32DesktopFallback: canUseWin32DesktopFallback(),
+      exposureMode: String(config.exposureMode || "cqrs").trim().toLowerCase() || "cqrs",
+      mcpPool: mcpServerPool.getStats(),
+      sqliteAudit: sqliteAuditStore.getStats(),
       tunnel: tunnelSupervisor.getStatus(),
       sharedMemorySync: config.sharedMemorySync !== false, activeLocks: resourceLocker.getLocks(),
       adminPort: config.disableAdminConsole ? null : (config.adminPort || (mcpPort + 1))
@@ -971,13 +1021,27 @@ const httpServer = http.createServer(async (req, res) => {
     }
     attachMcpResponseCompression(req, res);
 
-    const server = createMcpServer({ principal: requestPrincipal, clientId: requestClientId, policyOverrides: requestPolicyOverrides });
+    const lease = mcpServerPool.acquire({
+      epochKey: `${configStore.getPolicyEpoch()}|${getExtToolsSignature()}`,
+      poolKey: `${requestClientId}|${requestPrincipal}|${JSON.stringify(requestPolicyOverrides)}`,
+      createServer: () => createMcpServer({ principal: requestPrincipal, clientId: requestClientId, policyOverrides: requestPolicyOverrides })
+    });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-    res.on("close", () => { transport.close().catch(() => {}); server.close().catch(() => {}); });
+    let leaseCleaned = false;
+    const cleanupLease = (discard = false) => {
+      if (leaseCleaned) return;
+      leaseCleaned = true;
+      Promise.resolve()
+        .then(() => transport.close())
+        .catch(() => {})
+        .finally(() => lease.release({ discard }));
+    };
+    res.on("close", () => cleanupLease(false));
     try {
-      await server.connect(transport);
+      await lease.server.connect(transport);
       await transport.handleRequest(req, res, parsed.body);
     } catch (err) {
+      cleanupLease(true);
       audit("http_error", err?.message || String(err), { ok: false });
       if (!res.headersSent) { res.writeHead(500, { "Content-Type": "application/json" }); res.end(JSON.stringify({ error: "Internal MCP transport error" })); }
     }
@@ -1075,7 +1139,8 @@ process.on("uncaughtException", (err) => {
     Promise.resolve().then(() => shellPool.close()),
     Promise.resolve().then(() => pythonPool.close()),
     Promise.resolve().then(() => closeWin32DesktopWorker()),
-    Promise.resolve().then(() => closeDevtoolsBridge())
+    Promise.resolve().then(() => closeDevtoolsBridge()),
+    Promise.resolve().then(() => sqliteAuditStore.close())
   ]);
   const exitTimer = setTimeout(() => process.exit(1), 450);
   if (typeof exitTimer.unref === "function") exitTimer.unref();
@@ -1203,7 +1268,8 @@ function gracefulShutdown(exitCode = 0) {
     Promise.resolve().then(() => shellPool.close()),
     Promise.resolve().then(() => pythonPool.close()),
     Promise.resolve().then(() => closeWin32DesktopWorker()),
-    Promise.resolve().then(() => closeDevtoolsBridge())
+    Promise.resolve().then(() => closeDevtoolsBridge()),
+    Promise.resolve().then(() => sqliteAuditStore.close())
   ]);
   const timer = setTimeout(() => process.exit(exitCode), 2000);
   if (typeof timer.unref === "function") timer.unref();

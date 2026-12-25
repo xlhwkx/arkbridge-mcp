@@ -139,5 +139,5 @@ test("v5.1.0 fixed-size multi-scene pill CSS/JS & locked non-morphing Program.cs
   assert.ok(srv.includes('recordPulse'), "server.mjs must wire recordPulse for MCP sync events & /api/pulse");
 
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "hub", "package.json"), "utf8"));
-  assert.match(pkg.version, /^5\.\d+\.\d+/);
+  assert.match(pkg.version, /^[5-9]\.\d+\.\d+/);
 });

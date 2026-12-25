@@ -82,8 +82,9 @@ const BROWSER_DEVTOOLS_SCHEMA = {
     "take_heapsnapshot",
     "set_logpoints",
     "screencast_start",
-    "screencast_stop"
-  ]).describe("chrome-devtools-mcp action"),
+    "screencast_stop",
+    "ask_user"
+  ]).describe("chrome-devtools-mcp action (or ask_user for human 2FA/login handoff)"),
   args: z.record(z.any()).optional().default({}).describe("Action arguments"),
   reconnect: z.boolean().optional().default(false).describe("Re-probe/re-attach DevTools bridge first"),
   browserUrl: z.string().optional().describe("Loopback Chrome remote debugging URL override when reconnect=true")
@@ -113,7 +114,15 @@ export function registerBrowserTools(server, ctx) {
     "browser_devtools",
     "Chrome DevTools automation (33 actions). Auto-attaches to local Chrome CDP (9222) or launches isolated profile.",
     BROWSER_DEVTOOLS_SCHEMA,
-    async ({ action, args, reconnect, browserUrl }) => {
+    async ({ action, args, reconnect, browserUrl }, extra) => {
+      if (action === "ask_user") {
+        return await ctx.invokeInternalTool("browser_ask_user", {
+          reason: String(args?.reason || args?.message || "Manual browser action required"),
+          instructions: String(args?.instructions || ""),
+          url: String(args?.url || ""),
+          waitSec: typeof args?.waitSec === "number" ? args.waitSec : 0
+        }, extra);
+      }
       audit("browser_devtools", { action, reconnect, ...(browserUrl ? { browserUrl } : {}) });
       if (browserUrl && !isLoopbackHttpUrl(browserUrl)) {
         return {

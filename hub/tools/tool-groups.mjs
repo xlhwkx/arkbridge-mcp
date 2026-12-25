@@ -100,6 +100,56 @@ export const PROGRESSIVE_CORE_TOOLS = new Set([
   "mcp_hub"
 ]);
 
+// v6.0.0 CQRS 22-Tool Domain Facade Set (12 Read-Only + 1 Mixed + 9 Write/Exec)
+export const CQRS_FACADE_TOOLS = new Set([
+  // core (7)
+  "fs_read",
+  "fs_search",
+  "code_intel",
+  "repo_pack",
+  "data_query",
+  "fs_edit",
+  "fs_manage",
+  // git (2)
+  "git_inspect",
+  "git_action",
+  // exec (3)
+  "system_inspect",
+  "exec_run",
+  "code_mode",
+  // desktop (2)
+  "desktop_observe",
+  "desktop_act",
+  // browser (1)
+  "browser_devtools",
+  // agents (2)
+  "task_query",
+  "agent_dispatch",
+  // memory (2)
+  "memory_recall",
+  "memory_write",
+  // media & mcp_hub (3)
+  "media_transcribe",
+  "local_skills",
+  "mcp_hub"
+]);
+
+export const CQRS_WRAPPER_TO_GROUP = Object.freeze({
+  fs_read: "core",
+  fs_search: "core",
+  code_intel: "core",
+  fs_edit: "core",
+  exec_run: "exec",
+  desktop_observe: "desktop",
+  desktop_act: "desktop",
+  task_query: "agents",
+  agent_dispatch: "agents",
+  memory_recall: "memory",
+  memory_write: "memory"
+});
+
+export const CQRS_WRAPPER_ONLY_TOOLS = new Set(Object.keys(CQRS_WRAPPER_TO_GROUP));
+
 export const ALL_TOOL_GROUP_NAMES = Object.keys(TOOL_GROUPS);
 
 const TOOL_TO_GROUP = new Map();
@@ -117,6 +167,7 @@ export function normalizeToolGroups(groups) {
 export function getToolGroup(toolName) {
   const name = String(toolName || "");
   if (name.startsWith("mcp_ext_")) return "mcp_hub";
+  if (Object.prototype.hasOwnProperty.call(CQRS_WRAPPER_TO_GROUP, name)) return CQRS_WRAPPER_TO_GROUP[name];
   return TOOL_TO_GROUP.get(name) || null;
 }
 

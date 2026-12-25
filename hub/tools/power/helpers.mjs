@@ -5,7 +5,12 @@ import path from "node:path";
 import { z } from "zod";
 
 export const CODE_MODE_SCHEMA = {
-  code: z.string().min(1).max(32000).describe("Async JS function body using hub.call(tool, args), hub.parallel([{tool, args}], concurrency), hub.mcp(server, tool, args), hub.tools(). Return final distilled result."),
+  code: z.string().min(1).max(32000).optional().describe("Async JS function body using hub.call(tool, args), hub.parallel([{tool, args}], concurrency), hub.mcp(server, tool, args), hub.tools(). Return final distilled result."),
+  steps: z.array(z.object({
+    tool: z.string(),
+    args: z.record(z.string(), z.any()).optional()
+  })).max(15).optional().describe("Optional declarative pipeline steps (runs run_pipeline DAG when code is omitted)"),
+  stopOnError: z.boolean().optional(),
   maxCalls: z.number().int().min(1).max(50).optional().default(25),
   timeoutSec: z.number().int().min(5).max(55).optional().default(25),
   maxOutputChars: z.number().int().min(2000).max(32000).optional().default(20000)

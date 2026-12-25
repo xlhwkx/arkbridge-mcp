@@ -157,6 +157,7 @@ const VALID_ORIGIN_RE = /^(?:https?:\/\/(?:[a-z0-9.-]+|\[[0-9a-f:]+\])(?::\d+)?|
 const VALID_AUTH_MODES = new Set(["legacy", "oauth2", "dual"]);
 const VALID_TUNNEL_MODES = new Set(["", "none", "local", "tailscale-funnel", "cloudflare-quick", "cloudflare-named", "ngrok"]);
 const VALID_SECURITY_PROFILES = new Set(["power", "standard", "readonly"]);
+const VALID_EXPOSURE_MODES = new Set(["", "cqrs", "progressive", "full"]);
 const VALID_AUTO_OPEN_STUDIO = new Set(["", "on-client", "on-activity", "on-start", "off"]);
 const VALID_STUDIO_WINDOW_MODE = new Set(["", "app", "browser"]);
 const VALID_MCP_TRANSPORTS = new Set(["stdio", "streamable-http"]);
@@ -264,6 +265,13 @@ export function validatePolicyPatch(patch = {}, currentConfig = {}) {
     const sp = typeof patch.securityProfile === "string" ? patch.securityProfile.trim().toLowerCase() : "";
     if (!VALID_SECURITY_PROFILES.has(sp)) {
       errors.push(`Invalid securityProfile "${String(patch.securityProfile)}": must be one of power, standard, readonly.`);
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(patch, "exposureMode")) {
+    const em = typeof patch.exposureMode === "string" ? patch.exposureMode.trim().toLowerCase() : "__invalid__";
+    if (!VALID_EXPOSURE_MODES.has(em)) {
+      errors.push(`Invalid exposureMode "${String(patch.exposureMode)}": must be one of cqrs, progressive, full.`);
     }
   }
 

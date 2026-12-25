@@ -340,7 +340,7 @@ const GREP_SEARCH_SCHEMA = {
 
 const GIT_INSPECT_SCHEMA = {
   repoDir: z.string().describe("Absolute git repo path"),
-  mode: z.enum(["status", "diff_stat", "diff", "log"]).optional().default("status"),
+  mode: z.enum(["status", "diff_stat", "diff", "log", "bootstrap"]).optional().default("status"),
   filePath: z.string().optional().describe("Relative file path for mode='diff'"),
   limit: z.number().int().min(1).max(50).optional().default(10)
 };
@@ -1039,6 +1039,9 @@ export function registerCoreFsGitTools(server, ctx) {
     "Read-only git inspection (status, diff_stat, diff, log).",
     GIT_INSPECT_SCHEMA,
     async ({ repoDir, mode, filePath, limit }, extra) => {
+      if (mode === "bootstrap") {
+        return await ctx.invokeInternalTool("project_bootstrap", { rootDir: repoDir }, extra);
+      }
       const resolved = resolvePathSafe(repoDir);
       const normGitCmp = (p) => (IS_WIN ? p.toLowerCase() : p);
       let realRepo = resolved;

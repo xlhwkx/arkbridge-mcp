@@ -107,7 +107,13 @@ export function registerCodeModeTool(server, { audit, redact, recordCallProgress
     "code_mode",
     "Run a short async JS script in a QuickJS WebAssembly sandbox (with node:vm fallback) to programmatically call, loop, branch, filter, and compose Hub tools (hub.call/hub.parallel/hub.mcp/hub.tools) in ONE MCP round-trip, returning only distilled output.",
     CODE_MODE_SCHEMA,
-    async ({ code, maxCalls, timeoutSec, maxOutputChars }, extra) => {
+    async ({ code, steps, stopOnError, maxCalls, timeoutSec, maxOutputChars }, extra) => {
+      if ((!code || !String(code).trim()) && Array.isArray(steps) && steps.length > 0) {
+        return await invokeInternalTool("run_pipeline", { steps, stopOnError }, extra);
+      }
+      if (!code || !String(code).trim()) {
+        return { content: [{ type: "text", text: "[code_mode error] Provide either 'code' (async JS body) or 'steps' (pipeline array)." }], isError: true };
+      }
       audit("code_mode", { codeLen: code.length, maxCalls, timeoutSec });
       if (extra?.__hubCodeMode) {
         return { content: [{ type: "text", text: "[code_mode error] Recursive code_mode invocation is forbidden." }], isError: true };

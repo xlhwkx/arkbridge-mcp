@@ -110,7 +110,7 @@ const FS_MANAGE_SCHEMA = {
 };
 
 const MCP_HUB_SCHEMA = {
-  action: z.enum(["list_servers", "list_namespaces", "scan", "search", "call", "reconnect"]).default("list_servers"),
+  action: z.enum(["list_servers", "list_namespaces", "scan", "search", "call", "reconnect", "hub_tools"]).default("list_servers"),
   query: z.string().optional().describe("Keywords to search tools for action='search'"),
   server: z.string().optional().describe("External MCP server ID"),
   tool: z.string().optional().describe("Tool name for action='call'"),
@@ -408,7 +408,15 @@ export function registerSystemTools(server, ctx) {
     "mcp_hub",
     "Manage & invoke external MCP servers (e.g. Magpie 185+ tools) on demand via list_servers, list_namespaces, search, call, reconnect, scan.",
     MCP_HUB_SCHEMA,
-    async ({ action, query, server: srvId, tool, arguments: toolArgs, includeSchema, limit }) => {
+    async ({ action, query, server: srvId, tool, arguments: toolArgs, includeSchema, limit }, extra) => {
+      if (action === "hub_tools") {
+        return await ctx.invokeInternalTool("tool_router", {
+          action: tool ? "describe" : (query ? "search" : "list_groups"),
+          tool,
+          query,
+          limit
+        }, extra);
+      }
       audit("mcp_hub", { action, server: srvId || null, tool: tool || null, query: query?.slice(0, 60) });
       try {
         if (action === "list_servers") {
