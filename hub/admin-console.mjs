@@ -29,15 +29,17 @@ let uiBundle = null;
 const loadUiBundle = () => uiBundle || (uiBundle = {
   html: fs.readFileSync(path.join(UI_DIR, "index.html"), "utf8"),
   css: fs.readFileSync(path.join(UI_DIR, "styles.css"), "utf8"),
+  icons: fs.readFileSync(path.join(UI_DIR, "icons.js"), "utf8"),
+  charts: fs.readFileSync(path.join(UI_DIR, "charts.js"), "utf8"),
   js: fs.readFileSync(path.join(UI_DIR, "app.js"), "utf8"),
   favicon: fs.existsSync(path.join(UI_DIR, "app.ico")) ? fs.readFileSync(path.join(UI_DIR, "app.ico")) : null
 });
 
 function renderHtml(csrfToken, nonce) {
-  const { html, css, js } = loadUiBundle();
+  const { html, css, icons, charts, js } = loadUiBundle();
   return html
     .replace("<!--__STYLES__-->", () => `<style nonce="${nonce}">\n${css}\n</style>`)
-    .replace("<!--__SCRIPT__-->", () => `<script nonce="${nonce}">\nconst CSRF = ${JSON.stringify(csrfToken)};\n${js}\n</script>`);
+    .replace("<!--__SCRIPT__-->", () => `<script nonce="${nonce}">\nconst CSRF = ${JSON.stringify(csrfToken)};\n${icons}\n${charts}\n${js}\n</script>`);
 }
 
 const pickEnum = (v, list, fb) => { const n = String(v || "").trim().toLowerCase(); return list.includes(n) ? n : fb; };

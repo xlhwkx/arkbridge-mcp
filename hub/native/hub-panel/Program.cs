@@ -95,6 +95,8 @@ internal sealed class HubPanelForm : Form
     private const uint VkH = 0x48;
     private const int WmHotkey = 0x0312;
     private const int WmSizing = 0x0214;
+    private const int WmNcLButtonDown = 0x00A1;
+    private const int HtLeft = 10;
     private const int HotkeyId = 0x4848;
     private const uint SwpNoZOrder = 0x0004;
     private const uint SwpNoActivate = 0x0010;
@@ -137,8 +139,15 @@ internal sealed class HubPanelForm : Form
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool DestroyIcon(IntPtr hIcon);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool ReleaseCapture();
+
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
     private readonly string _targetUrl;
     private readonly uint _wmShow;
+    private readonly Panel _resizeGrip;
     private readonly WebView2 _webView;
     private readonly NotifyIcon _trayIcon;
     private readonly ContextMenuStrip _trayMenu;
@@ -153,7 +162,8 @@ internal sealed class HubPanelForm : Form
     private bool _hoverOpenEnabled;
     private bool _isExpanded = true;
     private bool _allowRealExit;
-    private bool _isDark;
+    private bool _isDark = true;
+    private bool _gripHovered;
     private bool _themeOverridden;
     private bool _showingErrorPage;
     private bool _webViewReady;
@@ -178,14 +188,14 @@ internal sealed class HubPanelForm : Form
     {
         _targetUrl = targetUrl;
         _wmShow = wmShow;
-        _isDark = DetectSystemDarkMode();
+        _isDark = true;
 
         PanelSettings saved = LoadSettings();
         _expandedWidthDip = Math.Clamp(saved.WidthDip, MinExpandedWidthDip, MaxExpandedWidthDip);
         _hoverOpenEnabled = saved.HoverOpen;
 
         AutoScaleMode = AutoScaleMode.None;
-        FormBorderStyle = FormBorderStyle.Sizable;
+        FormBorderStyle = FormBorderStyle.None;
         MaximizeBox = false;
         MinimizeBox = false;
         StartPosition = FormStartPosition.Manual;
@@ -203,12 +213,36 @@ internal sealed class HubPanelForm : Form
         Size = new Size(initialW, wa.Height);
         Location = new Point(Math.Max(wa.Left, wa.Right - initialW), wa.Top);
 
+        _resizeGrip = new Panel
+        {
+            Dock = DockStyle.Left,
+            Width = Math.Max(4, ScaleDip(4)),
+            Cursor = Cursors.SizeWE,
+            BackColor = GetSurfaceColor(_isDark)
+        };
+        _resizeGrip.Paint += (_, pe) =>
+        {
+            using var b = new SolidBrush(GetGripColor(_isDark, _gripHovered));
+            pe.Graphics.FillRectangle(b, 0, 0, _gripHovered ? 2 : 1, _resizeGrip.Height);
+        };
+        _resizeGrip.MouseEnter += (_, _) => { _gripHovered = true; _resizeGrip.Invalidate(); };
+        _resizeGrip.MouseLeave += (_, _) => { _gripHovered = false; _resizeGrip.Invalidate(); };
+        _resizeGrip.MouseDown += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Left && IsHandleCreated)
+            {
+                ReleaseCapture();
+                SendMessage(Handle, WmNcLButtonDown, new IntPtr(HtLeft), IntPtr.Zero);
+            }
+        };
+
         _webView = new WebView2
         {
             Dock = DockStyle.Fill,
             DefaultBackgroundColor = GetSurfaceColor(_isDark)
         };
         Controls.Add(_webView);
+        Controls.Add(_resizeGrip);
 
         _retryTimer = new System.Windows.Forms.Timer { Interval = 2000 };
         _retryTimer.Tick += (_, _) => RetryNavigation();
@@ -656,6 +690,8 @@ internal sealed class HubPanelForm : Form
         Color bg = GetSurfaceColor(dark);
         BackColor = bg;
         _webView.DefaultBackgroundColor = bg;
+        _resizeGrip.BackColor = bg;
+        _resizeGrip.Invalidate();
         ApplyDarkTitleBar(dark);
         _edgeHandle.SetTheme(dark);
     }
@@ -801,7 +837,7 @@ internal sealed class HubPanelForm : Form
         if (IsDisposed) return;
         string cleanTool = toolName.Length > 26 ? toolName[..26] : toolName;
         string winTitle = activeCount > 0
-            ? (string.IsNullOrEmpty(cleanTool) ? $"⚡ 执行中 ({activeCount}) — Local Master Hub" : $"⚡ 执行中 ({activeCount}) · {cleanTool} — Local Master Hub")
+            ? (string.IsNullOrEmpty(cleanTool) ? $"执行中 ({activeCount}) — Local Master Hub" : $"执行中 ({activeCount}) · {cleanTool} — Local Master Hub")
             : (totalCalls > 0 ? $"Local Master Hub · 就绪 ({totalCalls} 次)" : "Local Master Hub");
         if (Text != winTitle) Text = winTitle;
 
@@ -879,7 +915,12 @@ internal sealed class HubPanelForm : Form
     }
 
     private static Color GetSurfaceColor(bool dark) =>
-        dark ? Color.FromArgb(24, 24, 28) : Color.FromArgb(244, 244, 246);
+        dark ? Color.FromArgb(14, 16, 21) : Color.FromArgb(243, 244, 248);
+
+    private static Color GetGripColor(bool dark, bool hovered) =>
+        hovered
+            ? Color.FromArgb(99, 102, 241)
+            : (dark ? Color.FromArgb(37, 40, 54) : Color.FromArgb(222, 224, 232));
 
     private static bool DetectSystemDarkMode()
     {

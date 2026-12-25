@@ -1502,9 +1502,11 @@ export function createLiveTelemetry({
   const inFlightCalls = new Map();
   const recentActivity = [];
   const speedRing = [];
+  const toolStats = new Map();
   const liveEventListeners = new Set();
   const MAX_RECENT_ACTIVITY = 60;
-  const MAX_SPEED_RING = 60;
+  const MAX_SPEED_RING = 120;
+  const MAX_TOOL_STATS = 64;
   let totalCalls = 0;
   let errCount = 0;
 
@@ -1526,8 +1528,31 @@ export function createLiveTelemetry({
 
   function getSpeedStats() {
     const n = speedRing.length;
+    const buckets = [
+      { label: "<50ms", count: 0 },
+      { label: "50-200ms", count: 0 },
+      { label: "0.2-1s", count: 0 },
+      { label: ">1s", count: 0 }
+    ];
+    for (const x of speedRing) {
+      if (x.ms < 50) buckets[0].count += 1;
+      else if (x.ms < 200) buckets[1].count += 1;
+      else if (x.ms < 1000) buckets[2].count += 1;
+      else buckets[3].count += 1;
+    }
+    const toolBreakdown = [...toolStats.entries()]
+      .map(([tool, st]) => ({
+        tool,
+        count: st.count,
+        errCount: st.errCount,
+        avgMs: st.count > 0 ? Math.round(st.totalMs / st.count) : 0,
+        maxMs: st.maxMs,
+        lastMs: st.lastMs
+      }))
+      .sort((a, b) => (b.count - a.count) || (b.avgMs - a.avgMs))
+      .slice(0, 8);
     if (n === 0) {
-      return { totalCalls, errCount, lastMs: 0, p50Ms: 0, p95Ms: 0, recentMs: [] };
+      return { totalCalls, errCount, lastMs: 0, p50Ms: 0, p95Ms: 0, recentMs: [], toolBreakdown, buckets };
     }
     const sorted = speedRing.map((x) => x.ms).sort((a, b) => a - b);
     const p50Ms = sorted[Math.floor((n - 1) * 0.5)];
@@ -1539,7 +1564,9 @@ export function createLiveTelemetry({
       lastMs,
       p50Ms,
       p95Ms,
-      recentMs: speedRing.slice(-24)
+      recentMs: speedRing.slice(-48),
+      toolBreakdown,
+      buckets
     };
   }
 
@@ -1659,6 +1686,27 @@ export function createLiveTelemetry({
     speedRing.push({ ts, tool: toolName, ms, ok: isOk });
     if (speedRing.length > MAX_SPEED_RING) speedRing.shift();
 
+    if (toolName) {
+      let tsEntry = toolStats.get(toolName);
+      if (!tsEntry) {
+        if (toolStats.size >= MAX_TOOL_STATS) {
+          let evictKey = null;
+          let minCount = Infinity;
+          for (const [k, v] of toolStats.entries()) {
+            if (v.count < minCount) { minCount = v.count; evictKey = k; }
+          }
+          if (evictKey !== null) toolStats.delete(evictKey);
+        }
+        tsEntry = { count: 0, errCount: 0, totalMs: 0, maxMs: 0, lastMs: 0 };
+        toolStats.set(toolName, tsEntry);
+      }
+      tsEntry.count += 1;
+      if (!isOk) tsEntry.errCount += 1;
+      tsEntry.totalMs += ms;
+      if (ms > tsEntry.maxMs) tsEntry.maxMs = ms;
+      tsEntry.lastMs = ms;
+    }
+
     const safeErr = sanitizeSummary(errorSummary, 200);
     const safeRes = sanitizeSummary(resultSummary, 200);
     const item = {
@@ -1697,7 +1745,7 @@ export function createLiveTelemetry({
       ts: new Date(now).toISOString(),
       uptimeSec: Math.floor(process.uptime()),
       inFlight,
-      recentActivity: recentActivity.slice(0, 30),
+      recentActivity: recentActivity.slice(0, 50),
       tasks: allTasks,
       runningTasksCount: allTasks.filter((t) => t.status === "running").length,
       activeLocks: resourceLocker.getLocks(),
