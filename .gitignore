@@ -43,3 +43,4 @@ hub/bin/
 # OS & editor files
 .DS_Store
 Thumbs.db
+bridges/.blender-tools-cache.json
