@@ -553,11 +553,12 @@
     $("recentCountHint").textContent = String(recent.length);
     $("recentActivityBody").innerHTML = recent.slice(0, 25).map((r) => {
       const cm = clientMeta(r.clientId);
+      const summary = r.argsSummary || "-";
       return '<tr>' +
         '<td class="mono num cell-time">' + esc((r.ts || "").replace("T", " ").slice(11, 19)) + '</td>' +
-        '<td><span class="pill-tag off">' + esc(cm.label) + '</span></td>' +
-        '<td class="mono cell-tool">' + esc(r.toolName) + '</td>' +
-        '<td class="mono cell-summary">' + esc(r.argsSummary || "-") + '</td>' +
+        '<td><span class="pill-tag off" title="' + esc(cm.label) + '">' + esc(cm.label) + '</span></td>' +
+        '<td class="mono cell-tool" title="' + esc(r.toolName) + '">' + esc(r.toolName) + '</td>' +
+        '<td class="mono cell-summary" title="' + esc(summary) + '">' + esc(summary) + '</td>' +
         '<td>' + (r.ok ? '<span class="pill-tag ok">OK</span>' : '<span class="pill-tag err">ERR</span>') + '</td>' +
         '<td class="mono num num-col">' + fmtMs(r.durationMs) + '</td>' +
       '</tr>';
@@ -817,11 +818,11 @@
         const shortTs = fullTs.slice(5);
         return '<tr>' +
           '<td class="mono num cell-time" title="' + esc(fullTs) + '">' + esc(shortTs) + '</td>' +
-          '<td><span class="pill-tag off">' + esc(who) + '</span></td>' +
-          '<td class="mono cell-tool">' + esc(e.tool) + '</td>' +
+          '<td><span class="pill-tag off" title="' + esc(who) + '">' + esc(who) + '</span></td>' +
+          '<td class="mono cell-tool" title="' + esc(e.tool) + '">' + esc(e.tool) + '</td>' +
           '<td>' + statusTag + '</td>' +
           '<td class="mono num num-col">' + (e.durationMs != null ? e.durationMs + "ms" : "—") + '</td>' +
-          '<td class="mono cell-summary">' + esc(detail.slice(0, 220)) + '</td>' +
+          '<td class="mono cell-summary" title="' + esc(detail.slice(0, 600)) + '">' + esc(detail.slice(0, 220)) + '</td>' +
         '</tr>';
       }).join("") || '<tr><td colspan="6" class="panel-hint">暂无匹配的审计记录</td></tr>';
     } catch {}
