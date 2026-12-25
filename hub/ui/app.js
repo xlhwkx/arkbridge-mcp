@@ -1,13 +1,8 @@
 (function () {
   "use strict";
-  const $ = (id) => document.getElementById(id);
-  const nativeHost = window.chrome?.webview || null;
-  let STATE = null, expandedCallId = null, es = null, sseState = "connecting", sseBackoff = 1500, sseTimer = null, tickTimer = null, theme = "system";
-  let LIVE = {
-    uptimeSec: 0, inFlight: [], recentActivity: [], tasks: [], runningTasksCount: 0, activeLocks: {},
-    pauseWrites: false, securityProfile: "power", tunnel: { mode: "none", status: "local", readyConnections: 0 },
-    externalMcp: [], speedStats: { totalCalls: 0, errCount: 0, lastMs: 0, p50Ms: 0, p95Ms: 0, recentMs: [] }
-  };
+  const $ = (id) => document.getElementById(id), nativeHost = window.chrome?.webview || null;
+  let STATE = null, expandedCallId = null, es = null, sseState = "connecting", sseBackoff = 1500, sseTimer = null, tickTimer = null, theme = "system", feedFilter = "all", clearedBeforeMs = 0, flashCallId = null;
+  let LIVE = { uptimeSec: 0, inFlight: [], recentActivity: [], tasks: [], runningTasksCount: 0, activeLocks: {}, pauseWrites: false, securityProfile: "power", tunnel: { mode: "none", status: "local", readyConnections: 0 }, externalMcp: [], speedStats: { totalCalls: 0, errCount: 0, lastMs: 0, p50Ms: 0, p95Ms: 0, recentMs: [] } };
 
   const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   const fmtMs = (ms) => { const n = Math.max(0, Math.round(Number(ms) || 0)); return n < 1000 ? `${n}ms` : (n < 60000 ? `${(n / 1000).toFixed(1)}s` : `${Math.floor(n / 60000)}m${Math.floor((n % 60000) / 1000)}s`); };
@@ -25,22 +20,12 @@
   const copyText = (txt, okMsg = "已复制") => (!txt || txt === "-") ? toast("暂无可复制内容") : navigator.clipboard?.writeText(txt).then(() => toast(okMsg)).catch(() => toast(txt));
   const primaryMcp = () => { const l = Array.isArray(LIVE.externalMcp) ? LIVE.externalMcp : []; return l.find((s) => s.enabled) || l[0] || null; };
 
-  function syncNativeTheme() {
-    if (!nativeHost) return;
-    const isDark = theme === "dark" || (theme === "system" && Boolean(window.matchMedia?.("(prefers-color-scheme: dark)")?.matches));
-    try { nativeHost.postMessage({ type: "setTheme", dark: isDark }); } catch {}
-  }
-
-  function applyTheme(val) {
-    theme = ["system", "light", "dark"].includes(val) ? val : "system";
-    if (theme === "system") document.documentElement.removeAttribute("data-theme"); else document.documentElement.setAttribute("data-theme", theme);
-    try { localStorage.setItem("hub_theme", theme); } catch {}
-    document.querySelectorAll("[data-theme-val]").forEach((b) => b.classList.toggle("active", b.getAttribute("data-theme-val") === theme));
-    syncNativeTheme();
-  }
+  function syncNativeTheme() { if (!nativeHost) return; const isDark = theme === "dark" || (theme === "system" && Boolean(window.matchMedia?.("(prefers-color-scheme: dark)")?.matches)); try { nativeHost.postMessage({ type: "setTheme", dark: isDark }); } catch {} }
+  function applyTheme(val) { theme = ["system", "light", "dark"].includes(val) ? val : "system"; if (theme === "system") document.documentElement.removeAttribute("data-theme"); else document.documentElement.setAttribute("data-theme", theme); try { localStorage.setItem("hub_theme", theme); } catch {} document.querySelectorAll("[data-theme-val]").forEach((b) => b.classList.toggle("active", b.getAttribute("data-theme-val") === theme)); syncNativeTheme(); }
 
   function renderZone1() {
-    $("dotHub").className = "dot " + (sseState === "open" ? "ok" : (sseState === "connecting" ? "warn" : "err"));
+    const busyNow = (LIVE.inFlight || []).length > 0 || (LIVE.tasks || []).some((t) => t.status === "running");
+    $("dotHub").className = "dot " + (sseState !== "open" ? (sseState === "connecting" ? "warn" : "err") : (busyNow ? "busy" : "ok"));
     $("pillHub").title = `Hub ${STATE?.version ? "v" + STATE.version + " · " : ""}运行 ${fmtMs((LIVE.uptimeSec || 0) * 1000)}`;
     const tun = LIVE.tunnel || {}, st = tun.status || "local";
     $("dotTunnel").className = "dot " + (st === "online" ? "ok" : (st === "connecting" ? "warn" : (st === "offline" ? "err" : "off")));
@@ -93,37 +78,50 @@
       lb.hidden = false; lb.innerHTML = `<span class="locks-text mono" title="${esc(desc)}">锁: ${esc(desc)}</span><button class="btn btn-xs btn-danger-soft" type="button" data-action="release-locks">释放锁</button>`;
     }
     syncTicker();
+    if (nativeHost) {
+      const act = inFlight.length + running.length, topTool = inFlight[0]?.toolName || running[0]?.target || "";
+      try { nativeHost.postMessage({ type: "setStatus", activeCount: act, tool: topTool, totalCalls: Number(LIVE.speedStats?.totalCalls) || 0 }); } catch {}
+    }
+    const dotBusy = inFlight.length > 0 || running.length > 0;
+    if (sseState === "open") $("dotHub").className = "dot " + (dotBusy ? "busy" : "ok");
   }
 
   function renderZone3() {
-    const s = LIVE.speedStats || {}, recent = (s.recentMs || []).slice(-24);
-    $("speedMetrics").textContent = ((Number(s.totalCalls) || 0) > 0 || recent.length) ? `末次 ${fmtMs(s.lastMs)} · P50 ${fmtMs(s.p50Ms)} · P95 ${fmtMs(s.p95Ms)}` : "末次 — · P50 — · P95 —";
-    const errN = Number(s.errCount) || 0;
+    const s = LIVE.speedStats || {}, recent = (s.recentMs || []).slice(-36), tot = Number(s.totalCalls) || 0, errN = Number(s.errCount) || 0;
+    const okPct = tot > 0 ? Math.max(0, Math.round(((tot - errN) / tot) * 100)) : 100;
+    $("speedMetrics").textContent = (tot > 0 || recent.length) ? `总计 ${tot} · 成功 ${okPct}% · 末次 ${fmtMs(s.lastMs)} · P50 ${fmtMs(s.p50Ms)} · P95 ${fmtMs(s.p95Ms)}` : "总计 0 · 末次 — · P50 — · P95 —";
+    const actN = (LIVE.inFlight || []).length + (LIVE.tasks || []).filter((t) => t.status === "running").length;
+    $("speedActiveBadge").hidden = actN === 0;
+    if (actN > 0) $("speedActiveBadge").textContent = `⚡ ${actN}`;
     $("speedErrBadge").textContent = `错误 ${errN}`; $("speedErrBadge").classList.toggle("has-err", errN > 0);
-    const maxMs = Math.max(10, ...recent.map((x) => Number(x.ms) || 0)), pad = 24 - recent.length, bars = [];
-    for (let i = 0; i < 24; i++) {
+    const maxMs = Math.max(10, ...recent.map((x) => Number(x.ms) || 0)), pad = 36 - recent.length, bars = [];
+    for (let i = 0; i < 36; i++) {
       const x = i * 10 + 1;
-      if (i < pad) bars.push(`<rect x="${x}" y="16" width="7" height="2" rx="1" fill="var(--line)"></rect>`);
+      if (i < pad) bars.push(`<rect x="${x}" y="20" width="7" height="2" rx="1" fill="var(--line)"></rect>`);
       else {
-        const it = recent[i - pad], ms = Math.max(0, Number(it.ms) || 0), h = Math.max(3, Math.round((Math.log1p(ms) / Math.log1p(maxMs)) * 16));
-        bars.push(`<rect x="${x}" y="${18 - h}" width="7" height="${h}" rx="1.5" fill="${it.ok === false ? "var(--red)" : "var(--accent)"}"><title>${esc(it.tool || "")} · ${fmtMs(ms)}</title></rect>`);
+        const it = recent[i - pad], ms = Math.max(0, Number(it.ms) || 0), h = Math.max(3, Math.round((Math.log1p(ms) / Math.log1p(maxMs)) * 20));
+        const fill = it.ok === false ? "var(--red)" : (ms >= 500 ? "var(--amber)" : "var(--accent)");
+        bars.push(`<rect x="${x}" y="${22 - h}" width="7" height="${h}" rx="1.5" fill="${fill}"><title>${esc(it.tool || "")} · ${fmtMs(ms)}</title></rect>`);
       }
     }
     $("speedSpark").innerHTML = bars.join("");
   }
 
   function renderZone4() {
-    const list = LIVE.recentActivity || [];
+    const raw = (LIVE.recentActivity || []).filter((r) => !clearedBeforeMs || (Date.parse(r.ts || "") || 0) >= clearedBeforeMs);
+    const list = feedFilter === "err" ? raw.filter((r) => r.ok === false) : raw;
     $("feedCount").textContent = String(list.length);
     $("sseDot").className = "dot " + (sseState === "open" ? "ok" : (sseState === "connecting" ? "warn" : "err"));
     $("sseText").textContent = sseState === "open" ? "实时" : (sseState === "connecting" ? "重连中" : "离线");
     const el = $("feedList");
-    if (!list.length) { el.innerHTML = '<div class="feed-empty">暂无执行记录</div>'; return; }
-    el.innerHTML = list.slice(0, 50).map((r, i) => {
-      const cid = String(r.callId || `r_${i}`), open = expandedCallId === cid, isErr = r.ok === false;
-      const sub = isErr ? (r.errorSummary || r.argsSummary || "执行失败") : (r.argsSummary || r.resultSummary || "—");
-      return `<div class="feed-row" data-call-id="${esc(cid)}"><div class="feed-line1"><i class="dot ${isErr ? "err" : "ok"}"></i><span class="feed-tool mono" title="${esc(r.toolName)}">${esc(r.toolName)}</span><span class="feed-meta num mono"><span>${fmtMs(r.durationMs)}</span><span>${esc(fmtRel(r.ts))}</span></span></div><div class="feed-line2 mono${isErr ? " is-err" : ""}" title="${esc(sub)}">${esc(sub)}</div>${open ? `<div class="feed-detail mono"><div class="feed-detail-row"><span>${esc(fmtClock(r.ts))} · ${isErr ? "失败" : "成功"}</span><span>${fmtMs(r.durationMs)}</span></div>${r.argsSummary ? `<pre class="feed-detail-pre">参数: ${esc(r.argsSummary)}</pre>` : ""}${isErr && r.errorSummary ? `<pre class="feed-detail-pre is-err">错误: ${esc(r.errorSummary)}</pre>` : ""}${!isErr && r.resultSummary ? `<pre class="feed-detail-pre">结果: ${esc(r.resultSummary)}</pre>` : ""}</div>` : ""}</div>`;
+    if (!list.length) { el.innerHTML = `<div class="feed-empty">${feedFilter === "err" ? "暂无错误记录" : "暂无执行记录"}</div>`; return; }
+    el.innerHTML = list.slice(0, 60).map((r, i) => {
+      const cid = String(r.callId || `r_${i}`), open = expandedCallId === cid, isErr = r.ok === false, isNew = flashCallId && flashCallId === cid;
+      const argPart = isErr ? (r.errorSummary || r.argsSummary || "执行失败") : (r.argsSummary || "—");
+      const resPart = !isErr && r.resultSummary ? `<span class="feed-res">→ ${esc(r.resultSummary)}</span>` : "";
+      return `<div class="feed-row${isNew ? " is-new" : ""}" data-call-id="${esc(cid)}"><div class="feed-line1"><i class="dot ${isErr ? "err" : "ok"}"></i><span class="feed-tool mono" title="${esc(r.toolName)}">${esc(r.toolName)}</span><span class="feed-meta num mono"><span>${fmtMs(r.durationMs)}</span><span>${esc(fmtRel(r.ts))}</span></span></div><div class="feed-line2 mono${isErr ? " is-err" : ""}" title="${esc(argPart)}">${esc(argPart)}${resPart}</div>${open ? `<div class="feed-detail mono"><div class="feed-detail-row"><span>${esc(fmtClock(r.ts))} · ${isErr ? "失败" : "成功"}</span><span>${fmtMs(r.durationMs)}</span></div>${r.argsSummary ? `<pre class="feed-detail-pre">参数: ${esc(r.argsSummary)}</pre>` : ""}${isErr && r.errorSummary ? `<pre class="feed-detail-pre is-err">错误: ${esc(r.errorSummary)}</pre>` : ""}${!isErr && r.resultSummary ? `<pre class="feed-detail-pre">结果: ${esc(r.resultSummary)}</pre>` : ""}</div>` : ""}</div>`;
     }).join("");
+    flashCallId = null;
   }
 
   function renderZone5() {
@@ -177,11 +175,12 @@
       case "hello": sseState = "open"; renderZone1(); renderZone4(); return;
       case "call_start":
         LIVE.inFlight = [...(LIVE.inFlight || []).filter((x) => x.callId !== d.callId), { callId: d.callId, toolName: d.toolName || "", argsSummary: d.argsSummary || "", startedMs: d.startedMs || Date.now(), progressTail: d.progressTail || "", _clientStartMs: Date.now() - (Number(d.elapsedMs) || 0) }];
-        return renderZone2();
+        renderZone2(); renderZone3(); return;
       case "call_progress": { const it = (LIVE.inFlight || []).find((x) => x.callId === d.callId); if (it) { it.progressTail = d.progressTail ?? d.tail ?? ""; renderZone2(); } return; }
       case "call_end": {
         const prev = (LIVE.inFlight || []).find((x) => x.callId === d.callId);
         LIVE.inFlight = (LIVE.inFlight || []).filter((x) => x.callId !== d.callId);
+        flashCallId = d.callId || null;
         LIVE.recentActivity = [{ callId: d.callId, ts: d.ts || evt.ts || new Date().toISOString(), toolName: d.toolName || prev?.toolName || "", argsSummary: d.argsSummary ?? prev?.argsSummary ?? "", ok: d.ok !== false, durationMs: Number(d.durationMs) || 0, errorSummary: d.errorSummary || "", resultSummary: d.resultSummary || "" }, ...(LIVE.recentActivity || [])].slice(0, 60);
         if (d.speedStats) LIVE.speedStats = d.speedStats; else pushLocalSpeed(d.toolName || "", d.durationMs, d.ok !== false);
         renderZone2(); renderZone3(); renderZone4(); renderZone5(); return;
@@ -283,6 +282,7 @@
     else if (b.getAttribute("data-action") === "release-locks") { await apiPost("/api/locks/release", {}); LIVE.activeLocks = {}; renderZone2(); toast("已释放独占锁"); }
   };
   $("feedList").onclick = (e) => { const r = e.target.closest(".feed-row"); if (r) { const cid = r.getAttribute("data-call-id"); expandedCallId = expandedCallId === cid ? null : cid; renderZone4(); } };
+  $("feedFilters").onclick = (e) => { const b = e.target.closest("[data-filter]"); if (!b) return; const f = b.getAttribute("data-filter"); if (f === "clear") { clearedBeforeMs = Date.now(); expandedCallId = null; toast("已清空当前显示"); return renderZone4(); } feedFilter = f; document.querySelectorAll("#feedFilters [data-filter]").forEach((el) => el.classList.toggle("active", el.getAttribute("data-filter") === f)); renderZone4(); };
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("drawerBackdrop").hidden) toggleDrawer(false); });
 
   if (nativeHost) {

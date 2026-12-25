@@ -1549,6 +1549,7 @@ export function createLiveTelemetry({
       return list.map((s) => ({
         id: s.id,
         enabled: Boolean(s.enabled),
+        mode: s.mode || "catalog",
         connected: Boolean(s.connected),
         toolCount: Number(s.toolCount) || 0,
         toolsSource: s.toolsSource || "none",
@@ -1575,6 +1576,20 @@ export function createLiveTelemetry({
       raw = pick(toolArgs.command, 95);
     } else if (toolName === "run_script") {
       raw = `${pick(toolArgs.runtime, 12)} ${pick(toolArgs.code, 75)}`.trim();
+    } else if (toolName === "code_mode") {
+      raw = `JS (${String(toolArgs.code || "").length}B, max ${toolArgs.maxCalls || 25} calls)`;
+    } else if (toolName === "ast_grep") {
+      raw = `${pick(toolArgs.action || "search", 12)} · ${pick(toolArgs.language, 12)} · ${pick(toolArgs.pattern, 55)}`;
+    } else if (toolName === "data_query") {
+      raw = pick(toolArgs.sql, 95);
+    } else if (toolName === "code_graph") {
+      raw = `${pick(toolArgs.action || "overview", 12)}${toolArgs.symbol ? ` · ${pick(toolArgs.symbol, 45)}` : ""}`;
+    } else if (toolName === "web_fetch") {
+      raw = `${String(toolArgs.method || "GET").toUpperCase()} ${pick(toolArgs.url, 80)}`;
+    } else if (toolName === "doc_search") {
+      raw = `"${pick(toolArgs.query, 45)}" in ${pick(toolArgs.rootDir, 40)}`;
+    } else if (toolName === "local_skills") {
+      raw = `${pick(toolArgs.action || "search", 10)}${toolArgs.name || toolArgs.query ? ` · ${pick(toolArgs.name || toolArgs.query, 55)}` : ""}`;
     } else if (toolArgs.filePath || toolArgs.dirPath || toolArgs.rootDir || toolArgs.repoDir || toolArgs.workspaceDir) {
       raw = pick(toolArgs.filePath || toolArgs.dirPath || toolArgs.rootDir || toolArgs.repoDir || toolArgs.workspaceDir, 95);
     } else if (toolArgs.url) {

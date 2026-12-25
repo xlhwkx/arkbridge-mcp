@@ -5,6 +5,7 @@ import { StringDecoder } from "node:string_decoder";
 import { z } from "zod";
 import * as localTools from "../local-tools.mjs";
 import { atomicWriteFilePreserveMode, readAndVerifyEditBackup } from "../lib/exec-utils.mjs";
+import { compactCommandOutput } from "../lib/output-compactor.mjs";
 
 export function readTailLinesSafe(filePath, tailLines, maxWindowBytes = 512 * 1024) {
   const st = fs.statSync(filePath);
@@ -189,7 +190,8 @@ const RUN_SHELL_SCHEMA = {
   cwd: z.string().optional().describe("Working directory"),
   asyncMode: z.boolean().optional().default(false),
   timeoutSec: z.number().int().min(5).max(60).optional().default(30),
-  asyncTimeoutSec: z.number().int().min(0).max(3600).optional().default(0)
+  asyncTimeoutSec: z.number().int().min(0).max(3600).optional().default(0),
+  compact: z.boolean().optional().describe("RTK output compaction: strip ANSI & fold verbose passing lines (auto on >2.5KB noisy output)")
 };
 
 const RUN_SCRIPT_SCHEMA = {
@@ -199,7 +201,8 @@ const RUN_SCRIPT_SCHEMA = {
   cwd: z.string().optional(),
   esm: z.boolean().optional().default(false).describe("Node ES module (.mjs)"),
   asyncMode: z.boolean().optional().default(false),
-  timeoutSec: z.number().int().min(5).max(120).optional().default(30)
+  timeoutSec: z.number().int().min(5).max(120).optional().default(30),
+  compact: z.boolean().optional().describe("RTK output compaction (auto on >2.5KB noisy output)")
 };
 
 const EDIT_FILE_SCHEMA = {
@@ -537,10 +540,11 @@ export function registerCoreFsGitTools(server, ctx) {
     "run_shell",
     "Run a PowerShell command (UTF-16LE -EncodedCommand). Prefer run_script for Node/Python; use asyncMode=true for long jobs.",
     RUN_SHELL_SCHEMA,
-    async ({ command, cwd, asyncMode, timeoutSec, asyncTimeoutSec }, extra) => {
+    async ({ command, cwd, asyncMode, timeoutSec, asyncTimeoutSec, compact }, extra) => {
       const resolvedCwd = resolvePathSafe(cwd || getEffectiveDefaultCwd());
       audit("run_shell", { cwd: resolvedCwd, asyncMode, command: command.slice(0, 300) });
       const maxOutputChars = Number(config.maxOutputChars) > 0 ? Number(config.maxOutputChars) : 32000;
+      const compactMode = compact === undefined ? "auto" : compact;
 
       if (IS_WIN && !asyncMode && typeof runWarmShell === "function") {
         const warmRes = await runWarmShell({
@@ -552,10 +556,12 @@ export function registerCoreFsGitTools(server, ctx) {
           onProgressTail: typeof recordCallProgress === "function" ? recordCallProgress : null
         });
         if (warmRes) {
+          const outText = compactCommandOutput(warmRes.stdout, { mode: compactMode }).text;
+          const errText = compactCommandOutput(warmRes.stderr, { mode: compactMode }).text;
           return {
             content: [{
               type: "text",
-              text: `ExitCode: ${warmRes.exitCode}\n--- STDOUT ---\n${warmRes.stdout}\n--- STDERR ---\n${warmRes.stderr}`
+              text: `ExitCode: ${warmRes.exitCode}\n--- STDOUT ---\n${outText}\n--- STDERR ---\n${errText}`
             }],
             isError: warmRes.isError
           };
@@ -586,10 +592,12 @@ export function registerCoreFsGitTools(server, ctx) {
           maxOutputChars,
           signal: extra?.signal
         });
+        const outText = compactCommandOutput(res.stdout, { mode: compactMode }).text;
+        const errText = compactCommandOutput(res.stderr, { mode: compactMode }).text;
         return {
           content: [{
             type: "text",
-            text: `ExitCode: ${res.exitCode}\n--- STDOUT ---\n${res.stdout}\n--- STDERR ---\n${res.stderr}`
+            text: `ExitCode: ${res.exitCode}\n--- STDOUT ---\n${outText}\n--- STDERR ---\n${errText}`
           }],
           isError: res.isError
         };
@@ -604,10 +612,11 @@ export function registerCoreFsGitTools(server, ctx) {
     "run_script",
     "Run Node.js or Python code directly via temp UTF-8 file (zero shell quoting issues; uses warm Python worker when available).",
     RUN_SCRIPT_SCHEMA,
-    async ({ runtime, code, args, cwd, esm, asyncMode, timeoutSec }, extra) => {
+    async ({ runtime, code, args, cwd, esm, asyncMode, timeoutSec, compact }, extra) => {
       const resolvedCwd = resolvePathSafe(cwd || getEffectiveDefaultCwd());
       audit("run_script", { runtime, cwd: resolvedCwd, esm, asyncMode, argCount: args.length, codeLen: code.length });
       const maxOutputChars = Number(config.maxOutputChars) > 0 ? Number(config.maxOutputChars) : 32000;
+      const compactMode = compact === undefined ? "auto" : compact;
 
       if (runtime === "python" && !asyncMode && typeof runWarmPython === "function") {
         const warmRes = await runWarmPython({
@@ -620,10 +629,12 @@ export function registerCoreFsGitTools(server, ctx) {
           onProgressTail: typeof recordCallProgress === "function" ? recordCallProgress : null
         });
         if (warmRes) {
+          const outText = compactCommandOutput(warmRes.stdout, { mode: compactMode }).text;
+          const errText = compactCommandOutput(warmRes.stderr, { mode: compactMode }).text;
           return {
             content: [{
               type: "text",
-              text: `Runtime: python\nExitCode: ${warmRes.exitCode}\n--- STDOUT ---\n${warmRes.stdout}\n--- STDERR ---\n${warmRes.stderr}`
+              text: `Runtime: python\nExitCode: ${warmRes.exitCode}\n--- STDOUT ---\n${outText}\n--- STDERR ---\n${errText}`
             }],
             isError: warmRes.isError
           };
@@ -680,10 +691,12 @@ export function registerCoreFsGitTools(server, ctx) {
           maxOutputChars,
           signal: extra?.signal
         });
+        const outText = compactCommandOutput(res.stdout, { mode: compactMode }).text;
+        const errText = compactCommandOutput(res.stderr, { mode: compactMode }).text;
         return {
           content: [{
             type: "text",
-            text: `Runtime: ${runtime}\nExitCode: ${res.exitCode}\n--- STDOUT ---\n${res.stdout}\n--- STDERR ---\n${res.stderr}`
+            text: `Runtime: ${runtime}\nExitCode: ${res.exitCode}\n--- STDOUT ---\n${outText}\n--- STDERR ---\n${errText}`
           }],
           isError: res.isError
         };
@@ -968,7 +981,8 @@ export function registerCoreFsGitTools(server, ctx) {
       try {
         const { stdout, stderr } = await execFileAsync("git", args, { timeout: 15000, signal: extra?.signal });
         const cap = Number(config.maxOutputChars) > 0 ? Number(config.maxOutputChars) : 32000;
-        const text = (stdout || stderr || "(clean / empty)").slice(0, cap);
+        const rawText = stdout || stderr || "(clean / empty)";
+        const text = compactCommandOutput(rawText, { mode: "auto" }).text.slice(0, cap);
         return { content: [{ type: "text", text }] };
       } catch (err) {
         return { content: [{ type: "text", text: `[git_inspect error] ${err?.stderr || err?.message || err}` }], isError: true };
@@ -1388,6 +1402,12 @@ export function registerCoreFsGitTools(server, ctx) {
       audit("run_checks", { count: checks.length });
       try {
         const res = await localTools.runChecksSafe(checks, resolvePathSafe, { timeoutSec, defaultCwd: getEffectiveDefaultCwd(), runWarmShell });
+        if (res && Array.isArray(res.results)) {
+          for (const r of res.results) {
+            if (typeof r?.stdout === "string") r.stdout = compactCommandOutput(r.stdout, { mode: "auto" }).text;
+            if (typeof r?.stderr === "string") r.stderr = compactCommandOutput(r.stderr, { mode: "auto" }).text;
+          }
+        }
         return {
           content: [{ type: "text", text: JSON.stringify(res) }],
           ...(res && res.allPassed === false ? { isError: true } : {})

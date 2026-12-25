@@ -16,7 +16,10 @@ export const TOOL_GROUPS = {
     "run_pipeline",
     "ast_grep",
     "read_document",
-    "data_query"
+    "data_query",
+    "code_graph",
+    "web_fetch",
+    "doc_search"
   ],
   git: [
     "git_inspect",

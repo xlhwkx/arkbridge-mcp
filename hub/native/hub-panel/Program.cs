@@ -125,14 +125,23 @@ internal sealed class HubPanelForm : Form
         Text = "Local Master Hub";
 
         Rectangle workingArea = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1920, 1080);
-        int width = 380;
-        int height = Math.Min(820, Math.Max(540, workingArea.Height - 32));
-        Size = new Size(width, height);
-        MinimumSize = new Size(340, 540);
+        int width = 520;
+        int height = Math.Min(900, Math.Max(600, workingArea.Height - 28));
+        MinimumSize = new Size(420, 580);
         StartPosition = FormStartPosition.Manual;
-        Location = new Point(
-            Math.Max(workingArea.Left, workingArea.Right - 392),
-            workingArea.Top + Math.Max(16, (workingArea.Height - height) / 2));
+        Rectangle? saved = LoadSavedBounds();
+        if (saved.HasValue)
+        {
+            Size = new Size(Math.Max(MinimumSize.Width, saved.Value.Width), Math.Max(MinimumSize.Height, saved.Value.Height));
+            Location = new Point(saved.Value.X, saved.Value.Y);
+        }
+        else
+        {
+            Size = new Size(width, height);
+            Location = new Point(
+                Math.Max(workingArea.Left, workingArea.Right - width - 16),
+                workingArea.Top + Math.Max(14, (workingArea.Height - height) / 2));
+        }
 
         _appIcon = CreateBrandIcon();
         Icon = _appIcon;
@@ -186,6 +195,7 @@ internal sealed class HubPanelForm : Form
         };
 
         SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
+        ResizeEnd += (_, _) => SaveBounds();
         FormClosing += OnPanelFormClosing;
         Shown += async (_, _) => await InitializeWebViewAsync();
     }
@@ -245,6 +255,7 @@ internal sealed class HubPanelForm : Form
 
     private void OnPanelFormClosing(object? sender, FormClosingEventArgs e)
     {
+        SaveBounds();
         if (!_allowRealExit && e.CloseReason == CloseReason.UserClosing)
         {
             e.Cancel = true;
@@ -360,6 +371,12 @@ internal sealed class HubPanelForm : Form
                         ApplyTheme(darkProp.GetBoolean(), fromWeb: true);
                     }
                     break;
+                case "setStatus":
+                    int activeCount = doc.RootElement.TryGetProperty("activeCount", out JsonElement acProp) && acProp.TryGetInt32(out int acVal) ? acVal : 0;
+                    int totalCalls = doc.RootElement.TryGetProperty("totalCalls", out JsonElement tcProp) && tcProp.TryGetInt32(out int tcVal) ? tcVal : 0;
+                    string toolName = doc.RootElement.TryGetProperty("tool", out JsonElement tnProp) && tnProp.ValueKind == JsonValueKind.String ? (tnProp.GetString() ?? "") : "";
+                    ApplyLiveStatusTitle(activeCount, toolName, totalCalls);
+                    break;
                 case "retry":
                     RetryNavigation();
                     break;
@@ -439,6 +456,60 @@ internal sealed class HubPanelForm : Form
         BringToFront();
         Activate();
         SetForegroundWindow(Handle);
+    }
+
+    private void ApplyLiveStatusTitle(int activeCount, string toolName, int totalCalls)
+    {
+        if (IsDisposed) return;
+        string cleanTool = toolName.Length > 26 ? toolName[..26] : toolName;
+        string winTitle = activeCount > 0
+            ? (string.IsNullOrEmpty(cleanTool) ? $"⚡ 执行中 ({activeCount}) — Local Master Hub" : $"⚡ 执行中 ({activeCount}) · {cleanTool} — Local Master Hub")
+            : (totalCalls > 0 ? $"Local Master Hub · 就绪 ({totalCalls} 次)" : "Local Master Hub");
+        if (Text != winTitle) Text = winTitle;
+        string trayText = activeCount > 0
+            ? $"Local Master Hub · 执行中({activeCount}) {cleanTool}"
+            : $"Local Master Hub (Ctrl+Alt+H) · {totalCalls}次";
+        if (trayText.Length > 63) trayText = trayText[..63];
+        if (_trayIcon.Text != trayText) _trayIcon.Text = trayText;
+    }
+
+    private static string GetBoundsFilePath() =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GeminiLocalMasterHub", "panel-bounds.json");
+
+    private static Rectangle? LoadSavedBounds()
+    {
+        try
+        {
+            string p = GetBoundsFilePath();
+            if (!File.Exists(p)) return null;
+            using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(p));
+            var r = doc.RootElement;
+            int x = r.GetProperty("x").GetInt32();
+            int y = r.GetProperty("y").GetInt32();
+            int w = r.GetProperty("w").GetInt32();
+            int h = r.GetProperty("h").GetInt32();
+            if (w < 420 || h < 580 || w > 1800 || h > 1600) return null;
+            var rect = new Rectangle(x, y, w, h);
+            foreach (Screen s in Screen.AllScreens)
+            {
+                Rectangle inter = Rectangle.Intersect(s.WorkingArea, rect);
+                if (inter.Width >= 200 && inter.Height >= 200) return rect;
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    private void SaveBounds()
+    {
+        try
+        {
+            if (WindowState != FormWindowState.Normal || Width < 420 || Height < 580) return;
+            string p = GetBoundsFilePath();
+            Directory.CreateDirectory(Path.GetDirectoryName(p)!);
+            File.WriteAllText(p, JsonSerializer.Serialize(new { x = Left, y = Top, w = Width, h = Height }));
+        }
+        catch { }
     }
 
     private void ExitApplication()

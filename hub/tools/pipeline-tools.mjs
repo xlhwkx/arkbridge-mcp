@@ -29,7 +29,9 @@ const ALWAYS_READ_ONLY_TOOLS = new Set([
   "vision_inspect",
   "local_skills",
   "read_document",
-  "data_query"
+  "data_query",
+  "code_graph",
+  "doc_search"
 ]);
 
 const READ_CONCURRENCY = 4;
@@ -46,6 +48,10 @@ function isReadOnlyPipelineStep(step) {
   if (tool === "terminal_session") return action === "list";
   if (tool === "fs_manage") return action === "list_backups";
   if (tool === "ast_grep") return !action || action === "search" || step?.arguments?.dryRun !== false;
+  if (tool === "web_fetch") {
+    const m = String(step?.arguments?.method || "GET").toUpperCase();
+    return m === "GET" || m === "HEAD";
+  }
   return false;
 }
 

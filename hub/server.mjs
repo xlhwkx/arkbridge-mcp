@@ -49,7 +49,7 @@ import { createTaskEngine, createLiveTelemetry, isPidAlive } from "./core/task-e
 import { createTunnelSupervisor } from "./core/tunnel-supervisor.mjs";
 
 const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
-let HUB_VERSION = "4.4.0";
+let HUB_VERSION = "4.5.0";
 try {
   const pkgJson = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8").replace(/^\uFEFF/, ""));
   if (pkgJson?.version) HUB_VERSION = String(pkgJson.version);
@@ -393,10 +393,10 @@ const READ_ONLY_ANNOTATION_TOOLS = new Set([
   "system_inspect", "list_antigravity_conversations", "read_conversation_transcript",
   "get_task_status", "list_tasks",
   "desktop_list_windows", "desktop_get_window_state", "desktop_get_desktop_state",
-  "local_skills", "read_document", "data_query"
+  "local_skills", "read_document", "data_query", "code_graph", "doc_search"
 ]);
 const NON_DESTRUCTIVE_MIXED_TOOLS = new Set([
-  "run_checks", "project_diagnostics", "local_memory", "mcp_hub",
+  "run_checks", "project_diagnostics", "local_memory", "mcp_hub", "web_fetch",
   "run_pipeline", "terminal_session", "browser_ask_user",
   "desktop_bring_to_front", "desktop_clipboard",
   "wait_task", "desktop_ocr_find", "desktop_find_image", "vision_inspect"
@@ -478,7 +478,7 @@ function createMcpServer(requestContext = {}) {
     { name: "gemini-local-master-hub", version: HUB_VERSION },
     {
       instructions:
-        "Prefer dedicated local tools (system_inspect, find_files, grep_search, ast_grep, batch_search, read_file(symbol), read_document, data_query, batch_read, code_outline, write_file, edit_file(verifyCommand), batch_edit, fs_manage, run_script, run_checks, git_inspect, git_action, local_skills, mcp_hub(list_namespaces/search/call), code_mode, run_pipeline) over run_shell to save round-trips. Use code_mode to loop/filter/compose multiple Hub tools in 1 turn, ast_grep for syntax-aware search/refactor, read_document for PDF/Office->Markdown, data_query for DuckDB SQL on CSV/JSONL/Parquet, local_skills for local SKILL.md SOPs, and mcp_hub for external MCPs (e.g. Magpie). Keep wait_task maxWaitSec within 10-15s over remote MCP."
+        "Prefer dedicated local tools (system_inspect, find_files, grep_search, ast_grep, code_graph, doc_search, batch_search, read_file(symbol), read_document, data_query, web_fetch, batch_read, code_outline, write_file, edit_file(verifyCommand), batch_edit, fs_manage, run_script, run_checks, git_inspect, git_action, local_skills, mcp_hub(list_namespaces/search/call), code_mode, run_pipeline) over run_shell to save round-trips. Use code_mode to loop/filter/compose multiple Hub tools in 1 turn, code_graph for call chains/impact analysis, ast_grep for syntax-aware search/refactor, doc_search for BM25 Markdown docs search, read_document for PDF (incl. scanned PDF OCR)/Office->Markdown, data_query for DuckDB SQL on CSV/JSONL/Parquet, web_fetch for localhost APIs & clean webpage Markdown, local_skills for SKILL.md SOPs, and mcp_hub for external MCPs (e.g. Magpie). Keep wait_task maxWaitSec within 10-15s over remote MCP."
     }
   );
   const _origRegisterTool = server.tool.bind(server);

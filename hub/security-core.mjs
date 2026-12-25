@@ -789,6 +789,8 @@ export function evaluateToolPolicy(toolName, args = {}, policy = {}) {
     action === "lighthouse_audit" ||
     ((action === "take_screenshot" || action === "take_snapshot") && Boolean(devtoolsInnerArgs.filePath || devtoolsInnerArgs.outputPath)) ||
     (action === "get_network_request" && Boolean(devtoolsInnerArgs.requestFilePath || devtoolsInnerArgs.responseFilePath));
+  const webFetchMethod = String(args?.method || "GET").trim().toUpperCase();
+  const isMutatingWebFetch = name === "web_fetch" && webFetchMethod !== "GET" && webFetchMethod !== "HEAD";
   const profileRaw = policy.securityProfile === undefined || policy.securityProfile === null || String(policy.securityProfile).trim() === ""
     ? "power"
     : String(policy.securityProfile).trim().toLowerCase();
@@ -809,6 +811,7 @@ export function evaluateToolPolicy(toolName, args = {}, policy = {}) {
     (name === "mcp_hub" && SPAWNING_MCP_HUB_ACTIONS.has(action)) ||
     (name === "terminal_session" && MUTATING_TERMINAL_ACTIONS.has(action)) ||
     (name === "ast_grep" && action === "rewrite" && args?.dryRun === false) ||
+    isMutatingWebFetch ||
     name.startsWith("mcp_ext_");
 
   if (policy.pauseWrites && (isWriteOrMutation || ALWAYS_SHELL_TOOLS.has(name))) {
@@ -917,6 +920,9 @@ export function evaluateToolPolicy(toolName, args = {}, policy = {}) {
     }
     if (name === "ast_grep" && action === "rewrite" && args?.dryRun === false) {
       return { allowed: false, reason: "Blocked by policy: Read-Only Mode blocks ast_grep(rewrite, dryRun=false)." };
+    }
+    if (isMutatingWebFetch) {
+      return { allowed: false, reason: `Blocked by policy: Read-Only Mode blocks web_fetch(${webFetchMethod}).` };
     }
   }
 

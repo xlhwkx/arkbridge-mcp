@@ -1,9 +1,13 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
+import https from "node:https";
+import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
 import { z } from "zod";
 import { runStructuredPython } from "../lib/python-bridge.mjs";
+import { searchLocalDocs } from "../lib/doc-search.mjs";
 
 const CODE_MODE_SCHEMA = {
   code: z.string().min(1).max(32000).describe("Async JS function body using hub.call(tool, args), hub.parallel([{tool, args}], concurrency), hub.mcp(server, tool, args), hub.tools(). Return final distilled result."),
@@ -52,7 +56,34 @@ const AST_GREP_SCHEMA = {
 const READ_DOCUMENT_SCHEMA = {
   filePath: z.string().describe("Absolute path to PDF, DOCX, XLSX, PPTX, HTML, EPUB, CSV, XML, or ZIP file"),
   offsetChars: z.number().int().min(0).optional().default(0),
+  maxChars: z.number().int().min(500).max(32000).optional().default(16000),
+  ocrFallback: z.boolean().optional().default(true).describe("Auto-render & WinRT OCR scanned image-only PDFs when text extraction is empty"),
+  maxOcrPages: z.number().int().min(1).max(15).optional().default(5)
+};
+
+const CODE_GRAPH_SCHEMA = {
+  action: z.enum(["overview", "callers", "callees", "impact"]).default("overview"),
+  rootDir: z.string().describe("Absolute repository/folder path"),
+  symbol: z.string().optional().describe("Function/class/method symbol name (required for callers/callees/impact)"),
+  depth: z.number().int().min(1).max(3).optional().default(2).describe("Traversal hops for callers/callees/impact (1-3)"),
+  maxFiles: z.number().int().min(1).max(400).optional().default(200)
+};
+
+const WEB_FETCH_SCHEMA = {
+  url: z.string().describe("HTTP/HTTPS URL (supports localhost/127.0.0.1 APIs & public docs)"),
+  method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]).optional().default("GET"),
+  headers: z.record(z.string(), z.string()).optional(),
+  body: z.any().optional().describe("Request body (JSON object or string) for POST/PUT/PATCH"),
+  extractMarkdown: z.boolean().optional().default(true).describe("Convert HTML responses to clean compact Markdown (default true)"),
+  timeoutSec: z.number().int().min(2).max(45).optional().default(15),
   maxChars: z.number().int().min(500).max(32000).optional().default(16000)
+};
+
+const DOC_SEARCH_SCHEMA = {
+  rootDir: z.string().describe("Absolute directory containing .md/.txt/.rst documents"),
+  query: z.string().min(1).max(300).describe("BM25 search query (English or Chinese)"),
+  limit: z.number().int().min(1).max(30).optional().default(10),
+  maxFiles: z.number().int().min(1).max(500).optional().default(300)
 };
 
 const DATA_QUERY_SCHEMA = {
@@ -229,6 +260,240 @@ try:
     }
 except Exception as e:
     out = {"ok": False, "error": f"MarkItDown conversion failed: {e}"}
+
+print("__HUB_JSON__:" + json.dumps(out, ensure_ascii=False))
+`;
+
+const PY_PDF_RENDER_SCRIPT = `
+import sys, os, json, base64
+try:
+    import pypdfium2 as pdfium
+except ImportError:
+    print("__HUB_JSON__:" + json.dumps({"ok": False, "error": "pypdfium2 not installed"}))
+    sys.exit(0)
+
+req = json.loads(base64.b64decode(sys.argv[1]).decode("utf-8"))
+fp = req["filePath"]
+out_dir = req["outDir"]
+prefix = req["prefix"]
+max_pages = max(1, min(15, int(req.get("maxPages", 5))))
+os.makedirs(out_dir, exist_ok=True)
+pages = []
+total_pages = 0
+pdf = None
+try:
+    pdf = pdfium.PdfDocument(fp)
+    total_pages = len(pdf)
+    count = min(total_pages, max_pages)
+    for idx in range(count):
+        page = pdf[idx]
+        bmp = page.render(scale=2.0)
+        pil_img = bmp.to_pil()
+        out_path = os.path.join(out_dir, f"{prefix}_p{idx + 1}.png")
+        pil_img.save(out_path, format="PNG")
+        pages.append({"page": idx + 1, "path": out_path})
+        try:
+            page.close()
+        except Exception:
+            pass
+    out = {"ok": True, "totalPages": total_pages, "rendered": pages}
+except Exception as e:
+    out = {"ok": False, "error": f"PDF render failed: {e}"}
+finally:
+    if pdf is not None:
+        try: pdf.close()
+        except Exception: pass
+print("__HUB_JSON__:" + json.dumps(out, ensure_ascii=False))
+`;
+
+const PY_CODE_GRAPH_SCRIPT = `
+import sys, os, re, json, base64
+from collections import defaultdict, deque
+try:
+    from ast_grep_py import SgRoot
+except ImportError:
+    print("__HUB_JSON__:" + json.dumps({"ok": False, "error": "ast-grep-py not installed"}))
+    sys.exit(0)
+
+req = json.loads(base64.b64decode(sys.argv[1]).decode("utf-8"))
+cache_path = req["cachePath"]
+action = req.get("action", "overview")
+symbol = str(req.get("symbol") or "").strip()
+depth = max(1, min(3, int(req.get("depth", 2))))
+files = req.get("files", [])
+
+cache = {"version": 1, "files": {}}
+if cache_path and os.path.exists(cache_path):
+    try:
+        with open(cache_path, "r", encoding="utf-8") as cf:
+            loaded = json.load(cf)
+            if isinstance(loaded, dict) and loaded.get("version") == 1 and isinstance(loaded.get("files"), dict):
+                cache = loaded
+    except Exception:
+        pass
+
+DEF_PATTERNS = {
+    "javascript": ["function $NAME($$$A) { $$$B }", "async function $NAME($$$A) { $$$B }", "class $NAME { $$$B }", "const $NAME = ($$$A) => $$$B", "const $NAME = async ($$$A) => $$$B", "$NAME($$$A) { $$$B }"],
+    "typescript": ["function $NAME($$$A) { $$$B }", "async function $NAME($$$A) { $$$B }", "class $NAME { $$$B }", "const $NAME = ($$$A) => $$$B", "const $NAME = async ($$$A) => $$$B"],
+    "tsx": ["function $NAME($$$A) { $$$B }", "async function $NAME($$$A) { $$$B }", "class $NAME { $$$B }", "const $NAME = ($$$A) => $$$B"],
+    "python": ["def $NAME($$$A):\\n    $$$B", "async def $NAME($$$A):\\n    $$$B", "class $NAME($$$A):\\n    $$$B", "class $NAME:\\n    $$$B"],
+    "go": ["func $NAME($$$A) $$$B", "func ($R) $NAME($$$A) $$$B"],
+    "rust": ["fn $NAME($$$A) $$$B"],
+    "csharp": ["class $NAME { $$$B }", "$T $NAME($$$A) { $$$B }"],
+    "java": ["class $NAME { $$$B }"]
+}
+CALL_RE = re.compile(r"\\b([A-Za-z_][A-Za-z0-9_]{2,})\\s*\\(")
+SKIP_NAMES = {"if","for","while","switch","catch","return","typeof","sizeof","new","async","await","function","class","def","func","super","constructor","require","import","export","from","print","console","String","Number","Boolean","Array","Object","Error","Promise","Math","JSON","Date","RegExp","Map","Set","len","str","int","dict","list","set","range","enumerate","isinstance","hasattr","getattr","setattr"}
+
+current_rels = set()
+updated_files = 0
+for item in files:
+    rel = item["rel"]
+    fp = item["path"]
+    mtime = item["mtimeMs"]
+    size = item["size"]
+    lang = item["lang"]
+    current_rels.add(rel)
+    prev = cache["files"].get(rel)
+    if prev and abs(prev.get("mtimeMs", 0) - mtime) <= 1 and prev.get("size") == size:
+        continue
+    updated_files += 1
+    try:
+        with open(fp, "r", encoding="utf-8", errors="replace") as f:
+            src = f.read()
+    except Exception:
+        continue
+    defs = []
+    seen_def = set()
+    try:
+        root = SgRoot(src, lang).root()
+        for pat in DEF_PATTERNS.get(lang, []):
+            try:
+                for n in root.find_all(pattern=pat):
+                    nm_node = n.get_match("NAME")
+                    if nm_node is None:
+                        continue
+                    nm = nm_node.text().strip()
+                    if not nm or nm in SKIP_NAMES or len(nm) > 80:
+                        continue
+                    rng = n.range()
+                    key = (nm, rng.start.line + 1)
+                    if key in seen_def:
+                        continue
+                    seen_def.add(key)
+                    body_txt = n.text()
+                    calls = sorted({m.group(1) for m in CALL_RE.finditer(body_txt) if m.group(1) != nm and m.group(1) not in SKIP_NAMES})[:80]
+                    defs.append({"name": nm, "line": rng.start.line + 1, "endLine": rng.end.line + 1, "calls": calls})
+            except BaseException:
+                continue
+    except BaseException:
+        pass
+    file_calls = sorted({m.group(1) for m in CALL_RE.finditer(src) if m.group(1) not in SKIP_NAMES})[:200]
+    cache["files"][rel] = {"mtimeMs": mtime, "size": size, "lang": lang, "defs": defs, "calls": file_calls}
+
+for stale in [k for k in list(cache["files"].keys()) if k not in current_rels]:
+    del cache["files"][stale]
+
+if updated_files > 0 and cache_path:
+    try:
+        os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+        tmp_c = cache_path + ".tmp"
+        with open(tmp_c, "w", encoding="utf-8") as cf:
+            json.dump(cache, cf, ensure_ascii=False)
+        os.replace(tmp_c, cache_path)
+    except Exception:
+        pass
+
+def_locations = defaultdict(list)
+callees_map = defaultdict(set)
+callers_map = defaultdict(set)
+file_refs = defaultdict(set)
+
+for rel, fdata in cache["files"].items():
+    for d in fdata.get("defs", []):
+        nm = d["name"]
+        def_locations[nm].append({"file": rel, "line": d["line"], "endLine": d["endLine"]})
+        for callee in d.get("calls", []):
+            callees_map[nm].add(callee)
+            callers_map[callee].add(nm)
+    for c in fdata.get("calls", []):
+        file_refs[c].add(rel)
+
+defined_set = set(def_locations.keys())
+# Restrict graph edges to symbols defined inside the repo for crisp call graphs
+repo_callers = {k: sorted(v & defined_set) for k, v in callers_map.items() if k in defined_set}
+repo_callees = {k: sorted(v & defined_set) for k, v in callees_map.items() if k in defined_set}
+
+if action == "overview":
+    hotspots = sorted(
+        [{"symbol": s, "inDegree": len(repo_callers.get(s, [])), "outDegree": len(repo_callees.get(s, [])), "files": len(file_refs.get(s, [])), "definedIn": def_locations[s][:2]} for s in defined_set],
+        key=lambda x: (-x["inDegree"], -x["files"], x["symbol"])
+    )[:20]
+    out = {
+        "ok": True,
+        "action": "overview",
+        "filesIndexed": len(cache["files"]),
+        "updatedFiles": updated_files,
+        "symbolsCount": len(defined_set),
+        "edgesCount": sum(len(v) for v in repo_callees.values()),
+        "topHubSymbols": hotspots
+    }
+else:
+    if not symbol:
+        out = {"ok": False, "error": f"'symbol' is required for action='{action}'."}
+    else:
+        target = symbol if symbol in defined_set else next((s for s in defined_set if s.lower() == symbol.lower()), None)
+        if not target:
+            sugg = [s for s in sorted(defined_set) if symbol.lower() in s.lower()][:8]
+            out = {"ok": False, "error": f"Symbol '{symbol}' not found in code graph.", "suggestions": sugg}
+        else:
+            def bfs(adj, start, max_d):
+                visited = {start: 0}
+                q = deque([(start, 0)])
+                layers = defaultdict(list)
+                while q:
+                    cur, d = q.popleft()
+                    if d >= max_d:
+                        continue
+                    for nxt in adj.get(cur, []):
+                        if nxt not in visited:
+                            visited[nxt] = d + 1
+                            layers[d + 1].append({"symbol": nxt, "via": cur, "definedIn": def_locations[nxt][:2]})
+                            q.append((nxt, d + 1))
+                return {f"hop_{k}": v[:40] for k, v in sorted(layers.items())}, sorted(set(visited.keys()) - {start})
+
+            if action == "callers":
+                layers, all_nodes = bfs(repo_callers, target, depth)
+                out = {"ok": True, "action": "callers", "symbol": target, "definedIn": def_locations[target], "updatedFiles": updated_files, "totalCallers": len(all_nodes), "layers": layers, "referencedInFiles": sorted(file_refs.get(target, set()))[:30]}
+            elif action == "callees":
+                layers, all_nodes = bfs(repo_callees, target, depth)
+                out = {"ok": True, "action": "callees", "symbol": target, "definedIn": def_locations[target], "updatedFiles": updated_files, "totalCallees": len(all_nodes), "layers": layers}
+            else:
+                up_layers, up_nodes = bfs(repo_callers, target, depth)
+                down_layers, down_nodes = bfs(repo_callees, target, 1)
+                impacted_files = set(file_refs.get(target, set()))
+                for loc in def_locations[target]:
+                    impacted_files.add(loc["file"])
+                for u in up_nodes:
+                    for loc in def_locations[u]:
+                        impacted_files.add(loc["file"])
+                    impacted_files.update(file_refs.get(u, set()))
+                sorted_files = sorted(impacted_files)
+                test_files = [f for f in sorted_files if ("test" in f.lower() or "spec" in f.lower())]
+                out = {
+                    "ok": True,
+                    "action": "impact",
+                    "symbol": target,
+                    "definedIn": def_locations[target],
+                    "updatedFiles": updated_files,
+                    "upstreamCallersCount": len(up_nodes),
+                    "upstreamLayers": up_layers,
+                    "directCalleesCount": len(down_nodes),
+                    "directCallees": down_layers.get("hop_1", [])[:20],
+                    "impactedFilesCount": len(sorted_files),
+                    "impactedFiles": sorted_files[:40],
+                    "impactedTestFiles": test_files[:20]
+                }
 
 print("__HUB_JSON__:" + json.dumps(out, ensure_ascii=False))
 `;
@@ -452,10 +717,140 @@ function extractMcpText(res) {
     .join("\n");
 }
 
+const CODE_GRAPH_EXT_TO_LANG = {
+  ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript", ".jsx": "javascript",
+  ".ts": "typescript", ".mts": "typescript", ".cts": "typescript", ".tsx": "tsx",
+  ".py": "python", ".go": "go", ".rs": "rust", ".cs": "csharp", ".java": "java"
+};
+
+function collectCodeGraphFiles(rootDir, maxFiles, { resolvePathSafe, isSensitivePathSafe }) {
+  const resolved = resolvePathSafe(rootDir);
+  if (!fs.existsSync(resolved)) throw new Error(`Path not found: ${resolved}`);
+  const st = fs.statSync(resolved);
+  const out = [];
+  if (st.isFile()) {
+    const lang = CODE_GRAPH_EXT_TO_LANG[path.extname(resolved).toLowerCase()];
+    if (lang && st.size <= 1_048_576 && !isSensitiveCheck(isSensitivePathSafe, resolved)) {
+      out.push({ path: resolved, rel: path.basename(resolved), mtimeMs: st.mtimeMs, size: st.size, lang });
+    }
+    return { resolvedRoot: path.dirname(resolved), files: out };
+  }
+  const walk = (dir) => {
+    if (out.length >= maxFiles) return;
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (out.length >= maxFiles) break;
+      if (e.isSymbolicLink()) continue;
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) {
+        if (AST_SKIP_DIRS.has(e.name) || e.name.startsWith(".")) continue;
+        walk(full);
+      } else if (e.isFile()) {
+        const lang = CODE_GRAPH_EXT_TO_LANG[path.extname(e.name).toLowerCase()];
+        if (!lang) continue;
+        try {
+          const fst = fs.statSync(full);
+          if (fst.size === 0 || fst.size > 1_048_576) continue;
+          const safe = resolvePathSafe(full);
+          if (isSensitiveCheck(isSensitivePathSafe, safe)) continue;
+          out.push({ path: safe, rel: path.relative(resolved, safe).replace(/\\/g, "/"), mtimeMs: fst.mtimeMs, size: fst.size, lang });
+        } catch {}
+      }
+    }
+  };
+  walk(resolved);
+  return { resolvedRoot: resolved, files: out };
+}
+
+function isLoopbackHost(hostname) {
+  const h = String(hostname || "").toLowerCase().replace(/^\[|\]$/g, "");
+  return h === "127.0.0.1" || h === "localhost" || h === "::1" || h.endsWith(".localhost");
+}
+
+function htmlToMarkdownClean(html) {
+  let s = String(html || "");
+  s = s.replace(/<!--[\s\S]*?-->/g, " ");
+  s = s.replace(/<(script|style|noscript|svg|nav|footer|iframe|template)[^>]*>[\s\S]*?<\/\1>/gi, "\n");
+  s = s.replace(/<h([1-6])[^>]*>([\s\S]*?)<\/h\1>/gi, (_, lvl, inner) => `\n${"#".repeat(Number(lvl))} ${inner.replace(/<[^>]+>/g, " ").trim()}\n`);
+  s = s.replace(/<pre[^>]*>([\s\S]*?)<\/pre>/gi, (_, inner) => `\n\`\`\`\n${inner.replace(/<[^>]+>/g, "")}\n\`\`\`\n`);
+  s = s.replace(/<code[^>]*>([\s\S]*?)<\/code>/gi, (_, inner) => `\`${inner.replace(/<[^>]+>/g, "").trim()}\``);
+  s = s.replace(/<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_, href, txt) => {
+    const cleanTxt = txt.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    return cleanTxt ? `[${cleanTxt}](${href})` : href;
+  });
+  s = s.replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, (_, inner) => `\n- ${inner.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()}`);
+  s = s.replace(/<tr[^>]*>([\s\S]*?)<\/tr>/gi, (_, inner) => {
+    const cells = [];
+    inner.replace(/<t[hd][^>]*>([\s\S]*?)<\/t[hd]>/gi, (__, c) => {
+      cells.push(c.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim());
+      return "";
+    });
+    return cells.length ? `\n| ${cells.join(" | ")} |` : "\n";
+  });
+  s = s.replace(/<(?:p|div|section|article|br|hr)[^>]*>/gi, "\n");
+  s = s.replace(/<[^>]+>/g, " ");
+  s = s
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'");
+  return s
+    .split(/\r?\n/)
+    .map((l) => l.replace(/[ \t]+/g, " ").trim())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function fetchDirectLoopback(targetUrl, { method, headers, bodyBuf, timeoutMs, maxBytes }) {
+  return new Promise((resolve, reject) => {
+    const mod = targetUrl.protocol === "https:" ? https : http;
+    const req = mod.request(targetUrl, { method, headers }, (res) => {
+      const chunks = [];
+      let total = 0;
+      let capped = false;
+      res.on("data", (chunk) => {
+        if (total + chunk.length > maxBytes) {
+          const take = Math.max(0, maxBytes - total);
+          if (take > 0) chunks.push(chunk.subarray(0, take));
+          total = maxBytes;
+          capped = true;
+          res.destroy();
+          return;
+        }
+        chunks.push(chunk);
+        total += chunk.length;
+      });
+      const done = () => {
+        resolve({
+          status: res.statusCode || 0,
+          statusText: res.statusMessage || "",
+          contentType: String(res.headers["content-type"] || ""),
+          text: Buffer.concat(chunks).toString("utf8"),
+          bodyBytes: total,
+          capped
+        });
+      };
+      res.on("end", done);
+      res.on("close", done);
+    });
+    req.setTimeout(timeoutMs, () => {
+      req.destroy(new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s`));
+    });
+    req.on("error", reject);
+    if (bodyBuf) req.write(bodyBuf);
+    req.end();
+  });
+}
+
 export function registerPowerTools(server, ctx) {
   const {
     DATA_DIR,
     TRASH_DIR,
+    TMP_CAPTURES_DIR,
     DEFAULT_CWD,
     getConfig,
     audit,
@@ -463,6 +858,8 @@ export function registerPowerTools(server, ctx) {
     isSensitivePathSafe,
     redactText,
     runWarmPython,
+    runWin32WorkerAction,
+    recordCallProgress,
     execFileAsync,
     checkpointStore,
     invokeInternalTool,
@@ -520,6 +917,7 @@ export function registerPowerTools(server, ctx) {
           const tn = String(toolName || "").trim();
           if (!tn) throw new Error("hub.call requires a non-empty tool name.");
           assertWithinBudget(tn);
+          recordCallProgress?.(`[${callsMade}/${maxCalls}] ${tn}...`);
           const ct0 = Date.now();
           const res = await invokeInternalTool(tn, args && typeof args === "object" ? args : {}, { __hubCodeMode: true });
           const text = extractMcpText(res);
@@ -529,7 +927,9 @@ export function registerPowerTools(server, ctx) {
             try { parsedJson = JSON.parse(trimmed); } catch {}
           }
           const ok = !res?.isError;
-          toolTrace.push({ tool: tn, ok, ms: Date.now() - ct0 });
+          const ms = Date.now() - ct0;
+          toolTrace.push({ tool: tn, ok, ms });
+          recordCallProgress?.(`[${callsMade}/${maxCalls}] ${tn} ${ok ? "ok" : "err"} (${ms}ms)`);
           return { ok, isError: Boolean(res?.isError), text, json: parsedJson };
         },
         parallel: async (items = [], concurrency = 4) => {
@@ -703,13 +1103,13 @@ export function registerPowerTools(server, ctx) {
     }
   );
 
-  // 3. Universal Document-to-Markdown Reader (MarkItDown)
+  // 3. Universal Document-to-Markdown Reader (MarkItDown + Scanned-PDF WinRT OCR Fallback)
   server.tool(
     "read_document",
-    "Convert local PDF, DOCX, XLSX, PPTX, HTML, EPUB, CSV, XML, or ZIP into clean paginated Markdown via MarkItDown (read-only, allowedRoots enforced).",
+    "Convert local PDF (with automatic WinRT OCR fallback for scanned PDFs), DOCX, XLSX, PPTX, HTML, EPUB, CSV, XML, or ZIP into clean paginated Markdown (read-only, allowedRoots enforced).",
     READ_DOCUMENT_SCHEMA,
-    async ({ filePath, offsetChars, maxChars }) => {
-      audit("read_document", { filePath, offsetChars, maxChars });
+    async ({ filePath, offsetChars, maxChars, ocrFallback, maxOcrPages }) => {
+      audit("read_document", { filePath, offsetChars, maxChars, ocrFallback, maxOcrPages });
       try {
         const resolved = resolvePathSafe(filePath);
         if (!fs.existsSync(resolved)) {
@@ -738,6 +1138,54 @@ export function registerPowerTools(server, ctx) {
           return { content: [{ type: "text", text: `[read_document error] ${redact(pyRes.data?.error || pyRes.error || "Conversion failed")}` }], isError: true };
         }
         const d = pyRes.data;
+        const isPdf = path.extname(resolved).toLowerCase() === ".pdf";
+        const extractedCompactLen = String(d.markdown || "").replace(/\s+/g, "").length;
+
+        if (isPdf && ocrFallback !== false && offsetChars === 0 && extractedCompactLen < 40 && typeof runWin32WorkerAction === "function") {
+          const outDir = TMP_CAPTURES_DIR || path.join(DATA_DIR || os.tmpdir(), "tmp_captures");
+          const prefix = `pdf_ocr_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
+          const renderedPaths = [];
+          try {
+            recordCallProgress?.("检测到扫描件 PDF，正在渲染页面用于 WinRT OCR...");
+            const rendRes = await runStructuredPython({
+              script: PY_PDF_RENDER_SCRIPT,
+              payload: { filePath: resolved, outDir, prefix, maxPages: maxOcrPages },
+              runWarmPython,
+              execFileAsync,
+              pythonPath: cfg.pythonPath || "",
+              cwd: DEFAULT_CWD,
+              timeoutMs: 30_000,
+              maxOutputChars: 128 * 1024
+            });
+            if (rendRes.ok && rendRes.data?.ok && Array.isArray(rendRes.data.rendered) && rendRes.data.rendered.length > 0) {
+              const pageMd = [];
+              for (const item of rendRes.data.rendered) {
+                renderedPaths.push(item.path);
+                recordCallProgress?.(`OCR 识别 PDF 第 ${item.page}/${rendRes.data.rendered.length} 页...`);
+                const ocrRes = await runWin32WorkerAction({ Action: "ocr", ImagePath: item.path, NoCache: true }, 15000);
+                const lines = Array.isArray(ocrRes?.lines)
+                  ? ocrRes.lines.map((l) => String(l?.text ?? l?.Text ?? l ?? "").trim()).filter(Boolean)
+                  : (typeof ocrRes?.text === "string" ? [ocrRes.text.trim()].filter(Boolean) : []);
+                pageMd.push(`## Page ${item.page} (WinRT OCR)\n${lines.length ? lines.join("\n") : "(no text detected)"}`);
+              }
+              const combined = pageMd.join("\n\n");
+              const chunk = combined.slice(0, maxChars);
+              const hasMore = combined.length > chunk.length;
+              const header = [
+                `Document: ${resolved} (${(st.size / 1024).toFixed(1)} KB)`,
+                `Engine: WinRT OCR fallback (${rendRes.data.rendered.length}/${rendRes.data.totalPages} pages)`,
+                `Chars: 0-${chunk.length}/${combined.length}${hasMore ? ` (truncated at ${maxChars} chars)` : ""}`
+              ].join("\n");
+              return { content: [{ type: "text", text: `${header}\n\n${redact(chunk)}` }] };
+            }
+          } catch {}
+          finally {
+            for (const p of renderedPaths) {
+              try { fs.rmSync(p, { force: true }); } catch {}
+            }
+          }
+        }
+
         const header = [
           `Document: ${resolved} (${(st.size / 1024).toFixed(1)} KB)`,
           `Chars: ${d.offsetChars}-${d.offsetChars + d.returnedChars}/${d.totalChars}${d.hasMore ? ` (more available; next offsetChars=${d.nextOffsetChars})` : ""}`,
@@ -810,6 +1258,159 @@ export function registerPowerTools(server, ctx) {
         return { content: [{ type: "text", text: md }] };
       } catch (err) {
         return { content: [{ type: "text", text: `[data_query error] ${redact(String(err?.message || err))}` }], isError: true };
+      }
+    }
+  );
+
+  // 5. Codebase Call Graph & Impact Analysis (ast-grep-py + incremental cache)
+  server.tool(
+    "code_graph",
+    "Build/query an incremental AST call graph (overview, callers, callees, impact) across JS/TS/Python/Go/Rust/C#/Java to map upstream callers and affected files in 1 call.",
+    CODE_GRAPH_SCHEMA,
+    async ({ action, rootDir, symbol, depth, maxFiles }) => {
+      audit("code_graph", { action, rootDir, symbol: symbol || null, depth });
+      try {
+        const { resolvedRoot, files } = collectCodeGraphFiles(rootDir, maxFiles, { resolvePathSafe, isSensitivePathSafe });
+        if (files.length === 0) {
+          return { content: [{ type: "text", text: JSON.stringify({ ok: true, action, filesIndexed: 0, message: "No supported source files found." }, null, 2) }] };
+        }
+        recordCallProgress?.(`code_graph(${action}): 扫描 ${files.length} 个源码文件...`);
+        const hash = crypto.createHash("sha1").update(resolvedRoot.toLowerCase()).digest("hex").slice(0, 12);
+        const cachePath = path.join(DATA_DIR || path.dirname(TRASH_DIR || process.cwd()), `code-graph-${hash}.json`);
+        const cfg = getConfig() || {};
+        const pyRes = await runStructuredPython({
+          script: PY_CODE_GRAPH_SCRIPT,
+          payload: { cachePath, action, symbol: symbol || "", depth, files },
+          runWarmPython,
+          execFileAsync,
+          pythonPath: cfg.pythonPath || "",
+          cwd: DEFAULT_CWD,
+          timeoutMs: 30_000,
+          maxOutputChars: 2 * 1024 * 1024
+        });
+        if (!pyRes.ok || !pyRes.data?.ok) {
+          return { content: [{ type: "text", text: `[code_graph error] ${redact(pyRes.data?.error || pyRes.error || "Graph query failed")}` }], isError: true };
+        }
+        let text = redact(JSON.stringify({ ...pyRes.data, warmHit: pyRes.warmHit, elapsedMs: pyRes.durationMs }, null, 2));
+        if (text.length > 26000) text = `${text.slice(0, 26000)}\n...[truncated at 26000 chars]`;
+        return { content: [{ type: "text", text }] };
+      } catch (err) {
+        return { content: [{ type: "text", text: `[code_graph error] ${redact(String(err?.message || err))}` }], isError: true };
+      }
+    }
+  );
+
+  // 6. Local/Public HTTP Fetch & Clean HTML-to-Markdown Converter
+  server.tool(
+    "web_fetch",
+    "Fetch localhost/LAN APIs (bypasses proxy) or public web pages, converting HTML into clean compact Markdown with Secret Shield redaction (GET/HEAD read-only; POST/PUT/PATCH/DELETE guarded).",
+    WEB_FETCH_SCHEMA,
+    async ({ url, method, headers, body, extractMarkdown, timeoutSec, maxChars }) => {
+      const m = String(method || "GET").toUpperCase();
+      const safeHeaderNames = headers && typeof headers === "object" ? Object.keys(headers) : [];
+      audit("web_fetch", { method: m, url: String(url || "").slice(0, 160), headerNames: safeHeaderNames });
+      try {
+        let parsed;
+        try { parsed = new URL(String(url || "").trim()); } catch {
+          return { content: [{ type: "text", text: `[web_fetch] Invalid URL: ${url}` }], isError: true };
+        }
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+          return { content: [{ type: "text", text: `[web_fetch] Only http:// and https:// URLs are allowed (got ${parsed.protocol}).` }], isError: true };
+        }
+        const hostLow = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+        if (hostLow === "169.254.169.254" || hostLow === "metadata.google.internal" || hostLow === "metadata.goog") {
+          return { content: [{ type: "text", text: `[web_fetch] Blocked cloud metadata endpoint: ${hostLow}` }], isError: true };
+        }
+
+        const reqHeaders = {};
+        if (headers && typeof headers === "object") {
+          for (const [k, v] of Object.entries(headers)) {
+            if (!/[\r\n]/.test(k) && !/[\r\n]/.test(String(v ?? ""))) {
+              reqHeaders[k] = String(v ?? "");
+            }
+          }
+        }
+        let bodyBuf = null;
+        if (body !== undefined && body !== null && m !== "GET" && m !== "HEAD") {
+          if (typeof body === "string") {
+            bodyBuf = Buffer.from(body, "utf8");
+          } else {
+            bodyBuf = Buffer.from(JSON.stringify(body), "utf8");
+            if (!Object.keys(reqHeaders).some((k) => k.toLowerCase() === "content-type")) {
+              reqHeaders["Content-Type"] = "application/json";
+            }
+          }
+          reqHeaders["Content-Length"] = String(bodyBuf.byteLength);
+        }
+
+        const t0 = Date.now();
+        const timeoutMs = timeoutSec * 1000;
+        const MAX_BODY_BYTES = 4 * 1024 * 1024;
+        let resp;
+        if (isLoopbackHost(parsed.hostname)) {
+          resp = await fetchDirectLoopback(parsed, { method: m, headers: reqHeaders, bodyBuf, timeoutMs, maxBytes: MAX_BODY_BYTES });
+        } else {
+          const r = await fetch(parsed.href, {
+            method: m,
+            headers: reqHeaders,
+            ...(bodyBuf ? { body: bodyBuf } : {}),
+            signal: AbortSignal.timeout(timeoutMs)
+          });
+          const buf = Buffer.from(await r.arrayBuffer());
+          const capped = buf.byteLength > MAX_BODY_BYTES;
+          const sliced = capped ? buf.subarray(0, MAX_BODY_BYTES) : buf;
+          resp = {
+            status: r.status,
+            statusText: r.statusText,
+            contentType: r.headers.get("content-type") || "",
+            text: sliced.toString("utf8"),
+            bodyBytes: buf.byteLength,
+            capped
+          };
+        }
+        const elapsedMs = Date.now() - t0;
+        let contentOut = resp.text;
+        const isHtml = /text\/html|application\/xhtml/i.test(resp.contentType);
+        if (extractMarkdown && isHtml) {
+          contentOut = htmlToMarkdownClean(contentOut);
+        }
+        contentOut = redact(contentOut);
+        const truncated = resp.capped || contentOut.length > maxChars;
+        if (contentOut.length > maxChars) {
+          contentOut = `${contentOut.slice(0, maxChars)}\n...[truncated at ${maxChars} chars]`;
+        }
+        const headerLine = `HTTP ${resp.status} ${resp.statusText} | ${m} ${parsed.origin}${parsed.pathname} | ${elapsedMs}ms | ${resp.bodyBytes}B${isHtml && extractMarkdown ? " (Markdown)" : ""}`;
+        return {
+          content: [{ type: "text", text: `${headerLine}\n\n${contentOut}` }],
+          ...(resp.status >= 400 ? { isError: true } : {})
+        };
+      } catch (err) {
+        return { content: [{ type: "text", text: `[web_fetch error] ${redact(String(err?.message || err))}` }], isError: true };
+      }
+    }
+  );
+
+  // 7. Local Markdown/Docs BM25 Search (Node 24 built-in node:sqlite FTS5)
+  server.tool(
+    "doc_search",
+    "Fast incremental BM25 search across local .md/.txt/.rst documentation using Node 24 built-in SQLite FTS5 (heading-aware chunks, English + Chinese support, zero GPU/daemon).",
+    DOC_SEARCH_SCHEMA,
+    async ({ rootDir, query, limit, maxFiles }) => {
+      audit("doc_search", { rootDir, query: query.slice(0, 80), limit });
+      try {
+        const res = searchLocalDocs({
+          rootDir,
+          query,
+          dataDir: DATA_DIR || path.dirname(TRASH_DIR || process.cwd()),
+          limit,
+          maxFiles,
+          resolvePathSafe,
+          isSensitivePathSafe,
+          redactText: redact
+        });
+        return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+      } catch (err) {
+        return { content: [{ type: "text", text: `[doc_search error] ${redact(String(err?.message || err))}` }], isError: true };
       }
     }
   );

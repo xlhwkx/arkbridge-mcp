@@ -30,16 +30,19 @@
 
     <section class="card z3-speed" aria-label="执行速度">
       <div class="speed-top">
-        <span class="speed-metrics num" id="speedMetrics">末次 — · P50 — · P95 —</span>
-        <span class="err-badge num" id="speedErrBadge">错误 0</span>
+        <span class="speed-metrics num" id="speedMetrics">总计 0 · 末次 — · P50 — · P95 —</span>
+        <span class="speed-badges"><span class="active-badge num" id="speedActiveBadge" hidden>⚡ 0</span><span class="err-badge num" id="speedErrBadge">错误 0</span></span>
       </div>
-      <svg class="sparkline" id="speedSpark" viewBox="0 0 240 18" preserveAspectRatio="none" aria-hidden="true"></svg>
+      <svg class="sparkline" id="speedSpark" viewBox="0 0 360 22" preserveAspectRatio="none" aria-hidden="true"></svg>
     </section>
 
     <section class="card z4-feed">
       <div class="feed-head">
         <span class="feed-title">最近执行 (<span class="num" id="feedCount">0</span>)</span>
-        <button class="sse-pill" id="sseStatusBtn" type="button" title="点击重连实时流"><i class="dot off" id="sseDot"></i><span id="sseText">连接中</span></button>
+        <div class="feed-head-right">
+          <div class="feed-filters" id="feedFilters"><button class="f-btn active" type="button" data-filter="all">全部</button><button class="f-btn" type="button" data-filter="err">错误</button><button class="f-btn" type="button" data-filter="clear">清空</button></div>
+          <button class="sse-pill" id="sseStatusBtn" type="button" title="点击重连实时流"><i class="dot off" id="sseDot"></i><span id="sseText">连接中</span></button>
+        </div>
       </div>
       <div class="feed-list" id="feedList"><div class="feed-empty">暂无执行记录</div></div>
     </section>
@@ -116,7 +119,7 @@
             <label class="switch"><input type="checkbox" id="swAutoOpen"><span class="slider"></span></label>
           </div>
           <div class="d-row">
-            <span class="d-sub">独立伴随窗口 (380×820)</span>
+            <span class="d-sub">独立伴随窗口 (520×900)</span>
             <button class="btn btn-xs" id="popoutBtn" type="button">弹出侧边卡</button>
           </div>
         </div>
