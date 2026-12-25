@@ -2,12 +2,12 @@
 
 ## Supported Versions
 
-Security fixes are released on the latest `5.x` minor version:
+Security fixes are released on the latest `6.x` minor version:
 
 | Version | Supported |
 | :--- | :--- |
-| `5.2.x` (latest) | :white_check_mark: |
-| `< 5.2.0` | :x: Please upgrade to the latest release |
+| `6.1.x` (latest) | :white_check_mark: |
+| `< 6.1.0` | :x: Please upgrade to the latest release |
 
 ## Built-In Security Boundaries
 
@@ -27,5 +27,5 @@ Gemini Local Master Hub is designed strictly for **personal single-machine use**
 If you discover a security vulnerability (such as path traversal, auth bypass, secret leakage, or command injection):
 
 1. **Do NOT open a public GitHub issue** with exploit details.
-2. Please use **[GitHub Private Vulnerability Reporting](https://github.com/441777523/gemini-local-master-hub/security/advisories/new)** under the repository's **Security → Advisories → Report a vulnerability** tab (preferred), or contact the maintainer privately via [GitHub (`@441777523`)](https://github.com/441777523).
+2. Please use **[GitHub Private Vulnerability Reporting](https://github.com/xlhwkx/gemini-local-master-hub/security/advisories/new)** under the repository's **Security → Advisories → Report a vulnerability** tab (preferred), or contact the maintainer privately via [GitHub (`@xlhwkx`)](https://github.com/xlhwkx).
 3. Include affected version, OS, reproduction steps, and potential impact. We aim to acknowledge reports within **72 hours** and release a fix promptly.

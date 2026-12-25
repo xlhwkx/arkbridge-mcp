@@ -141,6 +141,19 @@ foreach ($dir in $SyncDirs) {
 }
 Write-Log "Synced core/, lib/, tools/, ui/."
 
+$srcPlugins = Join-Path $SourceHub "plugins"
+$dstPlugins = Join-Path $TargetDir "plugins"
+if (Test-Path $srcPlugins) {
+  if ($DryRun) {
+    Write-Host "  [DIR]  plugins/ (additive, preserves user *.plugin.mjs)"
+  } else {
+    $null = robocopy $srcPlugins $dstPlugins /E /NFL /NDL /NJH /NJS /NC /NS
+    if ($LASTEXITCODE -ge 8) {
+      throw "robocopy failed for plugins with exit code $LASTEXITCODE"
+    }
+  }
+}
+
 if ($BuildNative) {
   Write-Log "Building native C# projects..."
   $nativeProjects = @(

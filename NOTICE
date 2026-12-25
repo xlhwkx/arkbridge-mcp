@@ -1,0 +1,42 @@
+Gemini Local Master Hub (v6.1+ Microkernel Edition)
+Licensed under the GNU Affero General Public License v3.0 only (AGPL-3.0-only).
+
+================================================================================
+1. Upstream Attribution
+================================================================================
+This project is a heavily refactored derivative work originally forked from:
+  - Project: gemini-local-master-hub (up to v2.11.5, commit c7f13a1, December 2026)
+  - Original Author: @441777523 (https://github.com/441777523/gemini-local-master-hub)
+  - Upstream License: GNU Affero General Public License v3.0 (AGPL-3.0-only)
+
+All original copyright notices and git commit history from the upstream authors
+are preserved in accordance with AGPL-3.0 Sections 4 and 5.
+
+================================================================================
+2. Prominent Modification Notice (AGPL-3.0 Section 5a)
+================================================================================
+Modified and re-architected by @xlhwkx (https://github.com/xlhwkx/gemini-local-master-hub)
+in December 2026 (v3.0.0 through v6.1.0+). Major architectural changes include:
+
+  - [v6.0 - v6.1] Microkernel & CQRS Architecture:
+    * 22-Tool CQRS Read/Write Domain Facades (12 zero-prompt readOnlyHint=true
+      query facades + 10 write/exec facades, -57% schema token overhead, 100%
+      backwards-compatible with all 65 atomic tools).
+    * Concurrency-safe compiled McpServer lease pool (<2ms warm HTTP hot-path).
+    * Layered ServiceContainer (11 frozen domain namespaces) & Zero-Core-Edit
+      drop-in plugin SDK (hub/plugins/*.plugin.mjs & <DATA_DIR>/plugins/*.plugin.mjs).
+    * Unified SQLite WAL structured audit store (hub-audit.sqlite) & modular
+      decomposition of all >1,000-line core modules.
+
+  - [v5.0 - v5.3] Native Windows Engines, Semantic Memory & Tunnel Hardening:
+    * Precompiled .NET 10 C# win32-fast-worker (FlaUI UIA3 accessibility tree &
+      control invocation, Skydive click-through overlay, Double-Esc emergency stop,
+      ROI OCR & 8x8 perceptual frame cache).
+    * Native C# WebView2 Dynamic Island (hub-panel.exe) & collapsible drawer
+      with persistent hourly today / 24h / 30d / session metrics rollup.
+    * SQLite WAL + FTS5 + sqlite-vec hybrid semantic memory & doc_search,
+      QuickJS WebAssembly sandboxed code_mode, ast-grep, AST code_graph,
+      DuckDB data_query, MarkItDown+OCR read_document, Crawl4AI web_fetch,
+      everything_search, repo_pack, faster-whisper media_transcribe & Typst/Mermaid
+      render_artifact.
+    * 25-second end-to-end Cloudflare Edge keepalive & zero-precheck fast reconnect.

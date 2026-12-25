@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
+import { findLocalBinary } from "../../lib/winget-bins.mjs";
 
 export const EVERYTHING_SEARCH_SCHEMA = {
   query: z.string().min(1).describe("Filename or Everything search query (e.g. '*.pdf', 'report 2026', 'ext:ts;mjs auth')"),
@@ -13,21 +14,12 @@ export const EVERYTHING_SEARCH_SCHEMA = {
 };
 
 export function findEverythingCli(hubDir = "") {
-  const candidates = [
+  return findLocalBinary("es.exe", [
     hubDir ? path.join(hubDir, "bin", "es.exe") : "",
     "C:\\Program Files\\Everything\\es.exe",
     "C:\\Program Files (x86)\\Everything\\es.exe",
     process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, "Microsoft", "WindowsApps", "es.exe") : ""
-  ].filter(Boolean);
-  for (const c of candidates) {
-    try { if (fs.existsSync(c)) return c; } catch {}
-  }
-  const pathDirs = String(process.env.PATH || "").split(path.delimiter).filter(Boolean);
-  for (const d of pathDirs) {
-    const p = path.join(d, "es.exe");
-    try { if (fs.existsSync(p)) return p; } catch {}
-  }
-  return null;
+  ].filter(Boolean));
 }
 
 export function registerEverythingSearchTool(server, {

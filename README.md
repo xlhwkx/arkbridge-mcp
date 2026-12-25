@@ -8,52 +8,15 @@
 
 *同时原生兼容 Meta Muse、Today、Manus Cue、Claude、ChatGPT、Open WebUI 等常见云端 AI，一台电脑一套服务全打通*
 
-*支持 Windows / macOS / Linux · v6.0 微内核架构：默认暴露 22 个 CQRS 读写分离领域门面工具（内部 100% 兼容 65 个原子工具，Schema 直降 65%+ 且只读免确认）· 已编译 McpServer 实例池（热路径 `<0.4ms`）· .NET 10 Win32/FlaUI UIA3 桌面引擎 + Skydive 穿透标注 & 双击 Esc 急停 · SQLite WAL 统一审计与 `sqlite-vec` 语义记忆 · 25s 端到端公网穿透保活 · 原生灵动岛（今日 / 24h / 30天持久化遥测）*
+*支持 Windows / macOS / Linux · v6.1 微内核架构（支持 `*.plugin.mjs` 零改核热插拔扩展）：默认暴露 22 个 CQRS 读写分离领域门面工具（内部 100% 兼容 65 个原子工具，Schema 直降 65%+ 且只读免确认）· 已编译 McpServer 实例池（热路径 `<0.4ms`）· .NET 10 Win32/FlaUI UIA3 桌面引擎 + Skydive 穿透标注 & 双击 Esc 急停 · SQLite WAL 统一审计与 `sqlite-vec` 语义记忆 · 25s 端到端公网穿透保活 · 原生灵动岛（今日 / 24h / 30天持久化遥测）*
 
 <p>
-  <a href="https://wool.softsky.site/?sort=new"><img src="https://img.shields.io/badge/SoftSky%20%E5%85%A8%E7%90%83%E7%BE%8A%E6%AF%9B%E7%BD%91-19200%2B%20%E5%85%8D%E8%B4%B9%20AI%2F%E4%BA%91%E8%B5%84%E6%BA%90-ff6b00?style=flat-square&logo=cloudflare&logoColor=white" alt="SoftSky 全球 AI & 云全免费资源雷达" /></a>
-  <a href="https://github.com/441777523/gemini-local-master-hub/stargazers"><img src="https://img.shields.io/github/stars/441777523/gemini-local-master-hub?style=flat-square&logo=github&color=f59e0b" alt="GitHub Stars" /></a>
-  <a href="https://www.npmjs.com/package/gemini-local-master-hub"><img src="https://img.shields.io/npm/dt/gemini-local-master-hub?style=flat-square&logo=npm&label=npm%20Downloads&color=cb3837" alt="npm Downloads" /></a>
-  <a href="https://www.npmjs.com/package/gemini-local-master-hub"><img src="https://img.shields.io/npm/v/gemini-local-master-hub?style=flat-square&logo=npm&label=npm&color=007ec6" alt="npm Version" /></a>
-  <a href="https://github.com/441777523/gemini-local-master-hub/releases"><img src="https://img.shields.io/github/v/release/441777523/gemini-local-master-hub?style=flat-square&color=2563eb" alt="Release" /></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/github/license/441777523/gemini-local-master-hub?style=flat-square&color=16a34a" alt="License" /></a>
-  <a href="https://github.com/441777523/gemini-local-master-hub"><img src="https://komarev.com/ghpvc/?username=441777523-gemini-local-master-hub&label=Views&color=brightgreen&style=flat-square" alt="Views" /></a>
-  <a href="#交流与反馈"><img src="https://img.shields.io/badge/QQ%E4%BA%A4%E6%B5%81%E7%BE%A4-1103202551-12B7F5?style=flat-square&logo=tencentqq&logoColor=white" alt="QQ 交流群 1103202551" /></a>
-</p>
-
-<p>
-  <a href="https://registry.modelcontextprotocol.io/v0/servers?search=io.github.441777523/gemini-local-master-hub"><img src="https://img.shields.io/badge/MCP%20Registry-Official%20Listed-6366f1?style=flat-square&logo=modelcontextprotocol&logoColor=white" alt="Official MCP Registry" /></a>
-  <a href="https://mcprush.com/to/gemini-local-master-hub-mcp?ref=badge"><img src="https://mcprush.com/badge/gemini-local-master-hub-mcp/score.svg" alt="Gemini Local Master Hub MCP on mcprush" /></a>
-  <a href="https://glama.ai/mcp/servers/441777523/gemini-local-master-hub"><img src="https://img.shields.io/badge/Glama-Claimed%20%7C%20License%20A%20%7C%20TDQS%20B-22c55e?style=flat-square" alt="Glama Listed" /></a>
-  <a href="https://scorecard.dev/viewer/?uri=github.com/441777523/gemini-local-master-hub"><img src="https://img.shields.io/ossf-scorecard/github.com/441777523/gemini-local-master-hub?style=flat-square&label=OpenSSF%20Scorecard" alt="OpenSSF Scorecard" /></a>
-  <a href="https://www.bestpractices.dev/projects/18083"><img src="https://www.bestpractices.dev/projects/18083/badge" alt="OpenSSF Best Practices" /></a>
-  <a href="https://github.com/Piebald-AI/awesome-gemini-cli"><img src="https://img.shields.io/badge/Awesome-Gemini%20CLI-8b5cf6?style=flat-square&logo=googlegemini&logoColor=white" alt="Awesome Gemini CLI" /></a>
-  <a href="https://github.com/TensorBlock/awesome-mcp-servers"><img src="https://img.shields.io/badge/Awesome-MCP%20Servers-0ea5e9?style=flat-square" alt="Awesome MCP Servers" /></a>
-  <a href="https://github.com/toolsdk-ai/toolsdk-mcp-registry/blob/main/packages/coding-agents/gemini-local-master-hub.json"><img src="https://img.shields.io/badge/ToolSDK-MCP%20Registry-14b8a6?style=flat-square" alt="ToolSDK MCP Registry" /></a>
-</p>
-
-<p>
-  <strong>中文</strong> · <a href="./README_EN.md">English</a> · <a href="./CHANGELOG.md">更新日志</a> · <a href="./SECURITY.md">安全策略</a> · <a href="./llms.txt">llms.txt</a>
+  <strong>中文</strong> · <a href="./README_EN.md">English</a> · <a href="./ARCHITECTURE.md">架构设计</a> · <a href="./hub/plugins/README.md">插件扩展 SDK</a> · <a href="./CONTRIBUTING.md">贡献指南</a> · <a href="./NOTICE">上游致谢 (NOTICE)</a> · <a href="./SECURITY.md">安全策略</a> · <a href="./LICENSE">AGPL-3.0</a>
 </p>
 
 </div>
 
 ---
-
-> [!TIP]
-> ### 🔥 站长力荐 · 全球免费 AI & 云资源雷达：[**https://wool.softsky.site/?sort=new**](https://wool.softsky.site/?sort=new)
-> 实时聚合全球 **19,200+** 条有效免费 AI 大模型 API、免绑卡额度、免费生图生视频、永久免费 VPS/GPU、纯净住宅 IP 与域名资源，每 10 分钟自动巡检去重！
->
-> 🎁 **本仓库粉丝专属福利 · 免费赠送 10 张「1 小时 VIP 体验卡」（每张可解锁 10 条会员严选，先到先得）**
-> 打开 [**wool.softsky.site**](https://wool.softsky.site/?sort=new) → 登录后点击「兑换码」输入以下任意一张即可激活（每账号限兑 1 次）：
->
-> | # | 兑换码 | # | 兑换码 |
-> | :-: | :--- | :-: | :--- |
-> | 1 | `TRY1H-524ECD-7D57D5` | 6 | `TRY1H-C6A012-013364` |
-> | 2 | `TRY1H-38938F-0786AF` | 7 | `TRY1H-F0129F-DA0E8F` |
-> | 3 | `TRY1H-1172B2-41376B` | 8 | `TRY1H-7CE193-D2BEDC` |
-> | 4 | `TRY1H-DCF3EB-EF8670` | 9 | `TRY1H-FB0E1E-664877` |
-> | 5 | `TRY1H-C0100C-F105E2` | 10 | `TRY1H-7F6C9E-2184F0` |
 
 > **装上 Gemini Local Master Hub，网页版 / 桌面端 / 手机端 Gemini 直接长出「手和眼」：**
 > 你在对话里发一句话，它就能直接帮你查电脑、改代码（改错自动还原）、开不掉线的中文终端、操控浏览器和桌面软件，还能把重活直接派给你电脑里的 Claude Code / Codex / Antigravity / Gemini CLI 后台去干。
@@ -61,7 +24,7 @@
 
 平时用网页版或桌面版 **Gemini**，它只能隔着屏幕给你贴代码、出主意——碰不到你硬盘里的项目、跑不了终端和脚本、看不到网页报错、点不了桌面软件，也没法指挥你电脑里装的其他 AI 工具。
 
-**Gemini Local Master Hub（v6.0.0）** 原生支持 **Windows**（并兼容 macOS / Linux），采用 **CQRS 读写分离领域门面 + 已编译实例池微内核架构**：远程 MCP 默认仅暴露 **22 个高内聚门面工具**（其中 12 个纯只读门面标注 `readOnlyHint: true` 免弹窗确认，Schema 体积直降 65%+，同时底层 `tools/call` / `code_mode` 100% 兼容全部 **65 个原子能力**，支持 `exposureMode: "cqrs" | "progressive" | "full"` 按需切换），配合 **已编译 `McpServer` 租约池（热路径 `<0.4ms`）**、**25 秒公网边缘端到端保活单进程隧道**、**常驻 PowerShell / Python 热池 + .NET 10 原生 Win32/OCR/FlaUI UIA3 引擎**、**SQLite WAL 统一审计（`hub-audit.sqlite`）与 `sqlite-vec` 跨会话语义记忆**、**一键预设生态**（`dbhub` / `everything` / `omniparser` / `playwright` / `serena` / `context7`）以及**原生 WebView2 灵动岛（今日 / 24h / 30天持久化遥测）与右侧折叠遥测控制台**：
+**Gemini Local Master Hub（v6.1.0）** 原生支持 **Windows**（并兼容 macOS / Linux），采用 **CQRS 读写分离领域门面 + 已编译实例池微内核架构**：远程 MCP 默认仅暴露 **22 个高内聚门面工具**（其中 12 个纯只读门面标注 `readOnlyHint: true` 免弹窗确认，Schema 体积直降 65%+，同时底层 `tools/call` / `code_mode` 100% 兼容全部 **65 个原子能力**，支持 `exposureMode: "cqrs" | "progressive" | "full"` 按需切换），配合 **已编译 `McpServer` 租约池（热路径 `<0.4ms`）**、**25 秒公网边缘端到端保活单进程隧道**、**常驻 PowerShell / Python 热池 + .NET 10 原生 Win32/OCR/FlaUI UIA3 引擎**、**SQLite WAL 统一审计（`hub-audit.sqlite`）与 `sqlite-vec` 跨会话语义记忆**、**一键预设生态**（`dbhub` / `everything` / `omniparser` / `playwright` / `serena` / `context7`）以及**原生 WebView2 灵动岛（今日 / 24h / 30天持久化遥测）与右侧折叠遥测控制台**：
 
 - **像本机编程助手一样写代码、改完不怕翻车**：批量读文件、查代码结构、搜全项目、一次改多个文件；改完自动跑检查，一旦报错**自动恢复原状**，还支持在控制台点一下按钮整批回滚。
 - **一句顶十句，省时间也省对话额度**：支持**多步连跑**（一次指令连做「搜文件 → 读代码 → 改代码 → 跑测试」），减少公网来回等待；自带**不会断线的中文交互终端**（PowerShell / Bash / Python / Node），变量和上下文跨轮保留，彻底告别中文乱码。
@@ -85,16 +48,6 @@
   - **安全与接入**：自动弹出时机与窗口形态设置、快速直连链接一键换锁、OAuth 2.1 PIN 门禁、三档安全权限、一键熔断写入（423）、目录白名单与 Checkpoints 一键回滚。
   - **审计与性能**：单工具 P95/Avg/Max 耗时与错误率看板 + 按控制方（Client）追踪的脱敏审计日志。
 - **克制的新版本更新提示**：每 2 小时自动双源检查（GitHub Releases + npm registry 兜底），有新版时在面板顶部显示一次轻量提示条，侧边栏随时可点 **「检查更新」** 决定「立即更新 / 暂不更新 / 跳过此版本」。
-
-### 官方收录与第三方安全/质量评级
-
-| 权威平台 / 榜单 | 收录与评级状态 | 实测亮点 |
-| :--- | :--- | :--- |
-| **[Official MCP Registry](https://github.com/modelcontextprotocol/registry)** | **官方总注册表已认证（`active`）** | 官方命名空间 `io.github.441777523/gemini-local-master-hub` 已通过 GitHub OIDC 自动同步至 **`v2.11.5`**，供全球 MCP 客户端与目录索引 |
-| **[mcprush](https://mcprush.com/to/gemini-local-master-hub-mcp?ref=badge)** | **Security `A`**（最高安全等级） | 本地高权限系统操控类 MCP 仍通过安全审计获评 **`A`**，且支持本地免登录直用（`high access, no sign-in`） |
-| **[Glama](https://glama.ai/mcp/servers/441777523/gemini-local-master-hub)** | **作者认证（Claimed）· License `A` · TDQS `B` (`3.2/5.0`)** | 容器自动探测已通过：开源合规 **`A`**、功能完备度 **`4/5`**、命名规范性 **`4/5`**、质量 **`B`**、维护 **`B`** |
-| **[OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/441777523/gemini-local-master-hub)** | **实时动态安全评分（已接入 CodeQL SAST & Dependabot）** | `Vulnerabilities`、`SAST`、`Security-Policy`、`Token-Permissions`、`Dependency-Update-Tool`、`Binary-Artifacts`、`Dangerous-Workflow`、`License` 均获 **`10/10`** |
-| **GitHub Awesome 精选榜与生态目录** | **4 个 Awesome 榜正式合入 + 多站收录** | 已收录于 [Piebald-AI/awesome-gemini-cli](https://github.com/Piebald-AI/awesome-gemini-cli)、[TensorBlock/awesome-mcp-servers](https://github.com/TensorBlock/awesome-mcp-servers)、[MobinX/awesome-mcp-list](https://github.com/MobinX/awesome-mcp-list)、[Sagargupta16/awesome-mcp-servers](https://github.com/Sagargupta16/awesome-mcp-servers)，以及 [ToolSDK MCP Registry](https://github.com/toolsdk-ai/toolsdk-mcp-registry/blob/main/packages/coding-agents/gemini-local-master-hub.json) / Glama / mcprush / FindMCP / AgentAtlas |
 
 ### 除了 Gemini，还能顺带接入哪些云端 AI？（一套服务全打通）
 
@@ -262,7 +215,7 @@ npx -y gemini-local-master-hub --stdio
    - （可选）如需用 `vision_inspect` 识图或 `dispatch_gemini_cli`，配置 `GEMINI_API_KEY`（或在 `hub/config.json` 单独填 `visionGeminiApiKey` / `geminiCliApiKey`）；如需在 `run_script` 里跑 Python，留空会自动查找系统 `python`。
 2. **克隆并一键初始化**：
    ```powershell
-   git clone https://github.com/441777523/gemini-local-master-hub.git
+   git clone https://github.com/xlhwkx/gemini-local-master-hub.git
    cd gemini-local-master-hub
    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1 -AllowedRoots @("D:\projects") -RegisterTask
    ```
@@ -330,15 +283,9 @@ npx -y gemini-local-master-hub --stdio
 - **纯官方标准接口**：仅通过 Gemini 官方 `Custom apps`（MCP 协议）、官方未修改的 `agy.exe -p` CLI 子调用，以及用户本人在 Google AI Studio 申请的正规 `GEMINI_API_KEY` 工作。
 - **使用红线提醒**：本项目仅供**个人单机自用**；请勿将其改造为多人共享账号池或对外公开代理，也请勿将桌面自动化用于违反第三方软件/游戏用户协议的高频外挂行为。
 
-## 交流与反馈
+## 开源致谢与衍生演进声明（Upstream Attribution & License）
 
-欢迎加入开源用户交流群，一起讨论安装配置、多云端 AI 接入（Gemini / Meta Muse / Today / Manus Cue 等）、使用技巧与新功能建议：
-
-- **QQ 交流群**：`1103202551`（安装答疑、版本更新通知、问题反馈）
-- **问题提交 / 功能建议**：[GitHub Issues](https://github.com/441777523/gemini-local-master-hub/issues)
-
----
-
-## License
-
-[GNU AGPL-3.0](./LICENSE) — 个人与开源项目可免费使用；任何修改、二次分发或基于本项目对外提供网络/商业服务的衍生版本，须遵循 AGPL-3.0 协议开源全部对应源码。如需闭源商业授权，请联系作者。
+- **开源协议**：本项目严格遵循 **[GNU AGPL-3.0-only](./LICENSE)** 开源协议。任何修改、二次分发或基于本项目对外提供网络服务的衍生版本，均须保留完整版权声明并以相同 AGPL-3.0-only 协议开源全部对应源码（详见 [`NOTICE`](./NOTICE)）。
+- **上游致谢**：本项目早期基线（`v2.11.5`）衍生自上游开源项目 `@441777523/gemini-local-master-hub`（AGPL-3.0-only），特此致谢原作者奠定的多客户端路由与安全守卫基础。
+- **v3.0 ~ v6.1 微内核架构重构**：由 `@xlhwkx` 完成，重构为 **22 工具 CQRS 读写分离领域门面**（省 57%+ Schema Token 且 12 个只读门面免弹窗确认）、**已编译 `McpServer` 租约实例池（`<2ms` 热路径）**、**零改核 `*.plugin.mjs` 插件扩展 SDK**、**`.NET 10` C# `win32-fast-worker`（FlaUI UIA3 + Skydive 穿透标注/双击 Esc 急停）**、**原生 WebView2 灵动岛多窗口持久化遥测**、**SQLite WAL 审计与 `sqlite-vec` 混合语义记忆**，以及 **25 秒公网边缘穿透保活机制**（完整架构说明见 [`ARCHITECTURE.md`](./ARCHITECTURE.md)）。
+- **问题反馈与贡献**：欢迎通过仓库 Issues（https://github.com/xlhwkx/gemini-local-master-hub/issues）反馈问题，或阅读 [`CONTRIBUTING.md`](./CONTRIBUTING.md) 通过 `hub/plugins/*.plugin.mjs` 贡献新能力包。

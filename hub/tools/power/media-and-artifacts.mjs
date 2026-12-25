@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { findLocalBinary } from "../../lib/winget-bins.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TRANSCRIBE_PY = path.join(__dirname, "..", "py", "transcribe_media.py");
@@ -100,15 +101,17 @@ export function registerMediaAndArtifactTools(server, { audit, getConfig, resolv
         fs.mkdirSync(path.dirname(resolvedOut), { recursive: true });
 
         if (engine === "typst") {
-          await execFileAsync("typst", ["compile", resolvedIn, resolvedOut], {
+          const typstBin = findLocalBinary(process.platform === "win32" ? ["typst.exe", "typst"] : ["typst"]) || "typst";
+          await execFileAsync(typstBin, ["compile", resolvedIn, resolvedOut], {
             timeout: 45000,
             windowsHide: true,
             signal: extra?.signal
           });
         } else {
           const isWin = process.platform === "win32";
+          const mmdcBin = findLocalBinary(isWin ? ["mmdc.cmd", "mmdc.exe"] : ["mmdc"]) || (isWin ? "mmdc.cmd" : "mmdc");
           try {
-            await execFileAsync(isWin ? "mmdc.cmd" : "mmdc", ["-i", resolvedIn, "-o", resolvedOut], {
+            await execFileAsync(mmdcBin, ["-i", resolvedIn, "-o", resolvedOut], {
               timeout: 45000,
               windowsHide: true,
               signal: extra?.signal

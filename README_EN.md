@@ -8,58 +8,21 @@
 
 *Also works out of the box with Meta Muse, Today, Manus Cue, Claude, ChatGPT, Open WebUI & any Remote MCP or OpenAPI client*
 
-*Windows / macOS / Linux · v6.0 Microkernel: 22 CQRS Read/Write Domain Facades by Default (100% Backwards-Compatible with All 65 Atomic Tools, -65% Schema Tokens & Zero-Prompt Reads) · Pooled McpServer (`<0.4ms` Hot Path) · .NET 10 Win32/FlaUI UIA3 + Skydive Overlay · SQLite WAL Audit & sqlite-vec Semantic Memory · 25s End-to-End Tunnel Keepalive · Native Dynamic Island (Today / 24h / 30d Telemetry)*
+*Windows / macOS / Linux · v6.1 Microkernel (+ Zero-Core-Edit `*.plugin.mjs` SDK): 22 CQRS Read/Write Domain Facades by Default (100% Backwards-Compatible with All 65 Atomic Tools, -65% Schema Tokens & Zero-Prompt Reads) · Pooled McpServer (`<0.4ms` Hot Path) · .NET 10 Win32/FlaUI UIA3 + Skydive Overlay · SQLite WAL Audit & sqlite-vec Semantic Memory · 25s End-to-End Tunnel Keepalive · Native Dynamic Island (Today / 24h / 30d Telemetry)*
 
 <p>
-  <a href="https://wool.softsky.site/?sort=new"><img src="https://img.shields.io/badge/SoftSky%20Free%20AI%20Radar-19200%2B%20Free%20APIs%20%26%20Cloud-ff6b00?style=flat-square&logo=cloudflare&logoColor=white" alt="SoftSky Global Free AI & Cloud Resource Radar" /></a>
-  <a href="https://github.com/441777523/gemini-local-master-hub/stargazers"><img src="https://img.shields.io/github/stars/441777523/gemini-local-master-hub?style=flat-square&logo=github&color=f59e0b" alt="GitHub Stars" /></a>
-  <a href="https://www.npmjs.com/package/gemini-local-master-hub"><img src="https://img.shields.io/npm/dt/gemini-local-master-hub?style=flat-square&logo=npm&label=npm%20Downloads&color=cb3837" alt="npm Downloads" /></a>
-  <a href="https://www.npmjs.com/package/gemini-local-master-hub"><img src="https://img.shields.io/npm/v/gemini-local-master-hub?style=flat-square&logo=npm&label=npm&color=007ec6" alt="npm Version" /></a>
-  <a href="https://github.com/441777523/gemini-local-master-hub/releases"><img src="https://img.shields.io/github/v/release/441777523/gemini-local-master-hub?style=flat-square&color=2563eb" alt="Release" /></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/github/license/441777523/gemini-local-master-hub?style=flat-square&color=16a34a" alt="License" /></a>
-  <a href="https://github.com/441777523/gemini-local-master-hub"><img src="https://komarev.com/ghpvc/?username=441777523-gemini-local-master-hub&label=Views&color=brightgreen&style=flat-square" alt="Views" /></a>
-  <a href="#community--support"><img src="https://img.shields.io/badge/QQ%20Group-1103202551-12B7F5?style=flat-square&logo=tencentqq&logoColor=white" alt="QQ Group 1103202551" /></a>
-</p>
-
-<p>
-  <a href="https://registry.modelcontextprotocol.io/v0/servers?search=io.github.441777523/gemini-local-master-hub"><img src="https://img.shields.io/badge/MCP%20Registry-Official%20Listed-6366f1?style=flat-square&logo=modelcontextprotocol&logoColor=white" alt="Official MCP Registry" /></a>
-  <a href="https://mcprush.com/to/gemini-local-master-hub-mcp?ref=badge"><img src="https://mcprush.com/badge/gemini-local-master-hub-mcp/score.svg" alt="Gemini Local Master Hub MCP on mcprush" /></a>
-  <a href="https://glama.ai/mcp/servers/441777523/gemini-local-master-hub"><img src="https://img.shields.io/badge/Glama-Claimed%20%7C%20License%20A%20%7C%20TDQS%20B-22c55e?style=flat-square" alt="Glama Listed" /></a>
-  <a href="https://scorecard.dev/viewer/?uri=github.com/441777523/gemini-local-master-hub"><img src="https://img.shields.io/ossf-scorecard/github.com/441777523/gemini-local-master-hub?style=flat-square&label=OpenSSF%20Scorecard" alt="OpenSSF Scorecard" /></a>
-  <a href="https://www.bestpractices.dev/projects/18083"><img src="https://www.bestpractices.dev/projects/18083/badge" alt="OpenSSF Best Practices" /></a>
-  <a href="https://github.com/Piebald-AI/awesome-gemini-cli"><img src="https://img.shields.io/badge/Awesome-Gemini%20CLI-8b5cf6?style=flat-square&logo=googlegemini&logoColor=white" alt="Awesome Gemini CLI" /></a>
-  <a href="https://github.com/TensorBlock/awesome-mcp-servers"><img src="https://img.shields.io/badge/Awesome-MCP%20Servers-0ea5e9?style=flat-square" alt="Awesome MCP Servers" /></a>
-  <a href="https://github.com/toolsdk-ai/toolsdk-mcp-registry/blob/main/packages/coding-agents/gemini-local-master-hub.json"><img src="https://img.shields.io/badge/ToolSDK-MCP%20Registry-14b8a6?style=flat-square" alt="ToolSDK MCP Registry" /></a>
-</p>
-
-<p>
-  <a href="./README.md">中文文档</a> · <strong>English</strong> · <a href="./CHANGELOG.md">Changelog</a> · <a href="./SECURITY.md">Security</a> · <a href="./llms.txt">llms.txt</a>
+  <a href="./README.md">中文文档</a> · <strong>English</strong> · <a href="./ARCHITECTURE.md">Architecture</a> · <a href="./hub/plugins/README.md">Plugin SDK</a> · <a href="./CONTRIBUTING.md">Contributing</a> · <a href="./NOTICE">Attribution (NOTICE)</a> · <a href="./SECURITY.md">Security</a> · <a href="./LICENSE">AGPL-3.0</a>
 </p>
 
 </div>
 
 ---
 
-> [!TIP]
-> ### 🔥 Featured Companion Site · Global Free AI & Cloud Resource Radar: [**https://wool.softsky.site/?sort=new**](https://wool.softsky.site/?sort=new)
-> Live-curated directory of **19,200+** verified free LLM APIs, no-card credits, free image/video generators, forever-free VPS/GPUs, residential IPs & domains — auto-updated and deduplicated every 10 minutes!
->
-> 🎁 **Repo Bonus · 10 Free 1-Hour VIP Trial Codes (10 VIP unlocks each, first come first served)**
-> Visit [**wool.softsky.site**](https://wool.softsky.site/?sort=new) → Sign in → Redeem any code below (1 per account):
->
-> | # | Code | # | Code |
-> | :-: | :--- | :-: | :--- |
-> | 1 | `TRY1H-524ECD-7D57D5` | 6 | `TRY1H-C6A012-013364` |
-> | 2 | `TRY1H-38938F-0786AF` | 7 | `TRY1H-F0129F-DA0E8F` |
-> | 3 | `TRY1H-1172B2-41376B` | 8 | `TRY1H-7CE193-D2BEDC` |
-> | 4 | `TRY1H-DCF3EB-EF8670` | 9 | `TRY1H-FB0E1E-664877` |
-> | 5 | `TRY1H-C0100C-F105E2` | 10 | `TRY1H-7F6C9E-2184F0` |
-
-> **Give Gemini Web, Desktop, and Mobile real hands and eyes on your local computer (`v6.0.0`, 65 tools across 8 groups) — with Progressive Tool Disclosure (`exposureMode: "progressive"` + `tool_router` meta-router), SQLite WAL + FTS5 + `sqlite-vec` cross-session semantic memory (`local_memory`), `everything_search` (Everything CLI + `rg` fallback), `repo_pack` (AI-friendly Markdown/XML repo digest), `media_transcribe` (offline `faster-whisper`), `render_artifact` (Typst/Mermaid), external MCP presets (`dbhub`, `everything`, `omniparser`, `playwright`, `serena`, `context7`), native Windows Dynamic Island with persistent `today / 24h / 30d` telemetry, .NET 10 Win32/OCR/FlaUI UIA3 worker (`desktop_ui_tree`, `desktop_ui_invoke`), Skydive click-through overlay & Double-Esc emergency stop (`desktop_annotate`), QuickJS WASM `code_mode`, `ast_grep`, `code_graph`, `doc_search`, `read_document`, `data_query`, `web_fetch`, and `local_skills`.**
+> **Give Gemini Web, Desktop, and Mobile real hands and eyes on your local computer (`v6.1.0`, 65 tools across 8 groups) — with Progressive Tool Disclosure (`exposureMode: "progressive"` + `tool_router` meta-router), SQLite WAL + FTS5 + `sqlite-vec` cross-session semantic memory (`local_memory`), `everything_search` (Everything CLI + `rg` fallback), `repo_pack` (AI-friendly Markdown/XML repo digest), `media_transcribe` (offline `faster-whisper`), `render_artifact` (Typst/Mermaid), external MCP presets (`dbhub`, `everything`, `omniparser`, `playwright`, `serena`, `context7`), native Windows Dynamic Island with persistent `today / 24h / 30d` telemetry, .NET 10 Win32/OCR/FlaUI UIA3 worker (`desktop_ui_tree`, `desktop_ui_invoke`), Skydive click-through overlay & Double-Esc emergency stop (`desktop_annotate`), QuickJS WASM `code_mode`, `ast_grep`, `code_graph`, `doc_search`, `read_document`, `data_query`, `web_fetch`, and `local_skills`.**
 
 Out of the box, Gemini Web and Desktop stay trapped in the cloud — they cannot touch files on your disk, keep a terminal alive, run multi-step local tasks, inspect browser console errors, click desktop software, or coordinate the local coding agents already installed on your PC.
 
-**Gemini Local Master Hub (`v6.0.0`)** runs natively on **Windows** (with macOS & Linux support) and connects **Gemini** (plus any other cloud AI you use) to **65 local tools across 8 toggleable groups** over **Streamable HTTP MCP** or local **`--stdio`** — with single-process HTTPS tunnel supervision (**Tailscale Funnel**, **Cloudflare Tunnel**, or **`ngrok`**) and a strictly localhost **Native WebView2 Dynamic Island & Telemetry Console (`http://127.0.0.1:28791`)**:
+**Gemini Local Master Hub (`v6.1.0`)** runs natively on **Windows** (with macOS & Linux support) and connects **Gemini** (plus any other cloud AI you use) to **65 local tools across 8 toggleable groups** over **Streamable HTTP MCP** or local **`--stdio`** — with single-process HTTPS tunnel supervision (**Tailscale Funnel**, **Cloudflare Tunnel**, or **`ngrok`**) and a strictly localhost **Native WebView2 Dynamic Island & Telemetry Console (`http://127.0.0.1:28791`)**:
 
 - **Code Like a Local IDE — With an Automatic Safety Net**: Batch-read files, scan code outlines, search across your whole repo, and edit multiple files atomically; when post-edit checks fail, **`rollbackOnFail`** automatically restores everything, and every edit saves a **Checkpoint** you can roll back in one click.
 - **One Turn Instead of Ten — Faster & Cheaper**: Chain 1–15 local tool steps in a single remote round-trip via **`run_pipeline`** (zero `vm`/`eval`, recursion-guarded) and keep stateful **UTF-8 interactive terminals/REPLs** (`PowerShell`, `Bash`, `Python`, `Node`) alive across turns without native `node-pty` compilation or garbled CJK output.
@@ -68,18 +31,6 @@ Out of the box, Gemini Web and Desktop stay trapped in the cloud — they cannot
 - **Share One PC Across Multiple Cloud AIs Without Collisions**: Give **Gemini, Meta Muse, Today, Manus Cue, Claude, and ChatGPT** isolated routes (`clientPaths`), per-client tool-group trimming (easily staying under 20–30 tool limits), per-client Chrome tab isolation, desktop anti-collision locks, and shared rolling memory (`MEMORY.handoff.md`).
 - **Reverse Quota-Saving Mode (`v2.11.0` built-in `ask-gemini-mcp` + 3 Antigravity Companion Plugins)**: Offload token-heavy work (repo exploration, full audits, bulk refactoring, test loops, long logs, image generation) from Antigravity to your local Gemini Desktop in the background without stealing focus — returning only a compact summary receipt. Pair with [agy-ask-gemini](https://github.com/441777523/agy-ask-gemini), [agy-quota-guard](https://github.com/441777523/agy-quota-guard) (zero-cost pre-call block for stale cache misses & >200K turns), and [agy-memory](https://github.com/441777523/agy-memory) (persistent cross-session memory).
 - **Mission Control Desktop Console (`http://127.0.0.1:28791`, auto-opens once on first connect)**: Frameless Edge/Chrome App window (strictly loopback-only) showing **Live Execution Radar** (what is running right now over SSE), **Who Is In Control** (per-client status cards & resource locks), **Task Dispatch Flow** (`caller → agent/shell` with 1-click stop), **10-Subsystem + 53-Tool Health Matrix**, dual-source update checks (GitHub Releases + npm fallback), and 1-click security switches.
-
----
-
-## Featured In & Independent Audits
-
-| Platform / Directory | Status & Rating | Highlights |
-| :--- | :--- | :--- |
-| **[Official MCP Registry](https://github.com/modelcontextprotocol/registry)** | **Officially Listed (`active`)** | Verified namespace `io.github.441777523/gemini-local-master-hub` auto-synced via GitHub OIDC to **`v2.11.5`** |
-| **[mcprush](https://mcprush.com/to/gemini-local-master-hub-mcp?ref=badge)** | **Security `A`** | Top security grade **`A`** (`high access, no sign-in`) despite full local system automation scope |
-| **[Glama](https://glama.ai/mcp/servers/441777523/gemini-local-master-hub)** | **Claimed · License `A` · TDQS `B` (`3.2/5.0`)** | Container-inspected listing: License **`A`**, Completeness **`4/5`**, Naming **`4/5`**, Quality **`B`**, Maintenance **`B`** |
-| **[OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/441777523/gemini-local-master-hub)** | **Live Automated Supply-Chain Audit (CodeQL + Dependabot)** | **`10/10`** across `Vulnerabilities`, `SAST`, `Security-Policy`, `Token-Permissions`, `Dependency-Update-Tool`, `Binary-Artifacts`, `Dangerous-Workflow`, and `License` |
-| **Curated Awesome Lists & Directories** | **4 Awesome Lists + Multi-Directory** | Merged into [Piebald-AI/awesome-gemini-cli](https://github.com/Piebald-AI/awesome-gemini-cli), [TensorBlock/awesome-mcp-servers](https://github.com/TensorBlock/awesome-mcp-servers), [MobinX/awesome-mcp-list](https://github.com/MobinX/awesome-mcp-list), and [Sagargupta16/awesome-mcp-servers](https://github.com/Sagargupta16/awesome-mcp-servers); indexed on [ToolSDK MCP Registry](https://github.com/toolsdk-ai/toolsdk-mcp-registry/blob/main/packages/coding-agents/gemini-local-master-hub.json), Glama, mcprush, FindMCP & AgentAtlas |
 
 ---
 
@@ -249,7 +200,7 @@ npx -y gemini-local-master-hub --stdio
 2. **Clone & Initialize**:
    ```powershell
    # Windows
-   git clone https://github.com/441777523/gemini-local-master-hub.git
+   git clone https://github.com/xlhwkx/gemini-local-master-hub.git
    cd gemini-local-master-hub
    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1 -AllowedRoots @("D:\projects") -RegisterTask
    # Zero-domain permanent HTTPS + Studio Admin UI:
@@ -257,7 +208,7 @@ npx -y gemini-local-master-hub --stdio
    ```
    ```bash
    # macOS / Linux
-   git clone https://github.com/441777523/gemini-local-master-hub.git
+   git clone https://github.com/xlhwkx/gemini-local-master-hub.git
    cd gemini-local-master-hub
    ./scripts/setup.sh && ./scripts/start.sh --tailscale --open-ui
    ```
@@ -277,24 +228,9 @@ npx -y gemini-local-master-hub --stdio
 
 ---
 
-## Community & Support
+## Security, Upstream Attribution & License (AGPL-3.0-only)
 
-Have installation questions, multi-client setup tips (Gemini / Meta Muse / Today / Manus Cue / Claude / ChatGPT), or feature ideas?
-
-- **QQ Community Group**: `1103202551` (setup Q&A, release announcements & feedback)
-- **Bug Reports & Feature Requests**: [GitHub Issues](https://github.com/441777523/gemini-local-master-hub/issues)
-
----
-
-## Security, Compliance & License
-
-### Privacy & Access Security
-- **Folder Allowlist & Escape Hardening**: Locked to your chosen `allowedRoots` by default (`allowAllPaths: false`), blocking symlinks/junctions, Windows `\\?\` / `\\.\` device prefixes, NTFS `::$DATA` Alternate Data Streams, and 8.3 short-path bypasses via `fs.realpathSync.native`.
-- **Sensitive Path Guard & Secret Shield**: Hard-blocks `.ssh`, `.aws`, `.gnupg`, AI CLI credentials, browser cookie databases, and the hub's own config/secrets; automatically redacts common keys/tokens from tool outputs and JSONL audit logs.
-- **3-Tier Profiles, Emergency Pause & Rate Limiting**: Live-switch `power` / `standard` (edits + checks, no arbitrary shell) / `readonly` or hit **Pause Writes (`423 Locked`)** in `:28791`; protected by timing-safe auth + global & per-IP rate limiting.
-- **Header-Only Keys & Clean Repo**: `vision_inspect` passes API keys via temporary `curl -K` config headers (never exposed in process args); all configs, audit logs, temp captures, and binaries are `.gitignore`d.
-
-### Google / Antigravity Compliance & License
-Strictly adheres to official Google / Antigravity Terms of Service: zero OAuth token extraction, zero client modification, zero raw model proxying — built exclusively on official MCP Custom Apps and unmodified official CLIs for personal single-machine use.
-
-Licensed under [GNU AGPL-3.0](./LICENSE). Free for personal and open-source use; any modified distribution or network/commercial service built on this software must disclose its source code under AGPL-3.0. For closed-source commercial licensing, please contact the author.
+- **Defense-in-Depth Security**: `allowedRoots` realpath/8.3/ADS path sandbox, Sensitive Path Guard, Secret Shield output redaction, 3-tier profiles (`power` / `standard` / `readonly`), instant `423` Pause Writes, and atomic Checkpoints with `verifyCommand` auto-rollback (see [`SECURITY.md`](./SECURITY.md)).
+- **Upstream Attribution**: Originally forked from `@441777523/gemini-local-master-hub` (`v2.11.5`, AGPL-3.0-only). Re-architected in `v3.0–v6.1` by `@xlhwkx` into a 5-layer CQRS microkernel with pooled `McpServer` dispatch, zero-core-edit `*.plugin.mjs` SDK, `.NET 10` native FlaUI UIA3/Skydive worker, WebView2 Dynamic Island multi-window telemetry, SQLite WAL + `sqlite-vec` semantic memory, and 25s end-to-end tunnel keepalives (see [`NOTICE`](./NOTICE) and [`ARCHITECTURE.md`](./ARCHITECTURE.md)).
+- **License**: Distributed under **[GNU AGPL-3.0-only](./LICENSE)**. Any modified distribution or network service built upon this work must preserve copyright/modification notices and disclose full corresponding source code under AGPL-3.0-only.
+- **Issues & Contributions**: Open an issue at https://github.com/xlhwkx/gemini-local-master-hub/issues or extend capabilities via [`CONTRIBUTING.md`](./CONTRIBUTING.md).

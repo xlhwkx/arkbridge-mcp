@@ -1,9 +1,9 @@
 {
   "name": "gemini-local-master-hub",
-  "version": "6.0.0",
+  "version": "6.1.0",
   "license": "AGPL-3.0-only",
   "type": "module",
-  "description": "Private self-hosted Windows Streamable HTTP & stdio MCP hub (60 tools, 8 groups) for Gemini Web & local dev automation — single-process tunnel supervisor, precompiled .NET 10 Win32 worker with FlaUI UIA3 & Skydive overlay/Double-Esc stop, warm PowerShell/Python pools, RTK output compactor, QuickJS WASM code_mode, ast_grep, code_graph, sqlite-vec hybrid doc_search, MarkItDown+OCR read_document, DuckDB data_query, Crawl4AI web_fetch, external MCP catalog bridge, local_skills & native Dynamic Island / drawer panel.",
+  "description": "Open-source (AGPL-3.0) Streamable HTTP & stdio MCP microkernel (v6.1.0) for Gemini Web & cloud AI: 22 CQRS read/write domain facades (100% compatible with 65 atomic tools), pooled McpServer hot-path (<2ms), zero-core-edit *.plugin.mjs SDK, 25s end-to-end tunnel keepalive, .NET 10 Win32/FlaUI UIA3 + Skydive overlay, SQLite WAL audit & sqlite-vec semantic memory, QuickJS WASM code_mode, and native Dynamic Island telemetry.",
   "bin": {
     "gemini-local-master-hub": "./run-all.mjs",
     "gemini-local-master-hub-server": "./server.mjs"
@@ -21,6 +21,7 @@
     "lib/",
     "tools/",
     "ui/",
+    "plugins/",
     "win32-desktop.ps1",
     "config.example.json",
     "tunnel-config.example.yml",
@@ -70,7 +71,7 @@
     "url": "https://github.com/xlhwkx/gemini-local-master-hub/issues"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.5.0"
   },
   "scripts": {
     "start": "node server.mjs",

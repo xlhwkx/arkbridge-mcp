@@ -299,10 +299,9 @@ export function registerCqrsFacadeTools(server, ctx) {
       if (args.action === "render_artifact") {
         return await delegate("render_artifact", {
           engine: args.engine || "mermaid",
-          source: args.code,
-          inputPath: args.inputPath,
-          outputPath: args.outputPath,
-          format: args.format
+          content: args.code,
+          sourcePath: args.inputPath,
+          outputPath: args.outputPath
         }, extra);
       }
       if (args.action === "web_fetch") {
@@ -317,7 +316,7 @@ export function registerCqrsFacadeTools(server, ctx) {
       return await delegate("run_shell", {
         command: args.command || "",
         cwd: args.cwd,
-        timeoutSec: args.timeoutSec,
+        timeoutSec: args.timeoutSec ? Math.min(60, args.timeoutSec) : undefined,
         asyncMode: args.asyncMode
       }, extra);
     }

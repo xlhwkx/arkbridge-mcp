@@ -29,6 +29,7 @@ import {
   PROGRESSIVE_CORE_TOOLS,
   CQRS_FACADE_TOOLS,
   CQRS_WRAPPER_ONLY_TOOLS,
+  registerDynamicPluginTool,
   normalizeToolGroups,
   isToolEnabledForGroups,
   getToolGroup
@@ -48,6 +49,8 @@ import { suggestClosestTools, applyCorsHeaders } from "./core/policy-utils.mjs";
 import { createMcpServerPool } from "./core/mcp-server-pool.mjs";
 import { attachDomainServices } from "./core/service-container.mjs";
 import { createSqliteAuditStore } from "./core/sqlite-audit-store.mjs";
+import { discoverHubPlugins, registerLoadedPlugins } from "./core/plugin-loader.mjs";
+import { registerDynamicToolPolicy } from "./core/security/policy-engine.mjs";
 import {
   IS_WIN, DEVTOOLS_CONFIG_KEYS, maskSecretPath, resolveEffectiveAuthMode,
   timingSafeEqualStr, deriveOAuthClientBucketId, createAuthRateLimiter,
@@ -61,7 +64,7 @@ import { createTaskEngine, createLiveTelemetry, isPidAlive, estimateTextTokens, 
 import { createTunnelSupervisor } from "./core/tunnel-supervisor.mjs";
 
 const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
-let HUB_VERSION = "6.0.0";
+let HUB_VERSION = "6.1.0";
 try {
   const pkgJson = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8").replace(/^\uFEFF/, ""));
   if (pkgJson?.version) HUB_VERSION = String(pkgJson.version);
@@ -414,6 +417,16 @@ if (!IS_STDIO_MODE) {
   }, 6 * 60 * 60 * 1000).unref();
 }
 
+const loadedPluginState = await discoverHubPlugins({
+  dirs: [path.join(ROOT_DIR, "plugins"), path.join(DATA_DIR, "plugins")]
+});
+for (const plg of loadedPluginState.plugins) {
+  for (const t of plg.tools) {
+    registerDynamicPluginTool({ name: t.name, group: t.group, exposeInCqrs: t.exposeInCqrs });
+    registerDynamicToolPolicy({ name: t.name, mutating: t.mutating, requiresPower: t.requiresPower });
+  }
+}
+
 const READ_ONLY_ANNOTATION_TOOLS = new Set([
   "list_dir", "read_file", "find_files", "grep_search", "code_outline",
   "batch_read", "batch_outline", "batch_search", "project_bootstrap", "git_inspect",
@@ -660,6 +673,11 @@ function createMcpServer(requestContext = {}) {
   registerTerminalTools(server, toolCtx);
   registerPowerTools(server, toolCtx);
   registerCqrsFacadeTools(server, toolCtx);
+  registerLoadedPlugins(server, loadedPluginState.plugins, toolCtx, {
+    registerToolGroup: registerDynamicPluginTool,
+    registerToolPolicy: registerDynamicToolPolicy,
+    markReadOnlyAnnotation: (toolName) => READ_ONLY_ANNOTATION_TOOLS.add(toolName)
+  });
 
   const handlers = server.server?._requestHandlers;
   if (!(handlers instanceof Map)) {
@@ -936,6 +954,7 @@ const httpServer = http.createServer(async (req, res) => {
       exposureMode: String(config.exposureMode || "cqrs").trim().toLowerCase() || "cqrs",
       mcpPool: mcpServerPool.getStats(),
       sqliteAudit: sqliteAuditStore.getStats(),
+      plugins: loadedPluginState.summary,
       tunnel: tunnelSupervisor.getStatus(),
       sharedMemorySync: config.sharedMemorySync !== false, activeLocks: resourceLocker.getLocks(),
       adminPort: config.disableAdminConsole ? null : (config.adminPort || (mcpPort + 1))

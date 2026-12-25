@@ -75,6 +75,13 @@ const ALWAYS_SHELL_TOOLS = new Set([
   "agent_dispatch"
 ]);
 
+export function registerDynamicToolPolicy({ name, mutating = false, requiresPower = false } = {}) {
+  const clean = String(name || "").trim();
+  if (!clean) return;
+  if (mutating) ALWAYS_WRITE_TOOLS.add(clean);
+  if (requiresPower) ALWAYS_SHELL_TOOLS.add(clean);
+}
+
 const MUTATING_FS_ACTIONS = new Set(["mkdir", "move", "copy", "delete", "restore_backup", "restore_checkpoint"]);
 const SPAWNING_MCP_HUB_ACTIONS = new Set(["call", "search", "list_namespaces", "reconnect"]);
 const MUTATING_TERMINAL_ACTIONS = new Set(["start", "send", "interrupt", "close"]);
@@ -190,6 +197,9 @@ export function evaluateToolPolicy(toolName, args = {}, policy = {}) {
   }
 
   if (effectiveProfile === "standard") {
+    if (ALWAYS_SHELL_TOOLS.has(name) && name !== "git_action") {
+      return { allowed: false, reason: `Blocked by policy (securityProfile=standard): arbitrary shell/agent execution (${name}) requires securityProfile=power.` };
+    }
     const STANDARD_BLOCKED_SHELL = new Set([
       "run_shell",
       "run_script",
