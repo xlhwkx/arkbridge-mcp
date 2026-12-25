@@ -32,38 +32,36 @@ const loadUiBundle = () => uiBundle || (uiBundle = {
   icons: fs.readFileSync(path.join(UI_DIR, "icons.js"), "utf8"),
   charts: fs.readFileSync(path.join(UI_DIR, "charts.js"), "utf8"),
   js: fs.readFileSync(path.join(UI_DIR, "app.js"), "utf8"),
+  islandHtml: fs.readFileSync(path.join(UI_DIR, "island.html"), "utf8"),
+  islandCss: fs.readFileSync(path.join(UI_DIR, "island.css"), "utf8"),
+  islandJs: fs.readFileSync(path.join(UI_DIR, "island.js"), "utf8"),
   favicon: fs.existsSync(path.join(UI_DIR, "app.ico")) ? fs.readFileSync(path.join(UI_DIR, "app.ico")) : null
 });
-
-function renderHtml(csrfToken, nonce) {
-  const { html, css, icons, charts, js } = loadUiBundle();
-  return html
+function renderHtml(csrfToken, nonce, isIsland = false) {
+  const b = loadUiBundle(), tpl = isIsland ? b.islandHtml : b.html, css = isIsland ? b.islandCss : b.css, js = isIsland ? b.islandJs : b.js;
+  return tpl
     .replace("<!--__STYLES__-->", () => `<style nonce="${nonce}">\n${css}\n</style>`)
-    .replace("<!--__SCRIPT__-->", () => `<script nonce="${nonce}">\nconst CSRF = ${JSON.stringify(csrfToken)};\n${icons}\n${charts}\n${js}\n</script>`);
+    .replace("<!--__SCRIPT__-->", () => `<script nonce="${nonce}">\nconst CSRF = ${JSON.stringify(csrfToken)};\n${b.icons}\n${b.charts}\n${js}\n</script>`);
 }
 
 const pickEnum = (v, list, fb) => { const n = String(v || "").trim().toLowerCase(); return list.includes(n) ? n : fb; };
 const isLoopbackAddr = (a) => a === "127.0.0.1" || a === "::1" || a === "::ffff:127.0.0.1";
 const isLoopbackHost = (h, p) => { const v = String(h || "").trim().toLowerCase(); return v === `127.0.0.1:${p}` || v === `localhost:${p}` || v === `[::1]:${p}`; };
-
 function safeEq(a, b) {
   const ba = Buffer.from(String(a || ""), "utf8"), bb = Buffer.from(String(b || ""), "utf8");
   if (ba.length !== bb.length) { crypto.timingSafeEqual(ba, ba); return false; }
   return crypto.timingSafeEqual(ba, bb);
 }
-
 async function readJsonBody(req, maxBytes = 128 * 1024) {
   const chunks = []; let total = 0;
   for await (const c of req) { total += c.length; if (total > maxBytes) throw new Error("Body too large"); chunks.push(c); }
   const raw = Buffer.concat(chunks).toString("utf8").trim();
   return raw ? JSON.parse(raw) : {};
 }
-
 function writeJson(res, status, obj) {
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer" });
   res.end(JSON.stringify(obj));
 }
-
 function parseCookies(hdr) {
   const out = Object.create(null);
   for (const part of String(hdr || "").split(";")) {
@@ -82,7 +80,7 @@ function openStudioWindow(portNum, mode = "app") {
     if (String(mode || "app").toLowerCase() !== "browser") {
       const nativePanel = path.join(__dirname, "bin", "hub-panel.exe");
       if (fs.existsSync(nativePanel)) {
-        const child = spawn(nativePanel, [`--url=${url}`], { detached: true, stdio: "ignore", windowsHide: false });
+        const child = spawn(nativePanel, [`--url=${url}/island`], { detached: true, stdio: "ignore", windowsHide: false });
         child.on("error", () => {}); child.unref();
         return { ok: true, method: "native-panel", binary: "hub-panel.exe" };
       }
@@ -250,16 +248,17 @@ export function startAdminConsole(opts = {}) {
     try { url = new URL(req.url || "/", `http://127.0.0.1:${effPort}`); } catch { return writeJson(res, 400, { error: "Invalid URL." }); }
     if (url.pathname === "/favicon.ico" && req.method === "GET") { const fav = loadUiBundle().favicon; if (fav) { res.writeHead(200, { "Content-Type": "image/x-icon", "Cache-Control": "public, max-age=86400", "X-Content-Type-Options": "nosniff" }); return res.end(fav); } res.writeHead(204, { "Cache-Control": "public, max-age=86400" }); return res.end(); }
 
-    if (url.pathname === "/" && req.method === "GET") {
+    if ((url.pathname === "/" || url.pathname === "/island") && req.method === "GET") {
       lastHbMs = Date.now();
       const nonce = crypto.randomBytes(16).toString("base64");
+      const isIslandReq = url.pathname === "/island" || url.searchParams.get("mode") === "island";
       res.writeHead(200, {
         "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
         "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
         "Set-Cookie": `hub_admin_csrf=${csrfToken}; HttpOnly; SameSite=Strict; Path=/api`,
         "Content-Security-Policy": `default-src 'self'; style-src 'nonce-${nonce}'; style-src-attr 'unsafe-inline'; script-src 'nonce-${nonce}'; frame-ancestors 'none'`
       });
-      return res.end(renderHtml(csrfToken, nonce));
+      return res.end(renderHtml(csrfToken, nonce, isIslandReq));
     }
 
     if (req.headers.origin) {
