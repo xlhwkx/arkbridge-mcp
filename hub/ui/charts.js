@@ -329,31 +329,34 @@
     const flowCls = active ? "pipe-flow" : (isEchoOk ? "pipe-flow pipe-rev" : "pipe-flow pipe-err");
     const topName = active ? (inf[0]?.toolName || run[0]?.target || run[0]?.label || "running") : (echo?.toolName || "tool");
     const countBadge = active && (inf.length + run.length) > 1 ? ` +${inf.length + run.length - 1}` : "";
+    const topStarted = active ? (inf[0]?._clientStartMs || run[0]?._clientStartMs || Math.min(Date.now(), Number(inf[0]?.startedMs) || Date.now())) : 0;
     const statusRight = active
-      ? `<span class="eq-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>`
+      ? `<span class="focus-right"><span class="eq-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span class="focus-timer mono num" data-started="${topStarted}">${fmtMs(Date.now() - topStarted)}</span></span>`
       : `<span class="stage-echo mono num ${isErr ? "err" : "ok"}">${isErr ? "失败" : "完成"} · ${fmtMs(echo?.durationMs || 0)}${(echo?.totalTokens || 0) > 0 ? ` · ~${fmtTok(echo.totalTokens)}t` : ""}</span>`;
 
     const svg =
-      `<svg class="stage-svg" viewBox="0 0 380 46" preserveAspectRatio="xMidYMid meet" aria-hidden="true">` +
-      `<defs><linearGradient id="pipeGrad" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#6366f1"/><stop offset="55%" stop-color="#38bdf8"/><stop offset="100%" stop-color="#a5b4fc"/></linearGradient></defs>` +
-      `<line x1="60" y1="23" x2="170" y2="23" stroke="var(--line)" stroke-width="1.5"/>` +
-      `<line x1="210" y1="23" x2="320" y2="23" stroke="var(--line)" stroke-width="1.5"/>` +
-      `<path class="${flowCls}" d="M60 23 H170" fill="none" stroke="${strokeCol}" stroke-width="2.2" stroke-linecap="round"/>` +
-      `<path class="${flowCls}" d="M210 23 H320" fill="none" stroke="${strokeCol}" stroke-width="2.2" stroke-linecap="round"/>` +
-      `<rect x="6" y="12" width="54" height="22" rx="11" fill="var(--card-2)" stroke="var(--line)" stroke-width="1"/>` +
-      `<circle cx="17" cy="23" r="2.6" fill="var(--accent)"/>` +
-      `<text x="38" y="26.5" text-anchor="middle" fill="var(--fg-2)" font-size="8.5" font-weight="600" class="mono">CLOUD</text>` +
-      `<circle class="stage-ripple ${tone}" cx="190" cy="23" r="10" fill="none" stroke="${nodeCol}" stroke-width="1.4"/>` +
-      `<circle class="stage-ripple r2 ${tone}" cx="190" cy="23" r="10" fill="none" stroke="${nodeCol}" stroke-width="1.1"/>` +
-      `<circle cx="190" cy="23" r="14" fill="var(--card-2)" stroke="${nodeCol}" stroke-width="1.4"/>` +
-      `<polygon points="190,13 192.6,20.4 200,23 192.6,25.6 190,33 187.4,25.6 180,23 187.4,20.4" fill="var(--accent)"/>` +
-      `<circle cx="190" cy="23" r="2.2" fill="${isErr ? "var(--red)" : "var(--green)"}"/>` +
-      `<rect x="320" y="12" width="54" height="22" rx="11" fill="var(--card-2)" stroke="${nodeCol}" stroke-width="1.1"/>` +
-      `<circle cx="331" cy="23" r="2.6" fill="${nodeCol}"/>` +
-      `<text x="352" y="26.5" text-anchor="middle" fill="var(--fg)" font-size="8.5" font-weight="600" class="mono">LOCAL</text>` +
+      `<svg class="stage-svg" viewBox="0 0 380 44" preserveAspectRatio="xMidYMid meet" aria-hidden="true">` +
+      `<defs><linearGradient id="pipeGrad" gradientUnits="userSpaceOnUse" x1="60" y1="22" x2="320" y2="22"><stop offset="0%" stop-color="#6366f1"/><stop offset="48%" stop-color="#38bdf8"/><stop offset="100%" stop-color="#a5b4fc"/></linearGradient></defs>` +
+      `<line x1="60" y1="22" x2="172" y2="22" stroke="var(--line)" stroke-width="1.5"/>` +
+      `<line x1="208" y1="22" x2="320" y2="22" stroke="var(--line)" stroke-width="1.5"/>` +
+      `<path class="${flowCls}" d="M60 22 H172" fill="none" stroke="${strokeCol}" stroke-width="2.6" stroke-linecap="round"/>` +
+      `<path class="${flowCls}" d="M208 22 H320" fill="none" stroke="${strokeCol}" stroke-width="2.6" stroke-linecap="round"/>` +
+      `<rect x="6" y="11" width="54" height="22" rx="11" fill="var(--card-2)" stroke="var(--line)" stroke-width="1"/>` +
+      `<circle cx="17" cy="22" r="2.6" fill="var(--accent)"/>` +
+      `<text x="38" y="25.5" text-anchor="middle" fill="var(--fg-2)" font-size="8.5" font-weight="600" class="mono">CLOUD</text>` +
+      `<circle class="stage-ripple ${tone}" cx="190" cy="22" r="10" fill="none" stroke="${nodeCol}" stroke-width="1.5"/>` +
+      `<circle class="stage-ripple r2 ${tone}" cx="190" cy="22" r="10" fill="none" stroke="${nodeCol}" stroke-width="1.1"/>` +
+      `<circle cx="190" cy="22" r="14" fill="var(--card-2)" stroke="${nodeCol}" stroke-width="1.4"/>` +
+      `<polygon points="190,12 192.6,19.4 200,22 192.6,24.6 190,32 187.4,24.6 180,22 187.4,19.4" fill="var(--accent)"/>` +
+      `<circle cx="190" cy="22" r="2.2" fill="${isErr ? "var(--red)" : "var(--green)"}"/>` +
+      `<rect x="320" y="11" width="54" height="22" rx="11" fill="var(--card-2)" stroke="${nodeCol}" stroke-width="1.2"/>` +
+      `<circle cx="331" cy="22" r="2.6" fill="${nodeCol}"/>` +
+      `<text x="352" y="25.5" text-anchor="middle" fill="var(--fg)" font-size="8.5" font-weight="600" class="mono">LOCAL</text>` +
       `</svg>`;
 
-    return `<div class="exec-stage is-${tone}">${svg}<div class="stage-bar"><span class="stage-tool mono" title="${esc(topName)}">${esc(topName)}${esc(countBadge)}</span>${statusRight}</div></div>`;
+    const subArgs = active ? (inf[0]?.argsSummary || run[0]?.label || "") : "";
+    const subTail = active ? (inf[0]?.progressTail || String(run[0]?.stderrTail || run[0]?.stdoutTail || "").trim()) : "";
+    return `<div class="exec-stage is-${tone}">${svg}<div class="stage-bar"><span class="stage-tool mono" title="${esc(topName)}">${esc(topName)}${esc(countBadge)}</span>${statusRight}</div>${subArgs ? `<div class="focus-args mono" title="${esc(subArgs)}">${esc(subArgs)}</div>` : ""}${subTail ? `<div class="focus-tail mono">${esc(subTail)}</div>` : ""}</div>`;
   }
 
   root.HubCharts = {

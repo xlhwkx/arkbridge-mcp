@@ -93,11 +93,11 @@
     const html = [];
     if (active || showEcho) html.push(C.renderExecStage(inFlight, running, showEcho ? execEcho : null));
     if (active) {
-      for (const c of inFlight) {
+      for (const c of inFlight.slice(1)) {
         const s = c._clientStartMs || Math.min(Date.now(), Number(c.startedMs) || Date.now());
         html.push(`<div class="focus-item"><div class="focus-head"><span class="focus-name mono">${I.svg("activity", 13)}${esc(c.toolName)}</span><span class="focus-right"><span class="focus-timer mono num" data-started="${s}">${fmtMs(Date.now() - s)}</span></span></div>${c.argsSummary ? `<div class="focus-args mono" title="${esc(c.argsSummary)}">${esc(c.argsSummary)}</div>` : ""}${c.progressTail ? `<div class="focus-tail mono">${esc(c.progressTail)}</div>` : ""}</div>`);
       }
-      for (const t of running) {
+      for (const t of (inFlight.length ? running : running.slice(1))) {
         const s = t._clientStartMs || (Date.now() - (Number(t.elapsedMs) || 0)), tail = String(t.stderrTail || t.stdoutTail || "").trim();
         html.push(`<div class="focus-item"><div class="focus-head"><span class="focus-name mono">${I.svg("activity", 13)}${esc(t.target || t.label || t.id)}</span><span class="focus-right"><span class="focus-timer mono num" data-started="${s}">${fmtMs(Date.now() - s)}</span><button class="btn btn-xs btn-danger-soft" type="button" data-action="cancel-task" data-id="${esc(t.id)}">${I.svg("stop", 11)}终止</button></span></div>${tail ? `<div class="focus-tail mono">${esc(tail)}</div>` : ""}</div>`);
       }
