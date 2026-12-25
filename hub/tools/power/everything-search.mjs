@@ -5,6 +5,7 @@ import { z } from "zod";
 export const EVERYTHING_SEARCH_SCHEMA = {
   query: z.string().min(1).describe("Filename or Everything search query (e.g. '*.pdf', 'report 2026', 'ext:ts;mjs auth')"),
   pathScope: z.string().optional().describe("Optional directory to scope results (required when allowAllPaths is false unless query is inside allowedRoots)"),
+  rootDir: z.string().optional().describe("Alias for pathScope"),
   ext: z.string().optional().describe("Optional file extension filter without dot, e.g. 'pdf' or 'ts;tsx'"),
   regex: z.boolean().default(false),
   sortBy: z.enum(["name", "size", "date_modified"]).default("date_modified"),
@@ -43,13 +44,14 @@ export function registerEverythingSearchTool(server, {
     "everything_search",
     "Instant PC-wide Windows file search via Everything CLI (es.exe) with automatic ripgrep fallback and allowedRoots/sensitivePathGuard enforcement.",
     EVERYTHING_SEARCH_SCHEMA,
-    async ({ query, pathScope, ext, regex = false, sortBy = "date_modified", limit = 50 }, extra) => {
-      audit("everything_search", { query: String(query).slice(0, 80), pathScope, ext, regex, sortBy, limit });
+    async ({ query, pathScope, rootDir, ext, regex = false, sortBy = "date_modified", limit = 50 }, extra) => {
+      const effectiveScope = pathScope || rootDir;
+      audit("everything_search", { query: String(query).slice(0, 80), pathScope: effectiveScope, ext, regex, sortBy, limit });
       const cfg = getConfig ? getConfig() : {};
       let resolvedScope = "";
-      if (pathScope) {
+      if (effectiveScope) {
         try {
-          resolvedScope = resolvePathSafe(pathScope);
+          resolvedScope = resolvePathSafe(effectiveScope);
         } catch (err) {
           return { content: [{ type: "text", text: `[everything_search security] ${err?.message || err}` }], isError: true };
         }
@@ -140,16 +142,34 @@ export function registerEverythingSearchTool(server, {
       }
 
       try {
-        const { stdout } = await execFileAsync(rgPath, ["--files", "--hidden", "--glob", "!.git/**"], {
-          cwd: safeRoot,
-          timeout: 15000,
-          maxBuffer: 8 * 1024 * 1024,
-          windowsHide: true,
-          signal: extra?.signal
-        });
+        const qTokens = !regex ? String(query).toLowerCase().split(/\s+/).filter(Boolean) : [];
+        const rgArgs = [
+          "--files", "--hidden",
+          "--glob", "!.git/**",
+          "--glob", "!**/node_modules/**",
+          "--glob", "!**/target/**",
+          "--glob", "!**/Library/**",
+          "--glob", "!**/Temp/**"
+        ];
+        if (!regex && qTokens.length > 0 && !/[*?[\]{}!]/.test(qTokens[0])) {
+          rgArgs.push("--iglob", `*${qTokens[0]}*`);
+        }
+        let stdout = "";
+        try {
+          ({ stdout } = await execFileAsync(rgPath, rgArgs, {
+            cwd: safeRoot,
+            timeout: 15000,
+            maxBuffer: 32 * 1024 * 1024,
+            windowsHide: true,
+            signal: extra?.signal
+          }));
+        } catch (rgErr) {
+          // ripgrep exits with code 1 when 0 files match --iglob
+          if (rgErr?.code === 1) stdout = "";
+          else throw rgErr;
+        }
         const extSet = ext ? new Set(String(ext).toLowerCase().split(/[;,]/).map((e) => `.${e.replace(/^\.+/, "").trim()}`).filter(Boolean)) : null;
         const matcher = regex ? new RegExp(query, "i") : null;
-        const qTokens = !regex ? String(query).toLowerCase().split(/\s+/).filter(Boolean) : [];
         const matches = [];
         for (const rel of String(stdout || "").split(/\r?\n/)) {
           if (!rel) continue;
