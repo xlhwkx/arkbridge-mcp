@@ -64,9 +64,6 @@ export const TOOL_GROUPS = {
     "browser_cua",
     "browser_ask_user"
   ],
-  cocos: [
-    "cocos_build"
-  ],
   mcp_hub: [
     "mcp_hub"
   ]

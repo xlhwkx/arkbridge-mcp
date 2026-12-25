@@ -861,6 +861,20 @@ test("v2.11.2 Gemini cross-audit #9, #10, #12, #14: terminal unreadChars, vision
       getConfig: () => ({ publicDomain: "hub.example.org" }),
       onAudit: (tool, detail) => auditEvents.push({ tool, detail })
     });
+    let regStatus = 0;
+    let regBodyOut = "";
+    await oauth2.handleOAuthHttp({
+      method: "POST",
+      headers: { host: "127.0.0.1:28790", "content-type": "application/json" },
+      socket: { remoteAddress: "127.0.0.1" },
+      async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify({ client_name: "Test Client", redirect_uris: ["http://127.0.0.1:9999/cb"] }), "utf8"); }
+    }, {
+      writeHead: (code) => { regStatus = code; },
+      end: (b) => { regBodyOut = String(b || ""); }
+    }, new URL("http://127.0.0.1:28790/oauth/register"));
+    assert.equal(regStatus, 201);
+    const regClientId = JSON.parse(regBodyOut).client_id;
+
     const fakeReq = {
       method: "GET",
       headers: { host: "127.0.0.1:28790" },
@@ -872,11 +886,11 @@ test("v2.11.2 Gemini cross-audit #9, #10, #12, #14: terminal unreadChars, vision
       end: () => {}
     };
     const pkce = "a".repeat(43);
-    const authUrl = new URL(`http://127.0.0.1:28790/oauth/authorize?response_type=code&client_id=test-client&redirect_uri=${encodeURIComponent("http://127.0.0.1:9999/cb")}&code_challenge=${pkce}&code_challenge_method=S256`);
+    const authUrl = new URL(`http://127.0.0.1:28790/oauth/authorize?response_type=code&client_id=${encodeURIComponent(regClientId)}&redirect_uri=${encodeURIComponent("http://127.0.0.1:9999/cb")}&code_challenge=${pkce}&code_challenge_method=S256`);
     const handled = await oauth2.handleOAuthHttp(fakeReq, fakeRes, authUrl);
     assert.equal(handled, true);
     assert.equal(statusCode, 200);
-    assert.ok(auditEvents.some((e) => e.tool === "oauth_authorize_page" && e.detail?.clientId === "test-client"), "GET /oauth/authorize must emit oauth_authorize_page audit event");
+    assert.ok(auditEvents.some((e) => e.tool === "oauth_authorize_page" && e.detail?.clientId === regClientId), "GET /oauth/authorize must emit oauth_authorize_page audit event");
 
     // 4. checkHubHealth() treats disabled 'core' tool group as non-writable
     healthSrv = http.createServer((req, res) => {
@@ -927,7 +941,6 @@ test("v2.11.2 Gemini cross-audit #1, #4, #5, #6, #7, #8, #13, #14 source invaria
   assert.match(srvSrc, /isLoopbackReq \? "http" : "https"/);
 
   // #8 summarizeToolHandoff field names
-  assert.match(srvSrc, /project=\$\{args\?\.projectDir \|\| args\?\.projectPath/);
   assert.match(srvSrc, /cwd=\$\{args\?\.workspaceDir \|\| args\?\.cwd \|\| DEFAULT_CWD\}/);
   assert.match(srvSrc, /-> \$\{args\.destPath\}/);
 

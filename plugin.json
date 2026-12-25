@@ -1,14 +1,13 @@
 {
   "name": "gemini-local-master-hub",
   "displayName": "Gemini Local Master Hub",
-  "version": "2.11.8",
-  "description": "Universal cross-platform (Windows/macOS/Linux) Streamable HTTP, OpenAPI 3.1 & stdio MCP hub (53 tools, 9 groups) for Gemini, Meta Muse, Today, Manus Cue, Claude, ChatGPT, Open WebUI & any cloud AI: reverse ask-gemini-mcp delegation bridge, multi-client routes & Permission Center, ~9ms persistent Win32 desktop fallback, declarative run_pipeline, UTF-8 persistent terminal_session, system_inspect, P95 metrics, OAuth 2.1+PIN, Secret Shield, Nonce CSP Studio UI, dual-stack Chrome DevTools tab isolation, WinRT OCR & pluggable dispatch_agent.",
+  "version": "2.12.0",
+  "description": "Private self-hosted Windows Streamable HTTP, OpenAPI 3.1 & stdio MCP hub (52 tools, 8 groups) for Gemini Web & cloud AI: multi-client routes & Permission Center, ~9ms persistent Win32 desktop worker, declarative run_pipeline, UTF-8 persistent terminal_session, system_inspect, P95 metrics, OAuth 2.1+PIN, Secret Shield, Nonce CSP Studio UI, dual-stack Chrome DevTools tab isolation, WinRT OCR & pluggable external MCP hub.",
   "logo": "assets/logo.svg",
-  "homepage": "https://github.com/441777523/gemini-local-master-hub",
-  "repository": "https://github.com/441777523/gemini-local-master-hub",
+  "homepage": "https://github.com/xlhwkx/gemini-local-master-hub",
+  "repository": "https://github.com/xlhwkx/gemini-local-master-hub",
   "suggestedPrompts": [
-    "Help me install and configure Gemini Local Master Hub on this computer (Windows / macOS / Linux)",
-    "Scan which local AI agents (Claude Code, Codex, Cline, DSH, Gemini CLI...) are installed and let me choose which ones Gemini can dispatch work to",
-    "Verify my Gemini Local Master Hub public URL, browser DevTools, OCR, and desktop control tools, and check for updates"
+    "Help me configure Gemini Local Master Hub on Windows",
+    "Verify my Gemini Local Master Hub public URL, browser DevTools, OCR, desktop control, and Blender MCP bridge"
   ]
 }

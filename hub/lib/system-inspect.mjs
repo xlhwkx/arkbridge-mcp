@@ -71,10 +71,14 @@ export function detectFileEncoding(filePath, maxSampleBytes = 8192) {
   }
 }
 
-function runPsEncoded(psScript, timeout = 12000) {
-  const full = `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $ProgressPreference = 'SilentlyContinue';\n${psScript}`;
+async function runPsEncoded(psScript, timeout = 12000) {
+  const full = `try { $null = & chcp.com 65001 2>$null } catch {}\n[Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false); $ProgressPreference = 'SilentlyContinue';\n${psScript}`;
   const encoded = Buffer.from(full, "utf16le").toString("base64");
-  return execPowershellAsync(["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], { timeout });
+  const res = await execPowershellAsync(["-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", encoded], { timeout });
+  return {
+    stdout: res.stdout,
+    stderr: stripPowershellClixml(res.stderr)
+  };
 }
 
 function matchesOrQuery(text, query) {

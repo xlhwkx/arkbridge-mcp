@@ -1,4 +1,4 @@
-param(
+﻿param(
   [string]$PublicDomain = "",
   [string]$TunnelName = "gemini-hub",
   [ValidateSet("", "tailscale-funnel", "cloudflare-quick", "cloudflare-named", "ngrok", "none")]
@@ -144,7 +144,7 @@ if (-not (Test-Path $ConfigPath)) {
     memoryFilePath = ""
     geminiApiKey = ""
     visionGeminiApiKey = ""
-    disableUpdateCheck = $false
+    disableUpdateCheck = $true
     maxOutputChars = 32000
   }
   $json = $cfg | ConvertTo-Json -Depth 4
@@ -156,10 +156,12 @@ if (-not (Test-Path $ConfigPath)) {
   $appliedOverrides = @()
   $hasOverrides = ($overrideKeys | Where-Object { $PSBoundParameters.ContainsKey($_) }).Count -gt 0
   if ($hasOverrides) {
-    $existingCfg = Get-Content $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $rawCfgText = Get-Content $ConfigPath -Raw -Encoding UTF8
+    $existingCfg = if ($PSVersionTable.PSVersion.Major -ge 7) { $rawCfgText | ConvertFrom-Json -AsHashtable } else { $rawCfgText | ConvertFrom-Json }
     $setProp = {
       param($obj, $name, $val)
-      if ($obj.PSObject.Properties[$name]) { $obj.$name = $val }
+      if ($obj -is [System.Collections.IDictionary]) { $obj[$name] = $val }
+      elseif ($obj.PSObject.Properties[$name]) { $obj.$name = $val }
       else { $obj | Add-Member -NotePropertyName $name -NotePropertyValue $val -Force }
     }
     if ($PSBoundParameters.ContainsKey("PublicDomain")) { & $setProp $existingCfg "publicDomain" $PublicDomain; $appliedOverrides += "publicDomain" }
@@ -190,28 +192,41 @@ $scanFile = Join-Path $HubDir "agents-detected.json"
 Write-Host "  Scan result saved to $scanFile"
 
 if ($EnableAgents.Count -gt 0 -or $DisableAgents.Count -gt 0) {
-  $cfgObj = Get-Content $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
-  if (-not $cfgObj.PSObject.Properties["agents"] -or $null -eq $cfgObj.agents) {
+  $rawCfgText2 = Get-Content $ConfigPath -Raw -Encoding UTF8
+  $cfgObj = if ($PSVersionTable.PSVersion.Major -ge 7) { $rawCfgText2 | ConvertFrom-Json -AsHashtable } else { $rawCfgText2 | ConvertFrom-Json }
+  if ($cfgObj -is [System.Collections.IDictionary]) {
+    if (-not $cfgObj.Contains("agents") -or $null -eq $cfgObj["agents"]) { $cfgObj["agents"] = @{} }
+  } elseif (-not $cfgObj.PSObject.Properties["agents"] -or $null -eq $cfgObj.agents) {
     $cfgObj | Add-Member -NotePropertyName agents -NotePropertyValue ([pscustomobject]@{}) -Force
   }
   $enableSet = @($EnableAgents | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToLower() } | Where-Object { $_ })
   $disableSet = @($DisableAgents | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToLower() } | Where-Object { $_ })
   foreach ($id in $KnownAgents.Keys) {
-    $existing = $cfgObj.agents.PSObject.Properties[$id]
-    if (-not $existing) {
-      $cfgObj.agents | Add-Member -NotePropertyName $id -NotePropertyValue ([pscustomobject]@{ enabled = $false }) -Force
+    if ($cfgObj -is [System.Collections.IDictionary]) {
+      if (-not $cfgObj["agents"].Contains($id) -or $null -eq $cfgObj["agents"][$id]) { $cfgObj["agents"][$id] = @{ enabled = $false } }
+      $entry = $cfgObj["agents"][$id]
+      if (-not $entry.Contains("enabled")) { $entry["enabled"] = $false }
+      if ($enableSet -contains $id) { $entry["enabled"] = $true }
+      if ($disableSet -contains $id) { $entry["enabled"] = $false }
+    } else {
       $existing = $cfgObj.agents.PSObject.Properties[$id]
+      if (-not $existing) {
+        $cfgObj.agents | Add-Member -NotePropertyName $id -NotePropertyValue ([pscustomobject]@{ enabled = $false }) -Force
+        $existing = $cfgObj.agents.PSObject.Properties[$id]
+      }
+      $entry = $existing.Value
+      if (-not $entry.PSObject.Properties["enabled"]) { $entry | Add-Member -NotePropertyName enabled -NotePropertyValue $false -Force }
+      if ($enableSet -contains $id) { $entry.enabled = $true }
+      if ($disableSet -contains $id) { $entry.enabled = $false }
     }
-    $entry = $existing.Value
-    if (-not $entry.PSObject.Properties["enabled"]) { $entry | Add-Member -NotePropertyName enabled -NotePropertyValue $false -Force }
-    if ($enableSet -contains $id) { $entry.enabled = $true }
-    if ($disableSet -contains $id) { $entry.enabled = $false }
   }
   foreach ($custom in $enableSet) {
     if (-not $KnownAgents.Contains($custom)) { Write-Warning "  '$custom' is not a built-in agent. Add it manually under config.json -> agents with a 'command' and 'args' template." }
   }
   [System.IO.File]::WriteAllText($ConfigPath, ($cfgObj | ConvertTo-Json -Depth 10), $Utf8NoBom)
-  $enabledNow = @($KnownAgents.Keys | Where-Object { $cfgObj.agents.$_.enabled -eq $true })
+  $enabledNow = @($KnownAgents.Keys | Where-Object {
+    if ($cfgObj -is [System.Collections.IDictionary]) { $cfgObj["agents"][$_]["enabled"] -eq $true } else { $cfgObj.agents.$_.enabled -eq $true }
+  })
   Write-Host "  Enabled agents for dispatch_agent: $($enabledNow -join ', ')" -ForegroundColor Green
 } else {
   $installedIds = @($scan | Where-Object { $_.installed } | ForEach-Object { $_.id })

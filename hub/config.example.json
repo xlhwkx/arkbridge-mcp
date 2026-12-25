@@ -69,7 +69,6 @@
   "chromeDevtoolsUserDataDir": "",
   "chromeDevtoolsIsolated": false,
   "pythonPath": "",
-  "cocosCreatorPath": "",
   "safeCleanupScript": "",
   "memoryFilePath": "",
   "geminiApiKey": "",
@@ -77,6 +76,6 @@
   "visionProxyUrl": "",
   "visionFallbackUrl": "",
   "visionFallbackModels": [],
-  "disableUpdateCheck": false,
+  "disableUpdateCheck": true,
   "maxOutputChars": 32000
 }

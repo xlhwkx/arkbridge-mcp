@@ -1312,11 +1312,8 @@ test("v2.0.4 regressions: 0444 read-only edit+restore_backup, strict run_pipelin
     const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
     const pkgVer = JSON.parse(fs.readFileSync(path.join(repoRoot, "hub", "package.json"), "utf8")).version;
     const lockVer = JSON.parse(fs.readFileSync(path.join(repoRoot, "hub", "package-lock.json"), "utf8")).version;
-    const srvJson = JSON.parse(fs.readFileSync(path.join(repoRoot, "server.json"), "utf8"));
     const plugVer = JSON.parse(fs.readFileSync(path.join(repoRoot, "plugin.json"), "utf8")).version;
     assert.equal(lockVer, pkgVer, "hub/package-lock.json version must match hub/package.json");
-    assert.equal(srvJson.version, pkgVer, "server.json version must match hub/package.json");
-    assert.equal(srvJson.packages?.[0]?.version, pkgVer, "server.json packages[0].version must match hub/package.json");
     assert.equal(plugVer, pkgVer, "plugin.json version must match hub/package.json");
     assert.equal(buildOpenApiSpec().info.version, pkgVer, "openapi-bridge default version must match hub/package.json");
   } finally {
@@ -1689,13 +1686,12 @@ test("v2.0.7 regressions: standard profile shell guard, dispatch_agent default l
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-v207-"));
   const prevBkDir = getEditBackupDir();
   try {
-    // 1. securityProfile=standard blocks run_checks, batch_edit(verify), project_diagnostics, cocos_build, mcp_hub(search), wait_task(sendInput)
+    // 1. securityProfile=standard blocks run_checks, batch_edit(verify), project_diagnostics, mcp_hub(search), wait_task(sendInput)
     const stdPolicy = { securityProfile: "standard" };
     assert.equal(evaluateToolPolicy("run_checks", { checks: [{ command: "echo hi" }] }, stdPolicy).allowed, false);
     assert.equal(evaluateToolPolicy("batch_edit", { edits: [], verify: { command: "echo hi" } }, stdPolicy).allowed, false);
     assert.equal(evaluateToolPolicy("batch_edit", { edits: [] }, stdPolicy).allowed, true, "batch_edit without verify stays allowed under standard");
     assert.equal(evaluateToolPolicy("project_diagnostics", {}, stdPolicy).allowed, false);
-    assert.equal(evaluateToolPolicy("cocos_build", {}, stdPolicy).allowed, false);
     assert.equal(evaluateToolPolicy("mcp_hub", { action: "search" }, stdPolicy).allowed, false);
     assert.equal(evaluateToolPolicy("wait_task", { taskId: "t1", sendInput: "y\n" }, stdPolicy).allowed, false);
     assert.equal(evaluateToolPolicy("git_action", { action: "status" }, stdPolicy).allowed, true, "allowlisted git_action stays available in standard");

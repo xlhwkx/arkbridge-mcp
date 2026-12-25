@@ -71,8 +71,6 @@ export function registerSystemTools(server, ctx) {
     killProcessTree,
     buildPowershellInvocation,
     buildShellInvocation,
-    startCocosBuildJob,
-    cocosProjectLocks,
     loadTask,
     fsManageSafe,
     checkpointStore,
@@ -82,97 +80,6 @@ export function registerSystemTools(server, ctx) {
     resolveRipgrepPath
   } = ctx;
   const config = new Proxy({}, { get: (_, prop) => getConfig()?.[prop] });
-
-  // 24. One-click async Cocos Creator 3.8.8 CLI build (managed lifecycle: lock + clean env + hang reaper + settle + serial postbuild)
-  server.tool(
-    "cocos_build",
-    "Run a headless Cocos Creator CLI build asynchronously for wechatgame or web-mobile with per-project mutex lock, cleaned env (strips proxy & ELECTRON_RUN_AS_NODE), post-'Finished in' hung-process reaping, output disk-settle wait, and strictly serial tools/postbuild_wechat.py execution (postbuild exit code determines final task status).",
-    {
-      platform: z.enum(["wechatgame", "web-mobile", "web-desktop", "bytedance-mini-game"]).optional().default("wechatgame"),
-      projectDir: z.string().optional().describe("Cocos project root directory (defaults to effective workspace)"),
-      configPath: z.string().optional().describe("Build config JSON (default tools/build-wechat.json | build-web.json | build-web-desktop.json | build-bytedance.json)"),
-      runPostbuild: z.boolean().optional().default(true).describe("Run tools/postbuild_wechat.py after wechatgame build finishes and settles on disk (default true)"),
-      timeoutSec: z.number().int().min(30).max(1800).optional().default(600).describe("Max Cocos build duration before terminating process tree (default 600s)"),
-      finishGraceSec: z.number().int().min(2).max(60).optional().default(12).describe("Seconds to wait for Cocos to exit cleanly after logging 'Finished in' before reaping process tree (default 12s)")
-    },
-    async ({ platform, projectDir, configPath, runPostbuild, timeoutSec, finishGraceSec }) => {
-      const fallbackWorkspace = typeof ctx.getEffectiveDefaultWorkspace === "function"
-        ? ctx.getEffectiveDefaultWorkspace()
-        : DEFAULT_WORKSPACE;
-      const resolvedProject = resolvePathSafe(projectDir || fallbackWorkspace);
-      const cocosExe = config.cocosCreatorPath || "";
-      const cfgFile = configPath
-        ? resolvePathSafe(configPath)
-        : path.join(resolvedProject, "tools", ({ wechatgame: "build-wechat.json", "web-mobile": "build-web.json", "web-desktop": "build-web-desktop.json", "bytedance-mini-game": "build-bytedance.json" })[platform] || "build-web.json");
-
-      audit("cocos_build", { platform, resolvedProject, cfgFile, runPostbuild, timeoutSec, finishGraceSec });
-      if (!cocosExe) {
-        return { content: [{ type: "text", text: "cocosCreatorPath is not configured in config.json." }], isError: true };
-      }
-      if (!fs.existsSync(cocosExe)) {
-        return { content: [{ type: "text", text: `CocosCreator.exe not found at ${cocosExe}` }], isError: true };
-      }
-      if (!fs.existsSync(cfgFile)) {
-        return { content: [{ type: "text", text: `Build config not found at ${cfgFile}` }], isError: true };
-      }
-
-      const lockKey = (IS_WIN || process.platform === "darwin") ? resolvedProject.toLowerCase() : resolvedProject;
-      const existingLock = cocosProjectLocks.get(lockKey);
-      if (existingLock) {
-        const activeTask = loadTask(existingLock.taskId);
-        if (activeTask && activeTask.status === "running") {
-          return {
-            content: [{
-              type: "text",
-              text: JSON.stringify({
-                ok: false,
-                error: "A Cocos build is already running for this project (per-project mutex lock active).",
-                activeTaskId: existingLock.taskId,
-                platform: existingLock.platform,
-                startedAt: existingLock.startedAt,
-                projectDir: resolvedProject,
-                tip: "Wait with wait_task(activeTaskId) or stop it with cancel_task(activeTaskId)."
-              }, null, 2)
-            }],
-            isError: true
-          };
-        }
-        cocosProjectLocks.delete(lockKey);
-      }
-
-      const pyExe = config.pythonPath || "python";
-      const postScript = path.join(resolvedProject, "tools", "postbuild_wechat.py");
-      const { task, outputDir } = startCocosBuildJob({
-        cocosExe,
-        projectDir: resolvedProject,
-        cfgFile,
-        platform,
-        runPostbuild,
-        pyExe,
-        postScript,
-        timeoutSec,
-        finishGraceSec
-      });
-
-      return {
-        content: [{
-          type: "text",
-          text: JSON.stringify({
-            taskId: task.id,
-            status: "running",
-            platform,
-            projectDir: resolvedProject,
-            configPath: cfgFile,
-            outputDir,
-            willRunPostbuild: Boolean(platform === "wechatgame" && runPostbuild && fs.existsSync(postScript)),
-            timeoutSec,
-            finishGraceSec,
-            tip: "Call wait_task(taskId) or get_task_status(taskId) to monitor build and postbuild progress."
-          }, null, 2)
-        }]
-      };
-    }
-  );
 
   // 29. Persistent process & port manager (list_ports / start_detached via WMI / stop_pid / safe_cleanup)
   server.tool(

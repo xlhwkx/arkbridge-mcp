@@ -502,6 +502,12 @@ export async function callDevtoolsTool(toolName, rawArgs = {}, timeoutMs = 60000
     const prevBrowserUrl = configuredBrowserUrl;
     const prevWsEndpoint = configuredWsEndpoint;
     const temporaryOverride = Boolean(browserUrl && !persistBrowserUrl);
+    if (temporaryOverride && pageOwners.size > 0) {
+      return {
+        content: [{ type: "text", text: `[browser_devtools] Refusing temporary browserUrl override while ${pageOwners.size} shared tab(s) are active (would reset all client sessions). Close active tabs or pass persistBrowserUrl: true to intentionally switch endpoints.` }],
+        isError: true
+      };
+    }
     if (reconnect || browserUrl) {
       try {
         if (browserUrl) configureDevtoolsBridge({ browserUrl });
@@ -695,11 +701,8 @@ async function callDevtoolsToolInner(toolName, rawArgs = {}, timeoutMs = 60000, 
           if (nextSelectedPid !== null && pageOwners.has(nextSelectedPid)) {
             lastActiveDevtoolsClient = pageOwners.get(nextSelectedPid);
           } else if (lastActiveDevtoolsClient === who && !clientPageBindings.has(who)) {
-            let fallbackOwner = null;
-            for (const owner of pageOwners.values()) {
-              if (owner && owner !== who) { fallbackOwner = owner; break; }
-            }
-            lastActiveDevtoolsClient = fallbackOwner;
+            // Never silently assign an unowned fallback tab to another client; force explicit select_page on next call
+            lastActiveDevtoolsClient = null;
           }
         }
       } else if (PAGE_SCOPED_TOOLS.has(toolName)) {

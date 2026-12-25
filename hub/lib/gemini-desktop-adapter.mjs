@@ -1,10 +1,8 @@
 /**
+ * [FROZEN — Private Self-Hosted Fork]
  * gemini-desktop-adapter.mjs
- * Platform control-layer abstraction for ask-gemini-mcp:
- *   - Windows (win32): cua-driver UIA bridge + optional MSAA PowerShell helper (Gemini.exe)
- *   - macOS (darwin): native Accessibility API (AXUIElement) via JXA osascript helper (Gemini.app)
- *
- * Preserves the exact MCP tool interface, task IDs, async execution, and file receipt protocol.
+ * Windows-only control-layer abstraction for ask-gemini-mcp (Gemini.exe via UIA/MSAA).
+ * Frozen after empirical verification showed Electron 45.7.0 exposes 0 renderer UIA nodes.
  */
 import { execFile } from "node:child_process";
 import path from "node:path";
@@ -222,165 +220,8 @@ export function createWindowsGeminiAdapter({
   };
 }
 
-export function parseMacOSAxTimeout(raw, fallbackMs) {
-  const n = Number(raw);
-  if (!Number.isFinite(n) || n <= 0) return fallbackMs;
-  return Math.max(10_000, Math.min(120_000, Math.round(n)));
-}
-
-export function normalizeMacOSSendMode(raw) {
-  const mode = String(raw || "auto").trim().toLowerCase();
-  if (mode === "ax_only" || mode === "manual") return mode;
-  return "auto";
-}
-
-export function createMacOSGeminiAdapter({
-  execFileFn = execFile,
-  scriptPath = path.join(DEFAULT_HUB_DIR, "gemini-macos-ax.js"),
-  appName = "Gemini",
-  axTimeoutMs = 25_000,
-  injectTimeoutMs = 45_000,
-  sendMode = "auto",
-  sleepFn = defaultSleep,
-  defaultWaitIdleSec = 180
-} = {}) {
-  const safeAxTimeoutMs = parseMacOSAxTimeout(axTimeoutMs, 25_000);
-  const safeInjectTimeoutMs = parseMacOSAxTimeout(injectTimeoutMs, Math.max(45_000, safeAxTimeoutMs));
-  const safeSendMode = normalizeMacOSSendMode(sendMode);
-
-  const runAxAction = (action, stdinText = "", timeoutMs = safeAxTimeoutMs) =>
-    new Promise((resolve, reject) => {
-      const args = ["-l", "JavaScript", scriptPath, action, appName];
-      if (action === "inject") args.push(safeSendMode);
-      const child = execFileFn(
-        "/usr/bin/osascript",
-        args,
-        { encoding: "utf8", timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 },
-        (error, stdout, stderr) => {
-          const rawOut = String(stdout || "").trim();
-          if (rawOut) {
-            try {
-              const parsed = JSON.parse(rawOut);
-              return resolve(parsed);
-            } catch {}
-          }
-          if (error) {
-            const detail = String(stderr || error.message || "osascript AXUIElement failed").trim();
-            return reject(new Error(`macOS AXUIElement (${action}) error: ${detail.slice(0, 300)}`));
-          }
-          reject(new Error(`macOS AXUIElement (${action}) returned non-JSON output: ${rawOut.slice(0, 200)}`));
-        }
-      );
-      if (child?.stdin) {
-        child.stdin.on("error", () => {});
-        child.stdin.end(stdinText, "utf8");
-      }
-    });
-
-  const locateWindow = async () => {
-    const res = await runAxAction("locate");
-    if (!res?.found) {
-      return {
-        found: false,
-        platform: "darwin",
-        appName: res?.appName || "Gemini.app",
-        minimized: Boolean(res?.minimized),
-        error: res?.error || "Gemini.app window not found",
-        raw: res?.raw || null
-      };
-    }
-    return {
-      found: true,
-      platform: "darwin",
-      appName: res.appName || "Gemini.app",
-      pid: Number(res.pid) || null,
-      window_id: Number(res.window_id) || 1,
-      minimized: Boolean(res.minimized),
-      raw: res.raw || null
-    };
-  };
-
-  const inspectState = async () => {
-    const res = await runAxAction("inspect");
-    if (!res?.ok) {
-      throw new Error(res?.error || "Failed to inspect Gemini.app Accessibility tree");
-    }
-    const tree = String(res.tree || "");
-    const awaitingApproval = Boolean(res.awaitingApproval) || isAwaitingApproval(tree);
-    return {
-      tree,
-      awaitingApproval,
-      stopTok: res.stopTok || null,
-      editTok: res.editTok || null,
-      sendTok: res.sendTok || null,
-      newChatTok: res.newChatTok || null,
-      generating: Boolean(res.generating || res.stopTok)
-    };
-  };
-
-  const injectPrompt = async (
-    win,
-    promptText,
-    { newChat = false, maxWaitIdleSec = defaultWaitIdleSec, isCancelled = () => false } = {}
-  ) => {
-    const waitLoops = Math.max(1, Math.ceil(maxWaitIdleSec / 2));
-    let clickedNewChat = false;
-    for (let i = 0; i < waitLoops; i++) {
-      if (isCancelled()) throw new Error("Request cancelled while waiting for Gemini.app idle");
-      let state = await inspectState(win);
-
-      if (newChat && !clickedNewChat && state.newChatTok) {
-        clickedNewChat = true;
-        const nc = await runAxAction("new_chat");
-        if (!nc?.ok) {
-          throw new Error(nc?.error || "Gemini.app New chat control unavailable");
-        }
-        for (let retry = 0; retry < 5; retry++) {
-          await sleepFn(500);
-          state = await inspectState(win);
-          if (state.editTok && !state.generating) break;
-        }
-      }
-
-      if (state.generating) {
-        await sleepFn(2000);
-        continue;
-      }
-
-      if (!state.editTok) {
-        throw new Error("Gemini.app prompt input box not found (keep Gemini window open and logged in)");
-      }
-
-      const inj = await runAxAction("inject", promptText, safeInjectTimeoutMs);
-      if (!inj?.ok) {
-        const diag = inj?.diagnostics ? ` | diagnostics=${JSON.stringify(inj.diagnostics).slice(0, 500)}` : "";
-        throw new Error((inj?.error || "Failed to inject prompt into Gemini.app via AXUIElement") + diag);
-      }
-      return {
-        ok: true,
-        ...(inj.method ? { method: inj.method } : {}),
-        ...(typeof inj.verified === "boolean" ? { verified: inj.verified } : {}),
-        ...(inj.manualConfirmRequired ? { manualConfirmRequired: true } : {})
-      };
-    }
-    throw new Error(`Gemini.app stayed busy generating for >${maxWaitIdleSec}s`);
-  };
-
-  const close = async () => {};
-
-  return {
-    platform: "darwin",
-    backend: "darwin-axuielement",
-    appName: `${appName}.app`,
-    locateWindow,
-    inspectState,
-    injectPrompt,
-    close
-  };
-}
-
 export function createUnsupportedGeminiAdapter(platform = process.platform) {
-  const errMsg = `ask-gemini-mcp supports Windows (Gemini.exe via UIA) and macOS (Gemini.app via AXUIElement); detected platform=${platform}`;
+  const errMsg = `ask-gemini-mcp (frozen private Windows fork) only supports Windows (Gemini.exe); detected platform=${platform}`;
   return {
     platform,
     backend: "unsupported",
@@ -411,23 +252,6 @@ export function createGeminiDesktopAdapter({
       execFileFn,
       scriptDir,
       useMsaa: env?.ASK_GEMINI_USE_MSAA === "1",
-      sleepFn,
-      defaultWaitIdleSec
-    });
-  }
-  if (platform === "darwin") {
-    const customTimeout = env?.ASK_GEMINI_MACOS_AX_TIMEOUT_MS;
-    const axTimeoutMs = parseMacOSAxTimeout(customTimeout, 25_000);
-    const injectTimeoutMs = customTimeout
-      ? parseMacOSAxTimeout(customTimeout, 45_000)
-      : 45_000;
-    return createMacOSGeminiAdapter({
-      execFileFn,
-      scriptPath: path.join(scriptDir, "gemini-macos-ax.js"),
-      appName: String(env?.ASK_GEMINI_MACOS_APP || "Gemini").trim() || "Gemini",
-      axTimeoutMs,
-      injectTimeoutMs,
-      sendMode: normalizeMacOSSendMode(env?.ASK_GEMINI_MACOS_SEND_MODE),
       sleepFn,
       defaultWaitIdleSec
     });

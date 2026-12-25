@@ -199,9 +199,7 @@ test("v2.11.1 audit fixes: ask-gemini-mcp symlink bin, CLI --result exitCode=1 o
     assert.equal(rpcMsg.id, 77);
     assert.ok(rpcMsg.result?.content?.[0]?.text);
 
-    // 3. Dockerfile includes hub/ask-gemini-mcp.mjs and setup.ps1 includes ngrok + dual
-    const dockerfile = fs.readFileSync(path.join(REPO_ROOT, "Dockerfile"), "utf8");
-    assert.ok(dockerfile.includes("hub/ask-gemini-mcp.mjs"));
+    // 3. setup.ps1 includes ngrok + dual and project_bootstrap stays read-only
     const setupPs1 = fs.readFileSync(path.join(REPO_ROOT, "scripts", "setup.ps1"), "utf8");
     assert.ok(setupPs1.includes('"ngrok"') && setupPs1.includes('"dual"'));
     const serverSrc = fs.readFileSync(path.join(REPO_ROOT, "hub", "server.mjs"), "utf8");
@@ -220,7 +218,7 @@ test("v2.11.1 round-2 fixes: OAuth2 trusts ngrok-free.app forwarded host without
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gmh-v2111-oauth-"));
   const oauth = createOAuth2Manager({
     dataDir: tmp,
-    getConfig: () => ({ port: 28790, publicDomain: "" })
+    getConfig: () => ({ port: 28790, publicDomain: "", tunnelMode: "ngrok" })
   });
   const srv = http.createServer(async (req, res) => {
     const u = new URL(req.url, "http://127.0.0.1:28790");
@@ -302,12 +300,7 @@ test("v2.11.1 round-2 fixes: win32-desktop.ps1 supports drag action and desktop_
   assert.ok(dtSrc.includes('"-Action", "drag"') && dtSrc.includes('"-ToX"'));
 });
 
-test("v2.11.1 round-2 fixes: .gitattributes enforces LF on shell/mjs scripts and start.sh includes --ngrok", () => {
+test("v2.11.1 round-2 fixes: .gitattributes enforces LF on shell/mjs scripts", () => {
   const ga = fs.readFileSync(path.join(REPO_ROOT, ".gitattributes"), "utf8");
   assert.ok(ga.includes("*.sh text eol=lf") && ga.includes("*.mjs text eol=lf"));
-  const startSh = fs.readFileSync(path.join(REPO_ROOT, "scripts", "start.sh"), "utf8");
-  assert.ok(!startSh.includes("\r"), "scripts/start.sh must use LF line endings");
-  assert.ok(startSh.includes("--ngrok"));
-  const setupSh = fs.readFileSync(path.join(REPO_ROOT, "scripts", "setup.sh"), "utf8");
-  assert.ok(!setupSh.includes("\r"), "scripts/setup.sh must use LF line endings");
 });

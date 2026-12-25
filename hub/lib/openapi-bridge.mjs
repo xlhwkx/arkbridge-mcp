@@ -252,6 +252,16 @@ export function validatePolicyPatch(patch = {}, currentConfig = {}) {
         }
         if (srv.env !== undefined && (!srv.env || typeof srv.env !== "object" || Array.isArray(srv.env))) {
           errors.push(`externalMcpServers["${id}"].env must be a plain key-value object.`);
+        } else if (srv.env && typeof srv.env === "object") {
+          const seenUpper = new Map();
+          for (const envKey of Object.keys(srv.env)) {
+            const upper = String(envKey).toUpperCase();
+            if (seenUpper.has(upper)) {
+              errors.push(`externalMcpServers["${id}"].env contains case-insensitive duplicate keys: "${seenUpper.get(upper)}" and "${envKey}". Keep only one key.`);
+            } else {
+              seenUpper.set(upper, envKey);
+            }
+          }
         }
       }
     }
@@ -320,7 +330,7 @@ export function applyCorsHeaders(req, res, allowedOrigins = []) {
 export function buildOpenApiSpec({
   tools = [],
   serverUrl = "http://127.0.0.1:28790/mcp/rest",
-  version = "2.11.8",
+  version = "2.12.0",
   title = "Gemini Local Master Hub (OpenAPI Bridge)",
   maxOps = 30,
   authMode = "legacy",

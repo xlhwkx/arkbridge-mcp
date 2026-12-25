@@ -268,6 +268,8 @@ function scheduleMcpRestart(reason) {
   }, delay);
 }
 
+let forcedTunnelProtocol = "";
+
 function scheduleTunnelRestart(reason) {
   if (shuttingDown || tunnelTimer || TUNNEL_MODE === "none") return;
   if (tunnelStableTimer) {
@@ -394,7 +396,8 @@ function startTunnel() {
 
   let child;
   let permanentTunnelError = false;
-  const protocol = readLiveCfg().tunnelProtocol || "http2";
+  let tunnelReadyWatchdog = null;
+  const protocol = forcedTunnelProtocol || readLiveCfg().tunnelProtocol || "http2";
 
   if (TUNNEL_MODE === "tailscale-funnel") {
     const dnsName = getTailscaleDnsName();
@@ -495,14 +498,43 @@ function startTunnel() {
 
     child = spawn(
       cfBin,
-      ["tunnel", "--config", TUNNEL_CFG, "--protocol", protocol, "--no-autoupdate", "run", tunnelName],
+      ["tunnel", "--config", TUNNEL_CFG, "--edge-ip-version", "4", "--protocol", protocol, "--no-autoupdate", "run", tunnelName],
       { cwd: ROOT, stdio: "inherit", windowsHide: true, detached: !IS_WIN }
     );
+    // Watchdog for cloudflared /ready blackout (e.g., QUIC timeout stall where process stays alive with 0 connections)
+    const cfStartedAt = Date.now();
+    let everReady = false;
+    let consecutiveZeroReady = 0;
+    tunnelReadyWatchdog = setInterval(async () => {
+      if (shuttingDown || tunnelChild !== child) return;
+      try {
+        const res = await fetch("http://127.0.0.1:20241/ready", { signal: AbortSignal.timeout(2000) });
+        const data = await res.json().catch(() => null);
+        if (!data || typeof data.readyConnections !== "number") return;
+        if (data.readyConnections > 0) {
+          everReady = true;
+          consecutiveZeroReady = 0;
+          return;
+        }
+        if (everReady || (Date.now() - cfStartedAt > 45_000)) {
+          consecutiveZeroReady += 1;
+          if (consecutiveZeroReady >= 3) {
+            consecutiveZeroReady = 0;
+            console.error(`[hub-daemon] cloudflared /ready reported readyConnections=0 for 3 consecutive probes (~45s); restarting tunnel with --protocol http2...`);
+            forcedTunnelProtocol = "http2";
+            killTree(child);
+          }
+        }
+      } catch {
+        // Metrics endpoint unreachable / port occupied elsewhere: fail-open without false restarts
+      }
+    }, 15_000);
+    if (typeof tunnelReadyWatchdog.unref === "function") tunnelReadyWatchdog.unref();
   } else if (TUNNEL_MODE === "cloudflare-quick") {
     console.log("[hub-daemon] Starting Cloudflare Quick Tunnel (trycloudflare.com)...");
     child = spawn(
       cfBin,
-      ["tunnel", "--url", `http://127.0.0.1:${port}`, "--protocol", protocol, "--no-autoupdate"],
+      ["tunnel", "--url", `http://127.0.0.1:${port}`, "--edge-ip-version", "4", "--protocol", protocol, "--no-autoupdate"],
       { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, detached: !IS_WIN }
     );
     let quickBuf = "";
@@ -537,6 +569,7 @@ function startTunnel() {
     tunnelBackoffMs = BASE_RESTART_DELAY_MS;
   }, STABLE_RESET_MS);
   child.on("error", (err) => {
+    if (tunnelReadyWatchdog) { clearInterval(tunnelReadyWatchdog); tunnelReadyWatchdog = null; }
     if (tunnelChild === child) tunnelChild = null;
     if (err?.code === "ENOENT") {
       const hint = TUNNEL_MODE === "tailscale-funnel"
@@ -548,6 +581,7 @@ function startTunnel() {
     scheduleTunnelRestart(`error=${err.message}`);
   });
   child.on("exit", (code, signal) => {
+    if (tunnelReadyWatchdog) { clearInterval(tunnelReadyWatchdog); tunnelReadyWatchdog = null; }
     if (tunnelChild === child) tunnelChild = null;
     if (permanentTunnelError) {
       console.error(`[hub-daemon] Tunnel (${TUNNEL_MODE}) hit a permanent configuration/auth error (code=${code}); not retrying automatically. Local MCP remains online on 127.0.0.1:${port}.`);

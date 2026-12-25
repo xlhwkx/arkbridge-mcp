@@ -149,17 +149,34 @@ test("OAuth2 safely handles __proto__ client_id and includes form-action 'self' 
       };
     };
     const challenge = "A".repeat(43);
-    const getUrl = new URL(`http://127.0.0.1:28790/oauth/authorize?response_type=code&client_id=__proto__&redirect_uri=https://oauth-redirect.googleusercontent.com/r/callback&code_challenge=${challenge}&code_challenge_method=S256`);
+    // Unregistered __proto__ client_id must be rejected cleanly with 400 (never 500 or bypass)
+    const getProtoUrl = new URL(`http://127.0.0.1:28790/oauth/authorize?response_type=code&client_id=__proto__&redirect_uri=https://oauth-redirect.googleusercontent.com/r/callback&code_challenge=${challenge}&code_challenge_method=S256`);
+    const resProto = makeRes();
+    await mgr.handleOAuthHttp({ method: "GET", headers: { host: "127.0.0.1:28790" } }, resProto, getProtoUrl);
+    assert.equal(resProto.out.status, 400, "__proto__ unregistered client_id must return 400 invalid_client, never 500");
+
+    // Register a legitimate client via DCR to verify approval page + 403 CSP form-action 'self'
+    const regRes = makeRes();
+    const regBody = JSON.stringify({ client_name: "Gemini Test", redirect_uris: ["https://oauth-redirect.googleusercontent.com/r/callback"] });
+    await mgr.handleOAuthHttp({
+      method: "POST",
+      headers: { host: "127.0.0.1:28790", "content-type": "application/json" },
+      async *[Symbol.asyncIterator]() { yield Buffer.from(regBody, "utf8"); }
+    }, regRes, new URL("http://127.0.0.1:28790/oauth/register"));
+    assert.equal(regRes.out.status, 201);
+    const registeredClientId = JSON.parse(regRes.out.body).client_id;
+
+    const getUrl = new URL(`http://127.0.0.1:28790/oauth/authorize?response_type=code&client_id=${encodeURIComponent(registeredClientId)}&redirect_uri=https://oauth-redirect.googleusercontent.com/r/callback&code_challenge=${challenge}&code_challenge_method=S256`);
     const res1 = makeRes();
     await mgr.handleOAuthHttp({ method: "GET", headers: { host: "127.0.0.1:28790" } }, res1, getUrl);
-    assert.equal(res1.out.status, 200, "__proto__ client_id must not throw 500");
+    assert.equal(res1.out.status, 200, "registered client must get approval HTML");
 
     const csrfMatch = res1.out.body.match(/name="_csrf"\s+value="([^"]+)"/);
     assert.ok(csrfMatch, "expected CSRF token in approval HTML");
     const postBody = new URLSearchParams({
       _csrf: csrfMatch[1],
       decision: "approve",
-      client_id: "__proto__",
+      client_id: registeredClientId,
       redirect_uri: "https://oauth-redirect.googleusercontent.com/r/callback",
       code_challenge: challenge,
       code_challenge_method: "S256",
@@ -307,8 +324,21 @@ test("v2.10.2 hardening: OAuth2 CSP allows approved redirect origin, notifyDeskt
       writeHead(s, h) { out.status = s; out.headers = h || {}; },
       end(b) { out.body = String(b || ""); }
     };
+    const regOut = { status: 0, headers: {}, body: "" };
+    const regBody = JSON.stringify({ client_name: "Claude Test", redirect_uris: ["https://claude.ai/api/mcp/auth_callback"] });
+    await mgr.handleOAuthHttp({
+      method: "POST",
+      headers: { host: "127.0.0.1:28790", "content-type": "application/json" },
+      async *[Symbol.asyncIterator]() { yield Buffer.from(regBody, "utf8"); }
+    }, {
+      writeHead(s, h) { regOut.status = s; regOut.headers = h || {}; },
+      end(b) { regOut.body = String(b || ""); }
+    }, new URL("http://127.0.0.1:28790/oauth/register"));
+    assert.equal(regOut.status, 201);
+    const cliId = JSON.parse(regOut.body).client_id;
+
     const challenge = "B".repeat(43);
-    const getUrl = new URL(`http://127.0.0.1:28790/oauth/authorize?response_type=code&client_id=testcli&redirect_uri=https://claude.ai/api/mcp/auth_callback&code_challenge=${challenge}&code_challenge_method=S256`);
+    const getUrl = new URL(`http://127.0.0.1:28790/oauth/authorize?response_type=code&client_id=${encodeURIComponent(cliId)}&redirect_uri=https://claude.ai/api/mcp/auth_callback&code_challenge=${challenge}&code_challenge_method=S256`);
     await mgr.handleOAuthHttp({ method: "GET", headers: { host: "127.0.0.1:28790" } }, fakeRes, getUrl);
     assert.equal(out.status, 200);
     assert.match(out.headers["Content-Security-Policy"] || "", /form-action 'self' https:\/\/claude\.ai/);

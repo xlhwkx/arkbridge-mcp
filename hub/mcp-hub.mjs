@@ -4,51 +4,13 @@ import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { killProcessTreeBestEffort } from "./lib/exec-utils.mjs";
+import { sanitizeChildEnv } from "./security-core.mjs";
+
+export { sanitizeChildEnv };
 
 function isSelfRecursiveCommand(command, args = []) {
   const joined = `${String(command || "")} ${(args || []).join(" ")}`.toLowerCase();
   return /gemini-local-master-hub|ask-gemini-mcp|gemini-hub[\\/](?:server|run-all|ask-gemini-mcp)\.mjs/i.test(joined);
-}
-
-const STRIP_ENV_PREFIXES = [
-  "GEMINI_HUB_",
-  "GEMINI_CLI_API_KEY",
-  "VISION_GEMINI_API_KEY",
-  "OPENAI_",
-  "ANTHROPIC_",
-  "GEMINI_API_KEY",
-  "GOOGLE_API_KEY",
-  "AWS_SECRET",
-  "AWS_SESSION",
-  "GITHUB_TOKEN",
-  "GH_TOKEN",
-  "NPM_TOKEN",
-  "NPM_CONFIG_"
-];
-
-export function sanitizeChildEnv(extraEnv = {}) {
-  const out = {};
-  const isWin = process.platform === "win32";
-  for (const [k, v] of Object.entries(process.env)) {
-    const upper = k.toUpperCase();
-    if (STRIP_ENV_PREFIXES.some((p) => upper.startsWith(p))) continue;
-    if (v !== undefined) out[k] = v;
-  }
-  for (const [k, v] of Object.entries(extraEnv || {})) {
-    if (v === undefined || v === null) continue;
-    if (isWin) {
-      const targetUpper = k.toUpperCase();
-      for (const existing of Object.keys(out)) {
-        if (existing !== k && existing.toUpperCase() === targetUpper) {
-          delete out[existing];
-        }
-      }
-    }
-    out[k] = String(v);
-  }
-  const nextDepth = (Number(process.env.GEMINI_HUB_DEPTH) || 0) + 1;
-  out.GEMINI_HUB_DEPTH = String(nextDepth);
-  return out;
 }
 
 export function scanLocalMcpConfigs({ userHome = os.homedir() } = {}) {

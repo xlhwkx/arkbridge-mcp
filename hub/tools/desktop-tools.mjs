@@ -108,6 +108,7 @@ export function registerDesktopTools(server, ctx) {
     const entry = {
       scaleX: Number(scaleX) > 0 ? Number(scaleX) : 1,
       scaleY: Number(scaleY) > 0 ? Number(scaleY) : 1,
+      sourceWindowId: window_id ? String(window_id) : null,
       ts: Date.now()
     };
     if (window_id) setBoundedScale(lastWin32WindowScales, `${clientKey}:hwnd:${window_id}`, entry);
@@ -142,9 +143,14 @@ export function registerDesktopTools(server, ctx) {
     }
     const hwndState = window_id ? lastWin32WindowScales.get(`${clientKey}:hwnd:${window_id}`) : null;
     const pidState = pid ? lastWin32WindowScales.get(`${clientKey}:pid:${pid}`) : null;
-    const winState = (hwndState && pidState)
+    // Never let a different window under the same PID override an explicit window_id's scale;
+    // only allow a fresher pid-only capture (sourceWindowId == null) or same-window entry to supersede hwndState.
+    const pidAppliesToHwnd = Boolean(
+      pidState && (!window_id || !pidState.sourceWindowId || String(pidState.sourceWindowId) === String(window_id))
+    );
+    const winState = (hwndState && pidAppliesToHwnd)
       ? (pidState.ts > hwndState.ts ? pidState : hwndState)
-      : (hwndState || pidState);
+      : (hwndState || (pidAppliesToHwnd ? pidState : null));
     if (winState && (Date.now() - winState.ts) < 10 * 60 * 1000) {
       return {
         x: Math.round(Number(x) * winState.scaleX),

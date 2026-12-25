@@ -26,6 +26,9 @@ const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 let UPSTREAM_URL;
 try {
   UPSTREAM_URL = new URL(UPSTREAM_URL_RAW);
+  if (UPSTREAM_URL.protocol !== "http:" && UPSTREAM_URL.protocol !== "https:") {
+    throw new Error(`Unsupported upstream protocol rejected: ${UPSTREAM_URL.protocol}`);
+  }
   if (!LOOPBACK_HOSTS.has(UPSTREAM_URL.hostname.toLowerCase())) {
     throw new Error(`Non-loopback upstream host rejected: ${UPSTREAM_URL.hostname}`);
   }
@@ -117,11 +120,9 @@ async function ensureUpstream(timeoutMs = LIST_TIMEOUT_MS) {
         upstreamTransport = null;
       }
     };
-    transport.onerror = () => {
-      if (upstreamTransport === transport) {
-        upstreamClient = null;
-        upstreamTransport = null;
-      }
+    transport.onerror = (err) => {
+      // Do NOT discard a healthy HTTP POST session on idle GET SSE disconnect; only real POST 404/session-expired or onclose should reset
+      console.error(`[magpie-blender-bridge] Upstream transport error (session preserved): ${err?.message || err}`);
     };
 
     try {
@@ -228,7 +229,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       await fetchLiveBlenderTools(LIST_TIMEOUT_MS);
     } catch (err) {
       resetUpstream();
-      if (isUnreachableError(err)) {
+      const cached = readCachedTools();
+      if (cached.length > 0) {
+        for (const t of cached) allowedShortNames.add(t.name);
+        console.error(`[magpie-blender-bridge] Live whitelist refresh failed; loaded ${cached.length} cached tools`);
+      } else if (isUnreachableError(err)) {
         return {
           isError: true,
           content: [
@@ -238,11 +243,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             }
           ]
         };
+      } else {
+        return {
+          isError: true,
+          content: [{ type: "text", text: `Failed to refresh blender tool whitelist: ${err?.message || err}` }]
+        };
       }
-      return {
-        isError: true,
-        content: [{ type: "text", text: `Failed to refresh blender tool whitelist: ${err?.message || err}` }]
-      };
     }
   }
 

@@ -201,17 +201,21 @@ export function createOAuth2Manager({ dataDir, getConfig, onAudit = () => {} } =
     try {
       fs.writeFileSync(tmp, serialized, { encoding: "utf8", mode: 0o600 });
       let renamed = false;
-      for (let attempt = 0; attempt < 3; attempt++) {
-        try {
-          fs.renameSync(tmp, statePath);
-          renamed = true;
-          break;
-        } catch (err) {
-          if (process.platform === "win32" && (err?.code === "EPERM" || err?.code === "EBUSY") && attempt < 2) {
-            const until = Date.now() + 30 * (attempt + 1);
-            while (Date.now() < until) {}
-            continue;
+      try {
+        fs.renameSync(tmp, statePath);
+        renamed = true;
+      } catch (err) {
+        if (process.platform === "win32" && (err?.code === "EPERM" || err?.code === "EBUSY" || err?.code === "EACCES")) {
+          // Avoid blocking the event loop with synchronous busy-wait spins
+          try { fs.chmodSync(statePath, 0o666); } catch {}
+          try {
+            fs.renameSync(tmp, statePath);
+            renamed = true;
+          } catch {
+            fs.copyFileSync(tmp, statePath);
+            try { fs.unlinkSync(tmp); } catch {}
           }
+        } else {
           throw err;
         }
       }
@@ -300,18 +304,26 @@ export function createOAuth2Manager({ dataDir, getConfig, onAudit = () => {} } =
     const normDomain = cfg?.publicDomain
       ? String(cfg.publicDomain).trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/+$/, "").replace(/:\d+$/, "")
       : "";
-    if (normDomain && normDomain !== "mcp.example.com" && hostname === normDomain) return true;
-    if (
-      hostname.endsWith(".ts.net") ||
-      hostname.endsWith(".trycloudflare.com") ||
-      hostname.endsWith(".ngrok-free.app") ||
-      hostname.endsWith(".ngrok-free.dev") ||
-      hostname.endsWith(".ngrok.app") ||
-      hostname.endsWith(".ngrok.dev") ||
-      hostname.endsWith(".ngrok.io")
-    ) return true;
+    const hasRealDomain = Boolean(normDomain && normDomain !== "mcp.example.com");
+    if (hasRealDomain && hostname === normDomain) return true;
     const extra = Array.isArray(cfg?.oauthAllowedPublicHosts) ? cfg.oauthAllowedPublicHosts : [];
-    return extra.some((h) => String(h || "").trim().toLowerCase() === hostname);
+    if (extra.some((h) => String(h || "").trim().toLowerCase() === hostname)) return true;
+    // Only allow tunnel wildcard suffixes when no explicit publicDomain is configured AND matching the active tunnelMode
+    if (!hasRealDomain) {
+      const mode = String(cfg?.tunnelMode || "").trim().toLowerCase();
+      if (mode === "tailscale-funnel" && hostname.endsWith(".ts.net")) return true;
+      if (mode === "cloudflare-quick" && hostname.endsWith(".trycloudflare.com")) return true;
+      if (
+        mode === "ngrok" && (
+          hostname.endsWith(".ngrok-free.app") ||
+          hostname.endsWith(".ngrok-free.dev") ||
+          hostname.endsWith(".ngrok.app") ||
+          hostname.endsWith(".ngrok.dev") ||
+          hostname.endsWith(".ngrok.io")
+        )
+      ) return true;
+    }
+    return false;
   }
 
   function resolvePublicOrigin(req) {
@@ -545,7 +557,11 @@ export function createOAuth2Manager({ dataDir, getConfig, onAudit = () => {} } =
         return true;
       }
       const client = getRegisteredClient(clientId);
-      if (client && !client.redirect_uris.includes(redirectUri)) {
+      if (!client) {
+        writeJson(res, 400, { error: "invalid_client", error_description: "Unknown or unregistered client_id" });
+        return true;
+      }
+      if (!client.redirect_uris.includes(redirectUri)) {
         writeJson(res, 400, { error: "invalid_request", error_description: "redirect_uri does not match registered client" });
         return true;
       }
@@ -627,7 +643,11 @@ export function createOAuth2Manager({ dataDir, getConfig, onAudit = () => {} } =
         return true;
       }
       const registeredClient = getRegisteredClient(clientId);
-      if (registeredClient && !registeredClient.redirect_uris.includes(redirectUri)) {
+      if (!registeredClient) {
+        writeJson(res, 400, { error: "invalid_client", error_description: "Unknown or unregistered client_id" });
+        return true;
+      }
+      if (!registeredClient.redirect_uris.includes(redirectUri)) {
         writeJson(res, 400, { error: "invalid_request", error_description: "redirect_uri does not match registered client" });
         return true;
       }
@@ -779,8 +799,8 @@ export function createOAuth2Manager({ dataDir, getConfig, onAudit = () => {} } =
           writeJson(res, 400, { error: "invalid_grant", error_description: "Invalid or expired authorization code" });
           return true;
         }
-        if (clientId && rec.client_id !== clientId) {
-          writeJson(res, 400, { error: "invalid_grant", error_description: "client_id mismatch" });
+        if (!clientId || rec.client_id !== clientId) {
+          writeJson(res, 400, { error: "invalid_grant", error_description: "client_id missing or mismatch" });
           return true;
         }
         if (rec.redirect_uri && rec.redirect_uri !== redirectUri) {
@@ -847,8 +867,8 @@ export function createOAuth2Manager({ dataDir, getConfig, onAudit = () => {} } =
           writeJson(res, 400, { error: "invalid_grant", error_description: "Expired refresh_token" });
           return true;
         }
-        if (clientId && oldRec.client_id !== clientId) {
-          writeJson(res, 400, { error: "invalid_grant", error_description: "client_id mismatch" });
+        if (!clientId || oldRec.client_id !== clientId) {
+          writeJson(res, 400, { error: "invalid_grant", error_description: "client_id missing or mismatch" });
           return true;
         }
 

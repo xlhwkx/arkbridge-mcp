@@ -516,12 +516,6 @@ test("v2.11.3 #7, #9, #10: win32 worker guard, ask-gemini fail-closed empty allo
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-
-  // #10b: Dockerfile includes the 3 .ps1 files listed in hub/package.json
-  const dockerSrc = fs.readFileSync(path.join(REPO_ROOT, "Dockerfile"), "utf8");
-  for (const psFile of ["hub/winrt-ocr.ps1", "hub/template-match.ps1", "hub/win32-desktop.ps1"]) {
-    assert.ok(dockerSrc.includes(psFile), `Dockerfile must copy ${psFile}`);
-  }
 });
 
 test("v2.11.3 Bug 1: devtools-bridge guards close_page without pageId, stops no-page-id-routing phantom locks & allows explicit unowned pageId", async () => {

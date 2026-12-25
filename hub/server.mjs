@@ -51,6 +51,7 @@ import { createMcpHubManager, scanLocalMcpConfigs } from "./mcp-hub.mjs";
 import {
   redactSecrets,
   redactMcpToolResult,
+  sanitizeChildEnv,
   checkSensitivePath,
   compileSensitivePathMatcher,
   checkContainsSensitivePath,
@@ -64,7 +65,7 @@ import {
 } from "./security-core.mjs";
 import { createOAuth2Manager } from "./oauth2.mjs";
 import { startAdminConsole } from "./admin-console.mjs";
-import { ALL_TOOL_GROUP_NAMES, TOOL_GROUPS, normalizeToolGroups, isToolEnabledForGroups } from "./tools/tool-groups.mjs";
+import { ALL_TOOL_GROUP_NAMES, TOOL_GROUPS, normalizeToolGroups, isToolEnabledForGroups, getToolGroup } from "./tools/tool-groups.mjs";
 import { registerDesktopTools } from "./tools/desktop-tools.mjs";
 import { registerBrowserTools } from "./tools/browser-tools.mjs";
 import { registerSystemTools } from "./tools/system-tools.mjs";
@@ -80,13 +81,6 @@ import {
   applyCorsHeaders,
   buildOpenApiSpec
 } from "./lib/openapi-bridge.mjs";
-import {
-  SELF_UPDATE_EXIT_CODE,
-  launchWindowsDetachedNpmUpdate,
-  readDaemonPidFromLock,
-  parseDaemonArgv,
-  readLastSelfUpdateStatus
-} from "./lib/self-update.mjs";
 
 const IS_WIN = process.platform === "win32";
 const oauthClientIdHashCache = new Map();
@@ -103,14 +97,14 @@ function deriveOAuthClientBucketId(clientId) {
   return digest;
 }
 const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
-let HUB_VERSION = "2.11.8";
+let HUB_VERSION = "2.12.0";
 try {
   const pkgJson = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8").replace(/^\uFEFF/, ""));
   if (pkgJson?.version) HUB_VERSION = String(pkgJson.version);
 } catch {}
 
 const IS_STDIO_MODE = process.argv.includes("--stdio") || process.env.MCP_TRANSPORT === "stdio";
-const GITHUB_REPO = "441777523/gemini-local-master-hub";
+const PRIVATE_REPO_URL = "https://github.com/xlhwkx/gemini-local-master-hub";
 const USER_HOME = process.env.USERPROFILE || process.env.HOME || os.homedir() || "";
 const LOCAL_APPDATA = process.env.LOCALAPPDATA || path.join(USER_HOME, "AppData", "Local");
 const IS_NPM_PKG = ROOT_DIR.split(path.sep).includes("node_modules");
@@ -185,7 +179,16 @@ let win32Worker = null;
 let win32WorkerQueue = Promise.resolve();
 let win32WorkerReqSeq = 0;
 
-function closeWin32DesktopWorker() {
+const IDEMPOTENT_WIN32_ACTIONS = new Set([
+  "list-windows",
+  "capture",
+  "clipboard-read",
+  "get-cursor",
+  "window-rect",
+  "screen-info"
+]);
+
+function closeWin32DesktopWorker({ immediate = false } = {}) {
   const w = win32Worker;
   win32Worker = null;
   if (!w) return;
@@ -199,13 +202,20 @@ function closeWin32DesktopWorker() {
   }
   w.pending.clear();
   try {
-    if (w.child.stdin && !w.child.stdin.destroyed && w.child.stdin.writable) {
+    if (!immediate && w.child.stdin && !w.child.stdin.destroyed && w.child.stdin.writable) {
       w.child.stdin.write(JSON.stringify({ id: 0, Action: "quit" }) + "\n");
       w.child.stdin.end();
     }
   } catch {}
   const proc = w.child;
   const pid = proc?.pid;
+  if (immediate) {
+    try { proc?.stdin?.destroy(); proc?.stdout?.destroy(); proc?.stderr?.destroy(); } catch {}
+    if (proc && proc.exitCode === null && proc.signalCode === null) {
+      killProcessTreeBestEffort(pid, proc);
+    }
+    return;
+  }
   setTimeout(() => {
     if (proc && proc.exitCode === null && proc.signalCode === null) {
       killProcessTreeBestEffort(pid, proc);
@@ -346,29 +356,35 @@ async function runWin32DesktopFallback(psArgs, timeoutMs = 20000) {
   await prev;
   try {
     const payload = psArgsToWorkerPayload(psArgs);
+    const actionName = String(payload?.Action || "").trim().toLowerCase();
+    const isIdempotent = IDEMPOTENT_WIN32_ACTIONS.has(actionName);
+    let dispatchedToWorker = false;
     try {
       const w = await ensureWin32DesktopWorker();
       const id = ++win32WorkerReqSeq;
       return await new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
           w.pending.delete(id);
-          closeWin32DesktopWorker();
+          closeWin32DesktopWorker({ immediate: true });
           reject(new Error(`win32-desktop worker timed out after ${timeoutMs}ms`));
         }, timeoutMs);
         if (typeof timer.unref === "function") timer.unref();
         w.pending.set(id, { resolve, reject, timer });
         try {
           w.child.stdin.write(JSON.stringify({ id, ...payload }) + "\n");
+          dispatchedToWorker = true;
         } catch (writeErr) {
           w.pending.delete(id);
           clearTimeout(timer);
-          closeWin32DesktopWorker();
+          closeWin32DesktopWorker({ immediate: true });
           reject(writeErr);
         }
       });
     } catch (workerErr) {
-      // Only fall back to one-shot on worker startup/pipe failure; surface real action errors directly
-      if (/worker (?:startup|spawn|exited|closed|timed out)|EPIPE|ERR_STREAM/i.test(String(workerErr?.message || ""))) {
+      // Never replay non-idempotent input actions (click/drag/type-text/hotkey/clipboard-write) after dispatch
+      const canFallback = (!dispatchedToWorker || isIdempotent)
+        && /worker (?:startup|spawn|exited|closed|timed out)|EPIPE|ERR_STREAM/i.test(String(workerErr?.message || ""));
+      if (canFallback) {
         return await runWin32DesktopFallbackOneShot(psArgs, timeoutMs);
       }
       throw workerErr;
@@ -404,6 +420,8 @@ async function captureToTempPng({ pid, window_id }) {
       max_image_dimension: 0,
       screenshot_out_file: file
     });
+  } else if (pid || window_id) {
+    throw new Error("CUA window capture requires both pid and window_id (call desktop_list_windows first; refusing silent full-desktop fallback).");
   } else {
     res = await callCuaTool("get_desktop_state", {
       max_image_dimension: 0,
@@ -489,9 +507,8 @@ function loadOrCreateConfig() {
     agents: {},
     cuaDriverPath: IS_WIN ? path.join(LOCAL_APPDATA, "Programs", "Cua", "cua-driver", "bin", "cua-driver.exe") : "",
     chromeDevtoolsBrowserUrl: "auto",
-    cocosCreatorPath: "",
     safeCleanupScript: "",
-    disableUpdateCheck: false,
+    disableUpdateCheck: true,
     maxOutputChars: 32000
   };
   fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2), { encoding: "utf8", mode: 0o600 });
@@ -503,27 +520,25 @@ function atomicWriteJsonWithRetry(destPath, dataObj, mode = 0o600) {
   const tmp = `${destPath}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
   try {
     fs.writeFileSync(tmp, content, { encoding: "utf8", mode });
-    let lastErr = null;
-    for (let attempt = 0; attempt < 4; attempt++) {
-      try {
-        fs.renameSync(tmp, destPath);
-        return;
-      } catch (err) {
-        lastErr = err;
-        if (!err || (err.code !== "EPERM" && err.code !== "EBUSY" && err.code !== "EACCES") || attempt === 3) {
-          break;
-        }
-        const until = Date.now() + 25 * (attempt + 1);
-        while (Date.now() < until) { /* brief Windows file-lock backoff */ }
-      }
-    }
-    if (lastErr && (lastErr.code === "EPERM" || lastErr.code === "EBUSY" || lastErr.code === "EACCES")) {
-      fs.copyFileSync(tmp, destPath);
-      try { fs.chmodSync(destPath, mode); } catch {}
-      try { fs.unlinkSync(tmp); } catch {}
+    try {
+      fs.renameSync(tmp, destPath);
       return;
+    } catch (err) {
+      if (err && (err.code === "EPERM" || err.code === "EBUSY" || err.code === "EACCES")) {
+        // Avoid synchronous CPU busy-wait spin loops that stall the Node event loop
+        try { fs.chmodSync(destPath, 0o666); } catch {}
+        try {
+          fs.renameSync(tmp, destPath);
+          return;
+        } catch {
+          fs.copyFileSync(tmp, destPath);
+          try { fs.chmodSync(destPath, mode); } catch {}
+          try { fs.unlinkSync(tmp); } catch {}
+          return;
+        }
+      }
+      throw err;
     }
-    throw lastErr;
   } catch (err) {
     try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
     throw err;
@@ -676,303 +691,35 @@ const DEFAULT_CWD = getDefaultCwd();
 const AGY_BIN = config.agyPath || (IS_WIN ? path.join(LOCAL_APPDATA, "agy", "bin", "agy.exe") : "agy");
 const GEMINI_CLI_BIN = config.geminiCliPath || (IS_WIN ? "gemini.cmd" : "gemini");
 
-// ---- Automatic Dual-Source Update Checker (GitHub Releases + npm registry fallback, every 2h) ----
-let updateSnoozedUntilMs = 0;
-const clientUpdateNotifiedAt = new Map();
-
-function resolveGitRepoRoot() {
-  try {
-    if (fs.existsSync(path.join(ROOT_DIR, ".git"))) return ROOT_DIR;
-    const parentDir = path.resolve(ROOT_DIR, "..");
-    if (parentDir !== ROOT_DIR && fs.existsSync(path.join(parentDir, ".git"))) return parentDir;
-  } catch {}
-  return null;
-}
-
-function detectInstallType() {
-  if (resolveGitRepoRoot()) return "git";
-  const norm = ROOT_DIR.replace(/\\/g, "/").toLowerCase();
-  if (norm.includes("/node_modules/gemini-local-master-hub")) return "npm-global";
-  return "standalone";
-}
-
-let updateState = {
-  current: HUB_VERSION,
-  latest: null,
-  updateAvailable: false,
-  releaseUrl: `https://github.com/${GITHUB_REPO}/releases/latest`,
-  releaseNotes: "",
-  publishedAt: null,
-  source: null,
-  installType: detectInstallType(),
-  simulated: false,
-  checkedAt: null
-};
-
-function compareSemver(a, b) {
-  const parse = (raw) => {
-    const clean = String(raw || "").trim().replace(/^v/i, "").split("+")[0];
-    const dashIdx = clean.indexOf("-");
-    const coreStr = dashIdx >= 0 ? clean.slice(0, dashIdx) : clean;
-    const pre = dashIdx >= 0 ? clean.slice(dashIdx + 1) : "";
-    const core = coreStr.split(".").map((n) => parseInt(n, 10) || 0);
-    return { core, pre };
-  };
-  const va = parse(a);
-  const vb = parse(b);
-  for (let i = 0; i < 3; i++) {
-    if ((va.core[i] || 0) !== (vb.core[i] || 0)) return (va.core[i] || 0) - (vb.core[i] || 0);
-  }
-  if (!va.pre && vb.pre) return 1;
-  if (va.pre && !vb.pre) return -1;
-  if (va.pre && vb.pre) return va.pre.localeCompare(vb.pre, undefined, { numeric: true });
-  return 0;
-}
-
-function shouldPromptUpdate() {
-  if (!updateState.updateAvailable || !updateState.latest) return false;
-  if (config.skippedUpdateVersion && String(config.skippedUpdateVersion) === String(updateState.latest)) return false;
-  if (Date.now() < updateSnoozedUntilMs) return false;
-  return true;
-}
-
+// ---- Private Self-Hosted Fork: Remote Upstream Update Check Disabled (Zero External Network Calls) ----
 function getUpdateStatus() {
   return {
-    ...updateState,
-    installType: detectInstallType(),
-    skippedVersion: config.skippedUpdateVersion || null,
-    snoozedUntil: updateSnoozedUntilMs > Date.now() ? new Date(updateSnoozedUntilMs).toISOString() : null,
-    shouldPrompt: shouldPromptUpdate(),
-    disableUpdateCheck: Boolean(config.disableUpdateCheck),
-    lastUpdateResult: readLastSelfUpdateStatus(DATA_DIR)
-  };
-}
-
-function snoozeUpdatePrompt(hours = 6) {
-  updateSnoozedUntilMs = Date.now() + Math.max(0.1, Number(hours) || 6) * 60 * 60 * 1000;
-  emitLiveEvent("update_state", { update: getUpdateStatus() });
-  return getUpdateStatus();
-}
-
-function skipUpdateVersion(ver) {
-  const target = String(ver || updateState.latest || "").trim();
-  if (target) {
-    updateConfigLive({ skippedUpdateVersion: target });
-  }
-  emitLiveEvent("update_state", { update: getUpdateStatus() });
-  return getUpdateStatus();
-}
-
-function simulateUpdateForTest(ver, notes) {
-  const parts = String(HUB_VERSION).split(".").map((n) => parseInt(n, 10) || 0);
-  const defaultNext = `${parts[0] || 2}.${parts[1] || 0}.${(parts[2] || 0) + 1}`;
-  const latest = String(ver || defaultNext).replace(/^v/i, "").trim();
-  updateSnoozedUntilMs = 0;
-  clientUpdateNotifiedAt.clear();
-  if (config.skippedUpdateVersion === latest) {
-    updateConfigLive({ skippedUpdateVersion: "" });
-  }
-  updateState = {
     current: HUB_VERSION,
-    latest,
-    updateAvailable: true,
-    releaseUrl: `https://github.com/${GITHUB_REPO}/releases/latest`,
-    releaseNotes: String(notes || "【演示更新弹窗】本条为本地模拟更新：验证用户端自动弹出更新/暂不更新/跳过此版本交互。"),
-    publishedAt: new Date().toISOString(),
-    source: "simulated",
-    installType: detectInstallType(),
-    simulated: true,
-    checkedAt: new Date().toISOString()
+    latest: HUB_VERSION,
+    updateAvailable: false,
+    disabled: true,
+    reason: "self_hosted_private_fork",
+    releaseUrl: PRIVATE_REPO_URL,
+    releaseNotes: "",
+    publishedAt: null,
+    source: "local",
+    installType: "private-self-hosted",
+    simulated: false,
+    shouldPrompt: false,
+    disableUpdateCheck: true,
+    checkedAt: null
   };
-  const st = getUpdateStatus();
-  emitLiveEvent("update_available", { update: st });
-  try { adminConsoleHandle?.notifyUpdateAvailable?.(st, "test"); } catch {}
-  return st;
 }
 
-let selfUpdateInProgress = false;
-
-async function performSelfUpdate() {
-  const st = getUpdateStatus();
-  if (st.simulated) {
-    updateState = { ...updateState, updateAvailable: false, simulated: false };
-    emitLiveEvent("update_state", { update: getUpdateStatus() });
-    return {
-      ok: true,
-      simulated: true,
-      method: "simulated",
-      output: "模拟更新流程测试通过！真实环境中会根据安装方式自动执行 git pull 或 npm install -g gemini-local-master-hub@latest。",
-      restartNeeded: false,
-      releaseUrl: st.releaseUrl
-    };
-  }
-  const installType = detectInstallType();
-  if (selfUpdateInProgress) {
-    return {
-      ok: false,
-      method: installType,
-      error: "已有更新任务正在进行中，请稍候。",
-      releaseUrl: st.releaseUrl
-    };
-  }
-  selfUpdateInProgress = true;
-  let keepBusyFlag = false;
-  try {
-    if (installType === "git") {
-      const gitRoot = resolveGitRepoRoot() || ROOT_DIR;
-      const statusOut = await execFileAsync("git", ["status", "--porcelain"], { cwd: gitRoot, timeout: 15000 });
-      if (String(statusOut.stdout || "").trim()) {
-        return {
-          ok: false,
-          method: "git",
-          error: "本地仓库存在未提交改动，为防覆盖已取消自动 git pull。请手动合并或前往 Release 页面查看。",
-          releaseUrl: st.releaseUrl
-        };
-      }
-      const pullOut = await execFileAsync("git", ["pull", "--ff-only"], { cwd: gitRoot, timeout: 60000 });
-      const npmCmd = IS_WIN ? "npm.cmd" : "npm";
-      let npmLog = "";
-      try {
-        const resolvedNpm = resolveWindowsSpawn(npmCmd, ["install", "--omit=dev"]);
-        const npmEnv = resolvedNpm.extraEnv ? { ...process.env, ...resolvedNpm.extraEnv } : process.env;
-        const npmOut = await execFileAsync(resolvedNpm.exe, resolvedNpm.args, { cwd: ROOT_DIR, env: npmEnv, timeout: 120000 });
-        npmLog = String(npmOut.stdout || "").trim();
-      } catch (e) {
-        npmLog = `npm install 提示: ${e?.message || e}`;
-      }
-      return {
-        ok: true,
-        method: "git",
-        output: [String(pullOut.stdout || "").trim(), npmLog].filter(Boolean).join("\n"),
-        restartNeeded: true,
-        releaseUrl: st.releaseUrl
-      };
-    }
-    if (installType === "npm-global") {
-      if (IS_WIN) {
-        const envDaemonPid = Number(process.env.GEMINI_HUB_DAEMON_PID || 0);
-        const daemonPid = (Number.isInteger(envDaemonPid) && envDaemonPid > 0 && envDaemonPid !== process.pid)
-          ? envDaemonPid
-          : readDaemonPidFromLock(path.join(DATA_DIR, "hub-daemon.lock"), process.pid);
-        const daemonArgv = parseDaemonArgv(process.env.GEMINI_HUB_DAEMON_ARGV);
-        const launched = launchWindowsDetachedNpmUpdate({
-          rootDir: ROOT_DIR,
-          dataDir: DATA_DIR,
-          serverPid: process.pid,
-          daemonPid,
-          daemonArgv,
-          releaseUrl: st.releaseUrl
-        });
-        keepBusyFlag = true;
-        // Let the HTTP response flush cleanly to the Admin Console before releasing all file locks.
-        const exitDelay = setTimeout(() => gracefulShutdown(SELF_UPDATE_EXIT_CODE), 400);
-        if (typeof exitDelay.unref === "function") exitDelay.unref();
-        return launched;
-      }
-      const out = await execFileAsync("npm", ["install", "-g", "gemini-local-master-hub@latest", "--registry=https://registry.npmjs.org"], {
-        cwd: os.tmpdir(),
-        env: process.env,
-        timeout: 120000
-      });
-      return {
-        ok: true,
-        method: "npm-global",
-        output: String(out.stdout || out.stderr || "Updated via npm").trim(),
-        restartNeeded: true,
-        releaseUrl: st.releaseUrl
-      };
-    }
-    return {
-      ok: false,
-      manualRequired: true,
-      method: "standalone",
-      error: "当前目录为独立单机安装（非 git 克隆或 npm 全局包），请点击「前往下载」获取新版，或运行 npm install -g gemini-local-master-hub@latest。",
-      releaseUrl: st.releaseUrl
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      method: installType,
-      error: err?.stderr || err?.message || String(err),
-      releaseUrl: st.releaseUrl
-    };
-  } finally {
-    if (!keepBusyFlag) selfUpdateInProgress = false;
-  }
+async function checkForUpdates() {
+  return getUpdateStatus();
 }
 
-async function checkForUpdates({ force = false } = {}) {
-  if (config.disableUpdateCheck && !force) return getUpdateStatus();
-  let foundLatest = null;
-  let releaseUrl = `https://github.com/${GITHUB_REPO}/releases/latest`;
-  let releaseNotes = "";
-  let publishedAt = null;
-  let source = null;
+function snoozeUpdatePrompt() {
+  return getUpdateStatus();
+}
 
-  // Source 1: GitHub Releases API
-  try {
-    const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
-      headers: { Accept: "application/vnd.github+json", "User-Agent": `gemini-local-master-hub/${HUB_VERSION}` },
-      signal: AbortSignal.timeout(7000)
-    });
-    if (res.ok) {
-      const j = await res.json();
-      const tag = String(j.tag_name || "").replace(/^v/i, "").trim();
-      if (tag) {
-        foundLatest = tag;
-        releaseUrl = j.html_url || releaseUrl;
-        releaseNotes = String(j.body || "").trim().slice(0, 800);
-        publishedAt = j.published_at || null;
-        source = "github";
-      }
-    }
-  } catch {}
-
-  // Source 2: npm registry fallback (works reliably even when GitHub API is rate-limited)
-  if (!foundLatest) {
-    try {
-      const res = await fetch("https://registry.npmjs.org/gemini-local-master-hub/latest", {
-        headers: { Accept: "application/json" },
-        signal: AbortSignal.timeout(7000)
-      });
-      if (res.ok) {
-        const j = await res.json();
-        const ver = String(j.version || "").replace(/^v/i, "").trim();
-        if (ver) {
-          foundLatest = ver;
-          releaseUrl = `https://github.com/${GITHUB_REPO}/releases/tag/v${ver}`;
-          releaseNotes = String(j.description || "").trim().slice(0, 400);
-          source = "npm";
-        }
-      }
-    } catch {}
-  }
-
-  if (foundLatest) {
-    const avail = compareSemver(foundLatest, HUB_VERSION) > 0;
-    updateState = {
-      current: HUB_VERSION,
-      latest: foundLatest,
-      updateAvailable: avail,
-      releaseUrl,
-      releaseNotes,
-      publishedAt,
-      source,
-      installType: detectInstallType(),
-      simulated: false,
-      checkedAt: new Date().toISOString()
-    };
-    if (avail) {
-      console.error(`\n[update] New version v${foundLatest} available (current v${HUB_VERSION}, via ${source})! ${releaseUrl}\n`);
-      if (shouldPromptUpdate()) {
-        const st = getUpdateStatus();
-        emitLiveEvent("update_available", { update: st });
-        try { adminConsoleHandle?.notifyUpdateAvailable?.(st, "checker"); } catch {}
-      }
-    }
-  } else {
-    updateState = { ...updateState, checkedAt: new Date().toISOString() };
-  }
+function skipUpdateVersion() {
   return getUpdateStatus();
 }
 
@@ -1207,7 +954,6 @@ function readFileLineRangeSafe(filePath, startLine, endLine, maxFullReadBytes = 
 const tasks = new Map();
 const taskProcesses = new Map();
 const activeTaskCancels = new Map();
-const cocosProjectLocks = new Map();
 const MAX_CACHED_TASKS = 200;
 
 // =========================================================================
@@ -1268,7 +1014,6 @@ function inferTaskTarget(prefix, label, exe) {
     const m = lbl.match(/^(?:Agent\s+)?([a-z0-9_-]+)/i);
     if (m) return m[1].toLowerCase();
   }
-  if (prefix === "cocos") return "cocos";
   if (prefix === "sh") return "shell";
   if (prefix === "script") return "script";
   if (prefix) return String(prefix).toLowerCase();
@@ -1392,7 +1137,7 @@ function listLiveTasks(limit = 30) {
 
 async function cancelLiveTask(taskId) {
   if (!isValidTaskId(taskId)) return { ok: false, error: "Invalid taskId" };
-  const t = loadTask(taskId);
+  let t = loadTask(taskId);
   if (!t) return { ok: false, error: "Task not found" };
   if (t.status !== "running") {
     return { ok: false, error: `Task is not running (status: ${t.status})` };
@@ -1404,18 +1149,28 @@ async function cancelLiveTask(taskId) {
     if (typeof cancelFn === "function") {
       const res = await cancelFn();
       killed = Boolean(res?.killed || res?.requested);
+      if (res?.requested) {
+        const deadline = Date.now() + 3500;
+        while (t.status === "running" && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 50));
+          const refreshed = loadTask(taskId);
+          if (refreshed) t = refreshed;
+        }
+      }
     } else if (child && child.pid && child.exitCode === null && child.signalCode === null) {
       killed = await killProcessTree(child.pid, child);
+      try { child.stdin?.destroy(); child.stdout?.destroy(); child.stderr?.destroy(); } catch {}
+      const deadline = Date.now() + 2000;
+      while (t.status === "running" && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 50));
+        const refreshed = loadTask(taskId);
+        if (refreshed) t = refreshed;
+      }
     } else {
       return { ok: false, error: "This Hub instance does not own the running process; cancellation skipped to avoid PID reuse hazards." };
     }
-    if (t.status === "running") {
-      t.status = "cancelled";
-      t.finishedAt = new Date().toISOString();
-      saveTask(t);
-    }
-    emitLiveEvent("task_update", { taskId, status: t.status, killed });
-    return { ok: true, id: taskId, pid: child?.pid || t.pid || null, killed };
+    const confirmed = t.status === "cancelled";
+    return { ok: confirmed, id: taskId, pid: child?.pid || t.pid || null, status: t.status, killed: confirmed && killed };
   } catch (err) {
     return { ok: false, error: err?.message || String(err) };
   }
@@ -1489,7 +1244,6 @@ function buildHealthMatrix() {
   const devtoolsStatus = getDevtoolsStatus();
   const pyOk = Boolean(config.pythonPath && fs.existsSync(config.pythonPath));
   const rgPath = resolveRipgrepPath(config.rgPath || "");
-  const cocosOk = Boolean(config.cocosCreatorPath && fs.existsSync(config.cocosCreatorPath));
   const agentsList = Object.values(buildAgentRegistry().entries);
   const enabledAgents = agentsList.filter((a) => a.enabled);
   const readyAgents = enabledAgents.filter((a) => a.installed);
@@ -1567,13 +1321,6 @@ function buildHealthMatrix() {
       reason: config.visionFallbackUrl ? `模型: ${(config.visionFallbackModels || []).join(", ") || "default"}` : "未配置 visionFallbackUrl，vision_inspect 仅依赖默认链路"
     },
     {
-      id: "cocos",
-      name: "Cocos Creator 构建引擎",
-      status: cocosOk ? "ok" : "off",
-      detail: cocosOk ? "已检测到编辑器" : "未配置",
-      reason: cocosOk ? config.cocosCreatorPath : "未配置 cocosCreatorPath，仅影响 cocos_build 工具"
-    },
-    {
       id: "mcp_hub",
       name: "外部 MCP 聚合 (mcp_hub)",
       status: extEnabled.length === 0 ? "off" : (extConnected.length === extEnabled.length ? "ok" : "warn"),
@@ -1592,7 +1339,6 @@ function buildHealthMatrix() {
     memory: { label: "跨端共享记忆", desc: "local_memory / Antigravity 会话读取" },
     desktop: { label: "桌面操控与视觉 OCR", desc: "窗口控制、点击输入、OCR、识图" },
     browser: { label: "浏览器自动化", desc: "browser_devtools / browser_cua" },
-    cocos: { label: "Cocos 游戏构建", desc: "cocos_build 自动化打包" },
     mcp_hub: { label: "外部 MCP 聚合", desc: "mcp_hub 桥接其它本地 stdio MCP" }
   };
 
@@ -1606,7 +1352,7 @@ function buildHealthMatrix() {
     let reason = groupEnabled ? "已加载" : "已在工具组裁剪中关闭（未向客户端暴露）";
     if (groupEnabled) {
       loadedTools += tools.length;
-      if (paused && ["exec", "agents", "desktop", "browser", "cocos", "mcp_hub"].includes(g)) {
+      if (paused && ["exec", "agents", "desktop", "browser", "mcp_hub"].includes(g)) {
         status = "warn";
         reason = "已加载，但当前处于「紧急暂停写入 (423)」熔断状态";
       } else if (g === "exec" && noShell) {
@@ -1619,10 +1365,7 @@ function buildHealthMatrix() {
           status = "warn";
           reason = "已加载，但未找到 cua-driver（桌面点击类工具不可用）";
         }
-      } else if (g === "cocos" && !cocosOk) {
-        status = "warn";
-        reason = "已加载，但未配置 CocosCreator 路径";
-      } else if (readOnly && ["desktop", "browser", "cocos"].includes(g)) {
+      } else if (readOnly && ["desktop", "browser"].includes(g)) {
         status = "warn";
         reason = "已加载，但只读模式会拦截写入/点击操作";
       }
@@ -2300,11 +2043,11 @@ async function launchAntigravityTask({ prompt, workspaceDir, tier = "standard", 
 
   const proxy = await detectProxyUrl();
   const agyEnvOverride = envOverride || liveCfg.agents?.agy?.env || {};
-  const extraEnv = {
+  const childEnv = sanitizeChildEnv({
     ...(proxy && !process.env.HTTPS_PROXY ? { HTTPS_PROXY: proxy } : {}),
     ...(proxy && !process.env.HTTP_PROXY ? { HTTP_PROXY: proxy } : {}),
     ...Object.fromEntries(Object.entries(agyEnvOverride).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => [k, String(v)]))
-  };
+  });
 
   const task = spawnAsyncJob({
     prefix: "agy",
@@ -2312,7 +2055,8 @@ async function launchAntigravityTask({ prompt, workspaceDir, tier = "standard", 
     args,
     cwd: resolvedDir,
     label: `[${resolvedModel || "default"}] ${prompt.slice(0, 90)}`,
-    env: extraEnv,
+    env: childEnv,
+    replaceEnv: true,
     timeoutMs: timeoutSec * 1000
   });
   return {
@@ -2363,12 +2107,11 @@ async function launchGeminiCliTask({ prompt, workspaceDir, model, timeoutSec = 1
   cliArgs.push("-p", prompt);
 
   const proxy = await detectProxyUrl();
-  const childEnv = { ...process.env };
-  if (proxy && !childEnv.HTTPS_PROXY) childEnv.HTTPS_PROXY = proxy;
-  if (proxy && !childEnv.HTTP_PROXY) childEnv.HTTP_PROXY = proxy;
-  for (const [k, v] of Object.entries(envOverride || liveCfg.agents?.gemini?.env || {})) {
-    if (v !== undefined && v !== null) childEnv[k] = String(v);
-  }
+  const childEnv = sanitizeChildEnv({
+    ...(proxy && !process.env.HTTPS_PROXY ? { HTTPS_PROXY: proxy } : {}),
+    ...(proxy && !process.env.HTTP_PROXY ? { HTTP_PROXY: proxy } : {}),
+    ...Object.fromEntries(Object.entries(envOverride || liveCfg.agents?.gemini?.env || {}).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => [k, String(v)]))
+  });
   { const pk = Object.keys(childEnv).find((k) => k.toLowerCase() === "path") || "PATH"; childEnv[pk] = mergeFreshPath(childEnv[pk] || ""); }
   if (auth.authMode === "oauth") {
     delete childEnv.GEMINI_API_KEY;
@@ -2405,18 +2148,6 @@ async function launchGeminiCliTask({ prompt, workspaceDir, model, timeoutSec = 1
       }, null, 2)
     }]
   };
-}
-
-function buildCleanCocosEnv() {
-  const env = { ...process.env };
-  for (const k of [
-    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
-    "http_proxy", "https_proxy", "all_proxy", "no_proxy",
-    "ELECTRON_RUN_AS_NODE"
-  ]) {
-    delete env[k];
-  }
-  return env;
 }
 
 function appendTaskOutput(task, stream, chunkStr) {
@@ -2522,16 +2253,28 @@ function spawnAsyncJob({
   saveTask(task);
 
   let timeoutTimer = null;
+  let exitGraceTimer = null;
   let finishNotified = false;
-  const notifyFinish = () => {
+  const destroyPipes = () => {
+    try { child.stdin?.destroy(); } catch {}
+    try { child.stdout?.destroy(); } catch {}
+    try { child.stderr?.destroy(); } catch {}
+  };
+  const notifyFinish = ({ keepTracking = false } = {}) => {
     if (finishNotified) return;
     finishNotified = true;
     if (timeoutTimer) {
       clearTimeout(timeoutTimer);
       timeoutTimer = null;
     }
-    taskProcesses.delete(taskId);
-    activeTaskCancels.delete(taskId);
+    if (exitGraceTimer) {
+      clearTimeout(exitGraceTimer);
+      exitGraceTimer = null;
+    }
+    if (!keepTracking) {
+      taskProcesses.delete(taskId);
+      activeTaskCancels.delete(taskId);
+    }
     emitLiveEvent("task_update", { taskId, status: task.status, exitCode: task.exitCode });
     if (typeof onFinish === "function") {
       try { onFinish(task); } catch {}
@@ -2544,8 +2287,15 @@ function spawnAsyncJob({
     if (!child.pid || child.exitCode !== null || child.signalCode !== null) return { requested: false, killed: false };
     cancelRequested = true;
     const sent = await killProcessTree(child.pid, child);
-    if (!sent) cancelRequested = false;
-    return { requested: sent, killed: sent };
+    if (!sent) {
+      cancelRequested = false;
+      task.cancelFailed = true;
+      saveTask(task);
+      return { requested: false, killed: false };
+    }
+    // Destroy inherited stdio pipes so grandchildren cannot wedge Node's child 'close' event
+    destroyPipes();
+    return { requested: true, killed: true };
   });
 
   if (timeoutMs > 0) {
@@ -2557,8 +2307,18 @@ function spawnAsyncJob({
       task.finishedAt = new Date().toISOString();
       appendTaskOutput(task, "stderr", `\n[Timed out after ${Math.round(timeoutMs / 1000)}s; terminating process tree]`);
       saveTask(task);
-      killProcessTree(child.pid, child).finally(() => {
-        notifyFinish();
+      killProcessTree(child.pid, child).then((confirmed) => {
+        destroyPipes();
+        const stillAlive = !confirmed && Boolean(child.pid && isPidAlive(child.pid));
+        if (stillAlive) {
+          task.cancelFailed = true;
+          saveTask(task);
+        }
+        notifyFinish({ keepTracking: stillAlive });
+      }).catch(() => {
+        destroyPipes();
+        const stillAlive = Boolean(child.pid && isPidAlive(child.pid));
+        notifyFinish({ keepTracking: stillAlive });
       });
     }, timeoutMs);
     if (typeof timeoutTimer.unref === "function") timeoutTimer.unref();
@@ -2579,6 +2339,21 @@ function spawnAsyncJob({
     saveTask(task);
     notifyFinish();
   });
+  child.once("exit", (code) => {
+    if (task.exitCode === null) task.exitCode = code;
+    exitGraceTimer = setTimeout(() => {
+      exitGraceTimer = null;
+      if (finishNotified) return;
+      destroyPipes();
+      if (task.status === "running") {
+        task.status = cancelRequested ? "cancelled" : code === 0 ? "done" : "failed";
+        task.finishedAt = new Date().toISOString();
+        saveTask(task);
+      }
+      notifyFinish();
+    }, 500);
+    if (typeof exitGraceTimer.unref === "function") exitGraceTimer.unref();
+  });
   child.on("close", (code) => {
     if (task.exitCode === null) task.exitCode = code;
     if (task.status === "running") {
@@ -2590,62 +2365,6 @@ function spawnAsyncJob({
   });
 
   return task;
-}
-
-function resolveCocosBuildOutputDir(projectDir, cfgFile, platform) {
-  try {
-    const cfg = JSON.parse(fs.readFileSync(cfgFile, "utf8").replace(/^\uFEFF/, ""));
-    const rawBuildPath = typeof cfg.buildPath === "string" && cfg.buildPath.trim()
-      ? cfg.buildPath.trim()
-      : path.join(projectDir, "build");
-    let baseBuildDir;
-    if (/^project:\/\//i.test(rawBuildPath)) {
-      baseBuildDir = path.resolve(projectDir, rawBuildPath.replace(/^project:\/\//i, ""));
-    } else if (path.isAbsolute(rawBuildPath)) {
-      baseBuildDir = path.resolve(rawBuildPath);
-    } else {
-      baseBuildDir = path.resolve(projectDir, rawBuildPath);
-    }
-    const outputName = typeof cfg.outputName === "string" && cfg.outputName.trim()
-      ? cfg.outputName.trim()
-      : platform;
-    return path.join(baseBuildDir, outputName);
-  } catch {
-    return path.join(projectDir, "build", platform);
-  }
-}
-
-function snapshotDirMetrics(dirPath) {
-  let fileCount = 0;
-  let totalBytes = 0;
-  let maxMtimeMs = 0;
-  if (!dirPath || !fs.existsSync(dirPath)) {
-    return { exists: false, fileCount: 0, totalBytes: 0, maxMtimeMs: 0 };
-  }
-  const stack = [dirPath];
-  while (stack.length > 0) {
-    const cur = stack.pop();
-    let entries;
-    try {
-      entries = fs.readdirSync(cur, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const ent of entries) {
-      const full = path.join(cur, ent.name);
-      if (ent.isDirectory()) {
-        stack.push(full);
-      } else if (ent.isFile()) {
-        try {
-          const st = fs.statSync(full);
-          fileCount += 1;
-          totalBytes += st.size;
-          if (st.mtimeMs > maxMtimeMs) maxMtimeMs = st.mtimeMs;
-        } catch {}
-      }
-    }
-  }
-  return { exists: true, fileCount, totalBytes, maxMtimeMs };
 }
 
 async function runManagedSyncProcess({ exe, args, cwd, env, timeoutMs, maxOutputChars, maxStderrChars = 8000 }) {
@@ -2793,427 +2512,6 @@ async function runManagedSyncProcess({ exe, args, cwd, env, timeoutMs, maxOutput
   });
 }
 
-async function waitForDirSettle(dirPath, { maxWaitMs = 15000, intervalMs = 1500, isAborted = () => false } = {}) {
-  const started = Date.now();
-  let prev = snapshotDirMetrics(dirPath);
-  let stableRounds = 0;
-  while (Date.now() - started < maxWaitMs) {
-    if (isAborted()) {
-      return { aborted: true, settled: false, exists: prev.exists, fileCount: prev.fileCount, totalBytes: prev.totalBytes, maxMtimeMs: prev.maxMtimeMs, elapsedMs: Date.now() - started };
-    }
-    await new Promise((r) => setTimeout(r, Math.min(intervalMs, Math.max(100, maxWaitMs - (Date.now() - started)))));
-    if (isAborted()) {
-      return { aborted: true, settled: false, exists: prev.exists, fileCount: prev.fileCount, totalBytes: prev.totalBytes, maxMtimeMs: prev.maxMtimeMs, elapsedMs: Date.now() - started };
-    }
-    const cur = snapshotDirMetrics(dirPath);
-    if (
-      cur.exists &&
-      cur.fileCount > 0 &&
-      prev.exists &&
-      cur.fileCount === prev.fileCount &&
-      cur.totalBytes === prev.totalBytes &&
-      cur.maxMtimeMs === prev.maxMtimeMs
-    ) {
-      stableRounds += 1;
-      if (stableRounds >= 1) {
-        return { settled: true, exists: true, fileCount: cur.fileCount, totalBytes: cur.totalBytes, maxMtimeMs: cur.maxMtimeMs, elapsedMs: Date.now() - started };
-      }
-    } else {
-      stableRounds = 0;
-    }
-    prev = cur;
-  }
-  return { settled: false, exists: prev.exists, fileCount: prev.fileCount, totalBytes: prev.totalBytes, maxMtimeMs: prev.maxMtimeMs, elapsedMs: Date.now() - started };
-}
-
-function startCocosBuildJob({
-  cocosExe,
-  projectDir,
-  cfgFile,
-  platform,
-  runPostbuild,
-  pyExe,
-  postScript,
-  timeoutSec,
-  finishGraceSec
-}) {
-  const taskId = `cocos_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
-  const lockKey = (IS_WIN || process.platform === "darwin") ? projectDir.toLowerCase() : projectDir;
-  const outputDir = resolveCocosBuildOutputDir(projectDir, cfgFile, platform);
-  const callStore = mcpCallContext.getStore();
-  const task = {
-    id: taskId,
-    status: "running",
-    pid: null,
-    cwd: projectDir,
-    label: `cocos_build ${platform} (${path.basename(projectDir)})`,
-    requestedBy: callStore?.clientId || "local",
-    requestedPrincipal: callStore?.principal || "local",
-    requestedTool: "cocos_build",
-    target: "cocos",
-    startedAt: new Date().toISOString(),
-    finishedAt: null,
-    exitCode: null,
-    stdoutTail: "",
-    stderrTail: "",
-    stdoutTotalChars: 0,
-    stderrTotalChars: 0
-  };
-  saveTask(task);
-  emitLiveEvent("task_update", { taskId, status: "running", requestedBy: task.requestedBy, target: task.target, label: task.label });
-  cocosProjectLocks.set(lockKey, { taskId, platform, startedAt: task.startedAt });
-
-  let cancelled = false;
-  let timedOut = false;
-  let currentChild = null;
-  let cancelWakeup = null;
-
-  const releaseLockAndCleanup = () => {
-    taskProcesses.delete(taskId);
-    activeTaskCancels.delete(taskId);
-    if (cocosProjectLocks.get(lockKey)?.taskId === taskId) {
-      cocosProjectLocks.delete(lockKey);
-    }
-  };
-
-  activeTaskCancels.set(taskId, async () => {
-    if (cancelled) return { requested: true, killed: false };
-    cancelled = true;
-    const target = currentChild;
-    if (target?.pid && target.exitCode === null && target.signalCode === null) {
-      const sent = await killProcessTree(target.pid, target);
-      if (!sent) cancelled = false;
-      return { requested: sent, killed: sent };
-    }
-    if (typeof cancelWakeup === "function") cancelWakeup();
-    return { requested: true, killed: false };
-  });
-
-  const cleanEnv = buildCleanCocosEnv();
-  const argMode = String(config.cocosBuildArgMode || "configPath").toLowerCase();
-  let buildArg = `configPath=${cfgFile.replace(/\\/g, "/")}`;
-  if (argMode === "inline") {
-    try {
-      const cfgJson = JSON.parse(fs.readFileSync(cfgFile, "utf8").replace(/^\uFEFF/, ""));
-      const nestedKeys = Object.entries(cfgJson).filter(([, v]) => v !== null && typeof v === "object").map(([k]) => k);
-      if (nestedKeys.length > 0) {
-        // Inline args cannot carry nested objects/arrays (e.g. packages.wechatgame.appid, bundleConfigs); keep configPath so nothing is lost
-        appendTaskOutput(task, "stdout", `[cocos_build] inline mode skipped: config has nested keys (${nestedKeys.join(", ")}); using configPath to preserve them.\n`);
-      } else {
-        const parts = [];
-        for (const [k, v] of Object.entries(cfgJson)) {
-          if (v === null) continue;
-          const sv = String(v);
-          if (/[;=]/.test(sv) || /[;=\s]/.test(k)) continue;
-          parts.push(`${k}=${sv}`);
-        }
-        if (!parts.some((p) => p.startsWith("platform="))) parts.unshift(`platform=${platform}`);
-        buildArg = parts.join(";");
-      }
-    } catch (inlineErr) {
-      appendTaskOutput(task, "stderr", `[cocos_build] inline arg mode failed (${inlineErr?.message || inlineErr}); falling back to configPath.\n`);
-    }
-  }
-  const preBuildSnapshot = snapshotDirMetrics(outputDir);
-
-  // Background managed lifecycle: Cocos -> grace reap if hung -> output settle -> serial postbuild
-  (async () => {
-    let totalTimer = null;
-    try {
-      const cocosRes = await new Promise((resolve) => {
-        let resolved = false;
-        let sawFinished = false;
-        let sawBuildFailed = false;
-        let reapedAfterFinish = false;
-        let rawExitCode = null;
-        let recentText = "";
-        let lastOutputAt = Date.now();
-        let graceTimer = null;
-        let exitDrainTimer = null;
-
-        const done = (result) => {
-          if (resolved) return;
-          resolved = true;
-          if (graceTimer) { clearTimeout(graceTimer); graceTimer = null; }
-          if (exitDrainTimer) { clearTimeout(exitDrainTimer); exitDrainTimer = null; }
-          cancelWakeup = null;
-          resolve(result);
-        };
-
-        const resolvedCocos = resolveWindowsSpawn(cocosExe, ["--project", projectDir, "--build", buildArg]);
-        const cocosEnv = resolvedCocos.extraEnv ? { ...cleanEnv, ...resolvedCocos.extraEnv } : cleanEnv;
-        const child = spawn(resolvedCocos.exe, resolvedCocos.args, {
-          cwd: projectDir,
-          env: cocosEnv,
-          windowsHide: true,
-          stdio: ["ignore", "pipe", "pipe"]
-        });
-        currentChild = child;
-        task.pid = child.pid || null;
-        taskProcesses.set(taskId, child);
-        saveTask(task);
-
-        cancelWakeup = () => done({ cancelled: true, rawExitCode, sawFinished, sawBuildFailed, reapedAfterFinish });
-
-        totalTimer = setTimeout(async () => {
-          if (resolved || cancelled) return;
-          timedOut = true;
-          appendTaskOutput(task, "stderr", `\n[cocos_build] Timed out after ${timeoutSec}s; terminating process tree (pid=${child.pid})...\n`);
-          await killProcessTree(child.pid, child);
-          try { child.stdout?.destroy(); child.stderr?.destroy(); } catch {}
-          done({ timedOut: true, rawExitCode, sawFinished, sawBuildFailed, reapedAfterFinish });
-        }, timeoutSec * 1000);
-        if (typeof totalTimer.unref === "function") totalTimer.unref();
-
-        const inspectChunk = (str) => {
-          lastOutputAt = Date.now();
-          recentText = (recentText + str).slice(-4000);
-          if (/\bbuild failed\b|build task\s*\([^)]*\)\s*failed/i.test(recentText)) {
-            sawBuildFailed = true;
-          }
-          if (!sawFinished && /build Task\s*\([^)]*\)\s*Finished in\b/i.test(recentText)) {
-            sawFinished = true;
-            if (!sawBuildFailed && !graceTimer && !resolved && !cancelled && !timedOut) {
-              graceTimer = setTimeout(async () => {
-                graceTimer = null;
-                if (resolved || cancelled || timedOut) return;
-                reapedAfterFinish = true;
-                appendTaskOutput(
-                  task,
-                  "stdout",
-                  `\n[cocos_build] Detected "Finished in" but Cocos process remained alive for ${finishGraceSec}s; reaping process tree (pid=${child.pid})...\n`
-                );
-                await killProcessTree(child.pid, child);
-                setTimeout(() => {
-                  if (!resolved) {
-                    try { child.stdout?.destroy(); child.stderr?.destroy(); } catch {}
-                    done({ rawExitCode: rawExitCode ?? 0, sawFinished, sawBuildFailed, reapedAfterFinish });
-                  }
-                }, 3000).unref?.();
-              }, finishGraceSec * 1000);
-              if (typeof graceTimer.unref === "function") graceTimer.unref();
-            }
-          }
-        };
-
-        // Guard against GUI launcher exiting early while builder child still writes output:
-        // only drain/reap pipes once Finished in was observed (3s quiet) OR output goes completely quiet for 20s.
-        const scheduleExitDrain = () => {
-          if (resolved || exitDrainTimer) return;
-          const quietLimitMs = sawFinished ? 3000 : 20000;
-          const elapsedQuiet = Date.now() - lastOutputAt;
-          const waitMs = Math.max(500, quietLimitMs - elapsedQuiet);
-          exitDrainTimer = setTimeout(async () => {
-            exitDrainTimer = null;
-            if (resolved) return;
-            const curLimit = sawFinished ? 3000 : 20000;
-            if (Date.now() - lastOutputAt < curLimit) {
-              scheduleExitDrain();
-              return;
-            }
-            appendTaskOutput(
-              task,
-              "stdout",
-              `\n[cocos_build] Main process exited (code=${rawExitCode}) and child pipes stayed idle for ${Math.round(curLimit / 1000)}s; closing pipes...\n`
-            );
-            await killProcessTree(child.pid, child);
-            try { child.stdout?.destroy(); child.stderr?.destroy(); } catch {}
-            done({ rawExitCode, sawFinished, sawBuildFailed, reapedAfterFinish });
-          }, waitMs);
-          if (typeof exitDrainTimer.unref === "function") exitDrainTimer.unref();
-        };
-
-        child.stdout.setEncoding("utf8").on("data", (s) => {
-          appendTaskOutput(task, "stdout", s);
-          inspectChunk(s);
-        });
-        child.stderr.setEncoding("utf8").on("data", (s) => {
-          appendTaskOutput(task, "stderr", s);
-          inspectChunk(s);
-        });
-        child.on("error", (err) => {
-          appendTaskOutput(task, "stderr", `\n[cocos_build] Spawn error: ${err.message}\n`);
-          done({ spawnError: err.message, rawExitCode: 1, sawFinished, sawBuildFailed, reapedAfterFinish });
-        });
-        child.on("exit", (code) => {
-          rawExitCode = code;
-          scheduleExitDrain();
-        });
-        child.on("close", (code) => {
-          if (rawExitCode === null) rawExitCode = code;
-          done({ rawExitCode, sawFinished, sawBuildFailed, reapedAfterFinish });
-        });
-      });
-
-      if (totalTimer) { clearTimeout(totalTimer); totalTimer = null; }
-      if (cancelled || task.status === "cancelled") {
-        return;
-      }
-      if (timedOut || cocosRes.timedOut) {
-        task.status = "timeout";
-        task.timedOut = true;
-        task.exitCode = cocosRes.rawExitCode ?? 1;
-        task.finishedAt = new Date().toISOString();
-        saveTask(task);
-        return;
-      }
-
-      const buildOk = !cocosRes.spawnError && !cocosRes.sawBuildFailed && (
-        (cocosRes.reapedAfterFinish && cocosRes.sawFinished) ||
-        cocosRes.rawExitCode === 0 ||
-        cocosRes.rawExitCode === 36
-      );
-
-      appendTaskOutput(
-        task,
-        "stdout",
-        `\n[cocos_build] CocosCreator finished: exitCode=${cocosRes.rawExitCode}, sawFinished=${cocosRes.sawFinished}, reapedAfterFinish=${cocosRes.reapedAfterFinish}, buildOk=${buildOk}\n`
-      );
-
-      if (!buildOk) {
-        task.status = "failed";
-        task.exitCode = cocosRes.rawExitCode ?? 1;
-        task.finishedAt = new Date().toISOString();
-        saveTask(task);
-        return;
-      }
-
-      // Wait for build output files to finish flushing to disk before postbuild
-      const settle = await waitForDirSettle(outputDir, {
-        maxWaitMs: 15000,
-        intervalMs: 1500,
-        isAborted: () => cancelled || task.status === "cancelled"
-      });
-      if (cancelled || task.status === "cancelled" || settle.aborted) {
-        return;
-      }
-      if (settle.exists) {
-        const mb = (settle.totalBytes / (1024 * 1024)).toFixed(2);
-        appendTaskOutput(
-          task,
-          "stdout",
-          `[cocos_build] Output ${settle.settled ? "settled" : "check timed out"} (${settle.fileCount} files, ${mb} MB, ${settle.elapsedMs}ms) at ${outputDir}\n`
-        );
-      }
-
-      const outputChanged = settle.exists && settle.fileCount > 0 && (
-        !preBuildSnapshot.exists ||
-        settle.fileCount !== preBuildSnapshot.fileCount ||
-        settle.totalBytes !== preBuildSnapshot.totalBytes ||
-        settle.maxMtimeMs > preBuildSnapshot.maxMtimeMs
-      );
-      if (!settle.exists || settle.fileCount === 0 || (!cocosRes.sawFinished && !outputChanged)) {
-        appendTaskOutput(
-          task,
-          "stderr",
-          `\n[cocos_build] Artifact verification failed: code=${cocosRes.rawExitCode}, sawFinished=${cocosRes.sawFinished}, outputExists=${settle.exists}, fileCount=${settle.fileCount} at ${outputDir}.\n`
-        );
-        task.status = "failed";
-        task.exitCode = 1;
-        task.finishedAt = new Date().toISOString();
-        saveTask(task);
-        return;
-      }
-
-      // Serial postbuild_wechat.py strictly AFTER Cocos exits and output settles
-      if (platform === "wechatgame" && runPostbuild && !fs.existsSync(postScript)) {
-        appendTaskOutput(task, "stdout", `[cocos_build] Note: postbuild script not found at ${postScript}; skipping postbuild.\n`);
-      }
-      if (platform === "wechatgame" && runPostbuild && fs.existsSync(postScript)) {
-        appendTaskOutput(task, "stdout", `[cocos_build] Running postbuild: ${pyExe} ${postScript}\n`);
-        saveTask(task);
-
-        const postRes = await new Promise((resolve) => {
-          let postDone = false;
-          let postTimer = null;
-          const finishPost = (r) => {
-            if (postDone) return;
-            postDone = true;
-            if (postTimer) { clearTimeout(postTimer); postTimer = null; }
-            cancelWakeup = null;
-            resolve(r);
-          };
-
-          const resolvedPy = resolveWindowsSpawn(pyExe, [postScript]);
-          const postEnv = { ...cleanEnv, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1", ...(resolvedPy.extraEnv || {}) };
-          const postChild = spawn(resolvedPy.exe, resolvedPy.args, {
-            cwd: projectDir,
-            env: postEnv,
-            windowsHide: true,
-            stdio: ["ignore", "pipe", "pipe"]
-          });
-          currentChild = postChild;
-          task.pid = postChild.pid || task.pid;
-          taskProcesses.set(taskId, postChild);
-          saveTask(task);
-
-          cancelWakeup = () => finishPost({ cancelled: true, code: 1 });
-
-          postTimer = setTimeout(async () => {
-            if (postDone || cancelled) return;
-            appendTaskOutput(task, "stderr", `\n[cocos_build] postbuild timed out after 120s; terminating...\n`);
-            await killProcessTree(postChild.pid, postChild);
-            finishPost({ timedOut: true, code: 1 });
-          }, 120000);
-          if (typeof postTimer.unref === "function") postTimer.unref();
-
-          postChild.stdout.setEncoding("utf8").on("data", (chunk) => appendTaskOutput(task, "stdout", chunk));
-          postChild.stderr.setEncoding("utf8").on("data", (chunk) => appendTaskOutput(task, "stderr", chunk));
-          postChild.on("error", (err) => {
-            appendTaskOutput(task, "stderr", `\n[cocos_build] postbuild spawn error: ${err.message}\n`);
-            finishPost({ code: 1 });
-          });
-          postChild.on("close", (code) => {
-            finishPost({ code: code ?? 1 });
-          });
-        });
-
-        if (cancelled || task.status === "cancelled" || postRes.cancelled) {
-          return;
-        }
-        if (postRes.timedOut) {
-          task.status = "timeout";
-          task.timedOut = true;
-          task.exitCode = 1;
-          task.finishedAt = new Date().toISOString();
-          saveTask(task);
-          return;
-        }
-        appendTaskOutput(task, "stdout", `[cocos_build] postbuild exit code: ${postRes.code}\n`);
-        task.exitCode = postRes.code;
-        task.status = postRes.code === 0 ? "done" : "failed";
-        task.finishedAt = new Date().toISOString();
-        saveTask(task);
-        return;
-      }
-
-      task.exitCode = 0;
-      task.status = "done";
-      task.finishedAt = new Date().toISOString();
-      saveTask(task);
-    } catch (err) {
-      if (totalTimer) { clearTimeout(totalTimer); totalTimer = null; }
-      if (task.status === "running") {
-        task.status = "failed";
-        task.exitCode = 1;
-        task.finishedAt = new Date().toISOString();
-        appendTaskOutput(task, "stderr", `\n[cocos_build] Internal error: ${err?.message || err}\n`);
-        saveTask(task);
-      }
-    } finally {
-      if (cancelled && task.status === "running") {
-        task.status = "cancelled";
-        task.finishedAt = new Date().toISOString();
-        saveTask(task);
-      }
-      emitLiveEvent("task_update", { taskId, status: task.status, exitCode: task.exitCode, requestedBy: task.requestedBy, target: task.target, label: task.label });
-      releaseLockAndCleanup();
-    }
-  })();
-
-  return { task, outputDir };
-}
-
 reconcileOrphanedTasks();
 const AUDIT_JSONL_PATH = path.join(DATA_DIR, "audit.jsonl");
 pruneHubStorage({ auditLog: AUDIT_LOG, auditJsonl: AUDIT_JSONL_PATH, tasksDir: TASKS_DIR, trashDir: TRASH_DIR, spillDir: SPILL_DIR, tmpCapturesDir: TMP_CAPTURES_DIR });
@@ -3221,8 +2519,6 @@ if (!IS_STDIO_MODE) {
   setInterval(() => {
     try { pruneHubStorage({ auditLog: AUDIT_LOG, auditJsonl: AUDIT_JSONL_PATH, tasksDir: TASKS_DIR, trashDir: TRASH_DIR, spillDir: SPILL_DIR, tmpCapturesDir: TMP_CAPTURES_DIR }); } catch {}
   }, 6 * 60 * 60 * 1000).unref();
-  checkForUpdates().catch(() => {});
-  setInterval(() => checkForUpdates().catch(() => {}), 2 * 60 * 60 * 1000).unref();
 }
 
 function createMcpServer(requestContext = {}) {
@@ -3309,7 +2605,6 @@ function createMcpServer(requestContext = {}) {
     captureToTempPng,
     clickWithFallback,
     visionInspectGemini,
-    startCocosBuildJob,
     fsManageSafe: (opts) => fsManageSafe({ ...opts, assertNotSensitiveParent: checkSensitiveParentSafe }),
     checkpointStore,
     mcpHub,
@@ -3329,7 +2624,6 @@ function createMcpServer(requestContext = {}) {
     compactLogSafe,
     taskProcesses,
     activeTaskCancels,
-    cocosProjectLocks,
     tasks,
     localMemorySafe,
     memorySync,
@@ -4407,9 +3701,6 @@ function createMcpServer(requestContext = {}) {
           }
         };
         const res = await projectBootstrapSafe(resolved, { memoryPath, sidecarPath, maxChars, resolvePathSafe, isSensitivePath: isSensitiveDeep });
-        if (updateState.updateAvailable) {
-          res.updateNotice = `New Gemini Local Master Hub v${updateState.latest} is available (current v${HUB_VERSION}). Update via 'git pull' or ${updateState.releaseUrl}`;
-        }
         return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
       } catch (err) {
         return { content: [{ type: "text", text: `[project_bootstrap error] ${err?.message || err}` }], isError: true };
@@ -4480,7 +3771,7 @@ function createMcpServer(requestContext = {}) {
         const t0 = Date.now();
 
         if (!registeredToolNames.includes(toolName)) {
-          const isKnownHubTool = Object.values(TOOL_GROUPS).some((arr) => arr.includes(toolName));
+          const isKnownHubTool = Boolean(getToolGroup(toolName));
           if (isKnownHubTool && !isToolAllowedForRequest(toolName)) {
             const msg = `[Permission denied] Tool "${toolName}" is not enabled for client "${requestClientId}". Enable it in the Permission Center to allow access.`;
             auditLogger.log(toolName, { blocked: msg, clientId: requestClientId }, { ok: false, durationMs: Date.now() - t0, blockedBy: "client_permission", principal: requestPrincipal });
@@ -4686,46 +3977,6 @@ function createMcpServer(requestContext = {}) {
           } catch {}
         }
 
-        // One-time-per-6h lightweight update notice in MCP tool output + trigger panel update modal
-        if (!extra?.__hubInternal && shouldPromptUpdate()) {
-          try {
-            const lastNotif = clientUpdateNotifiedAt.get(requestClientId) || 0;
-            if (Date.now() - lastNotif > 6 * 60 * 60 * 1000) {
-              if (clientUpdateNotifiedAt.size >= 256 && !clientUpdateNotifiedAt.has(requestClientId)) {
-                const oldest = clientUpdateNotifiedAt.keys().next().value;
-                if (oldest !== undefined) clientUpdateNotifiedAt.delete(oldest);
-              }
-              clientUpdateNotifiedAt.set(requestClientId, Date.now());
-              const st = getUpdateStatus();
-              try { adminConsoleHandle?.notifyUpdateAvailable?.(st, requestClientId); } catch {}
-              const updNote = `[Gemini Hub 更新提醒] 发现新版本 v${st.latest}（当前 v${st.current}），已在本地控制面板弹出更新窗口（可选择「立即更新」或「暂不更新」）。发布页: ${st.releaseUrl}`;
-              if (Array.isArray(result?.content)) {
-                const firstIdx = result.content.findIndex((b) => b?.type === "text" && typeof b.text === "string");
-                if (firstIdx >= 0) {
-                  const txt = result.content[firstIdx].text;
-                  const trimmed = txt.trim();
-                  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
-                    try {
-                      const obj = JSON.parse(trimmed);
-                      if (obj && typeof obj === "object" && !Array.isArray(obj)) {
-                        result.content = result.content.map((b, idx) => (idx === firstIdx ? { ...b, text: JSON.stringify({ ...obj, _updateNotice: updNote }, null, 2) } : b));
-                      } else {
-                        result.content = [...result.content, { type: "text", text: updNote }];
-                      }
-                    } catch {
-                      result.content = result.content.map((b, idx) => (idx === firstIdx ? { ...b, text: `${txt}\n\n${updNote}` } : b));
-                    }
-                  } else if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-                    result.content = [...result.content, { type: "text", text: updNote }];
-                  } else {
-                    result.content = result.content.map((b, idx) => (idx === firstIdx ? { ...b, text: `${txt}\n\n${updNote}` } : b));
-                  }
-                }
-              }
-            }
-          } catch {}
-        }
-
         return result;
       });
     }
@@ -4811,9 +4062,6 @@ function summarizeToolHandoff(toolName, args = {}) {
   if (toolName === "git_action") {
     return `${action || "op"} in ${args?.repoDir || args?.cwd || DEFAULT_CWD}${args?.message ? ` ("${String(args.message).slice(0, 60)}")` : ""}`;
   }
-  if (toolName === "cocos_build") {
-    return `platform=${args?.platform || "default"} project=${args?.projectDir || args?.projectPath || ""}`.trim();
-  }
   if (toolName === "dispatch_agent" && action === "run") {
     return `agent=${args?.agent || "auto"} cwd=${args?.workspaceDir || args?.cwd || DEFAULT_CWD}`;
   }
@@ -4851,24 +4099,32 @@ function resolveAuthorizedClient(req, pathname) {
           const isObj = typeof entry === "object" && entry !== null;
           const expMs = isObj && entry.expiresAt ? Date.parse(entry.expiresAt) : NaN;
           const isExpired = Number.isFinite(expMs) && expMs <= Date.now();
-          matched = {
-            authorized: true,
-            clientId,
-            principal: `client:${clientId}`,
-            policyOverrides: isObj
-              ? {
-                  readOnlyMode: Boolean(entry.readOnlyMode || isExpired),
-                  disableShell: Boolean(entry.disableShell || isExpired),
-                  ...(isExpired
-                    ? { securityProfile: "readonly" }
-                    : (entry.securityProfile ? { securityProfile: String(entry.securityProfile) } : {})),
-                  ...(entry.pauseWrites !== undefined ? { pauseWrites: Boolean(entry.pauseWrites) } : {}),
-                  ...(Array.isArray(entry.enabledToolGroups) ? { enabledToolGroups: entry.enabledToolGroups } : {}),
-                  ...(Array.isArray(entry.enabledTools) ? { enabledTools: entry.enabledTools } : {}),
-                  ...(Array.isArray(entry.allowedRoots) ? { allowedRoots: entry.allowedRoots } : {})
-                }
-              : {}
-          };
+          if (isExpired) {
+            matched = {
+              authorized: false,
+              clientId,
+              principal: `client:${clientId}`,
+              policyOverrides: {},
+              expired: true
+            };
+          } else {
+            matched = {
+              authorized: true,
+              clientId,
+              principal: `client:${clientId}`,
+              policyOverrides: isObj
+                ? {
+                    readOnlyMode: Boolean(entry.readOnlyMode),
+                    disableShell: Boolean(entry.disableShell),
+                    ...(entry.securityProfile ? { securityProfile: String(entry.securityProfile) } : {}),
+                    ...(entry.pauseWrites !== undefined ? { pauseWrites: Boolean(entry.pauseWrites) } : {}),
+                    ...(Array.isArray(entry.enabledToolGroups) ? { enabledToolGroups: entry.enabledToolGroups } : {}),
+                    ...(Array.isArray(entry.enabledTools) ? { enabledTools: entry.enabledTools } : {}),
+                    ...(Array.isArray(entry.allowedRoots) ? { allowedRoots: entry.allowedRoots } : {})
+                  }
+                : {}
+            };
+          }
         }
       }
     }
@@ -4924,8 +4180,17 @@ const httpServer = http.createServer(async (req, res) => {
   }
 
   if (url.pathname === "/health" && req.method === "GET") {
-    const mcpPort = config.port || 28790;
+    const remote = req.socket?.remoteAddress || "";
+    const isLoopbackRemote = remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
+    const rawHost = String(req.headers.host || "").split(",")[0].trim();
+    const hasProxyHeaders = Boolean(req.headers["cf-connecting-ip"] || req.headers["x-forwarded-for"] || req.headers["x-forwarded-host"]);
+    const isDirectLoopback = isLoopbackRemote && !hasProxyHeaders && /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(rawHost);
     res.writeHead(200, { "Content-Type": "application/json" });
+    if (!isDirectLoopback) {
+      res.end(JSON.stringify({ ok: true, status: "healthy" }));
+      return;
+    }
+    const mcpPort = config.port || 28790;
     res.end(JSON.stringify({
       ok: true,
       service: "gemini-local-master-hub",
@@ -5039,12 +4304,15 @@ const httpServer = http.createServer(async (req, res) => {
       requestClientId = authRes.clientId;
       requestPolicyOverrides = authRes.policyOverrides;
     } else {
+      if (authRes.expired) {
+        auditLogger.log("client_expired", { clientId: authRes.clientId }, { ok: false, blockedBy: "client_expired", principal: authRes.principal });
+      }
       const limited = recordAuthFailure(clientIp);
       res.writeHead(
         limited ? 429 : 403,
         limited ? { "Content-Type": "application/json", "Retry-After": "60" } : { "Content-Type": "application/json" }
       );
-      res.end(JSON.stringify({ error: limited ? "Too Many Requests" : "Forbidden" }));
+      res.end(JSON.stringify({ error: limited ? "Too Many Requests" : (authRes.expired ? "Client credential expired" : "Forbidden") }));
       return;
     }
   }
@@ -5604,11 +4872,11 @@ if (IS_STDIO_MODE) {
       getTasksList: (limit) => listLiveTasks(limit),
       cancelTask: (id) => cancelLiveTask(id),
       getUpdateStatus,
-      checkUpdateNow: () => checkForUpdates({ force: true }),
-      snoozeUpdate: (hours) => snoozeUpdatePrompt(hours),
-      skipUpdate: (ver) => skipUpdateVersion(ver),
-      simulateUpdate: (ver, notes) => simulateUpdateForTest(ver, notes),
-      runSelfUpdate: () => performSelfUpdate(),
+      checkUpdateNow: () => checkForUpdates(),
+      snoozeUpdate: () => snoozeUpdatePrompt(),
+      skipUpdate: () => skipUpdateVersion(),
+      simulateUpdate: () => getUpdateStatus(),
+      runSelfUpdate: async () => ({ ok: false, error: "Remote self-update disabled in private self-hosted build" }),
       subscribeLive: (fn) => {
         liveEventListeners.add(fn);
         return () => liveEventListeners.delete(fn);

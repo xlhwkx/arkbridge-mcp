@@ -1,10 +1,9 @@
 {
   "name": "gemini-local-master-hub",
-  "version": "2.11.8",
-  "mcpName": "io.github.441777523/gemini-local-master-hub",
+  "version": "2.12.0",
   "license": "AGPL-3.0-only",
   "type": "module",
-  "description": "Turn Gemini Web, Desktop & Mobile into your full local PC dev & automation agent (53 tools, Windows/macOS/Linux) — with native Windows UIA & macOS AXUIElement ask-gemini-mcp reverse bridge, auto-rollback edits, run_pipeline, persistent UTF-8 terminal, ~9ms Win32 desktop worker, Chrome DevTools & Mission Control Studio UI.",
+  "description": "Private self-hosted Windows Streamable HTTP & stdio MCP hub (52 tools, 8 groups) for Gemini Web & local dev automation — with auto-rollback edits, run_pipeline, persistent UTF-8 terminal, ~9ms Win32 desktop worker, Chrome DevTools & Mission Control Studio UI.",
   "bin": {
     "gemini-local-master-hub": "./run-all.mjs",
     "gemini-local-master-hub-server": "./server.mjs",
@@ -28,7 +27,6 @@
     "template-match.ps1",
     "win32-desktop.ps1",
     "gemini-action.ps1",
-    "gemini-macos-ax.js",
     "config.example.json",
     "tunnel-config.example.yml",
     "README.md",
@@ -67,14 +65,14 @@
     "tailscale-funnel",
     "cloudflare-tunnel"
   ],
-  "homepage": "https://github.com/441777523/gemini-local-master-hub",
+  "homepage": "https://github.com/xlhwkx/gemini-local-master-hub",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/441777523/gemini-local-master-hub.git",
+    "url": "git+https://github.com/xlhwkx/gemini-local-master-hub.git",
     "directory": "hub"
   },
   "bugs": {
-    "url": "https://github.com/441777523/gemini-local-master-hub/issues"
+    "url": "https://github.com/xlhwkx/gemini-local-master-hub/issues"
   },
   "engines": {
     "node": ">=20.0.0"

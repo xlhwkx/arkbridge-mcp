@@ -99,7 +99,7 @@ const SECRET_RULES = [
   },
   {
     type: "kv_quoted_secret",
-    re: /((?:^|[\s"'`,{])(?:[A-Z0-9_]*(?:API_KEY|SECRET_KEY|ACCESS_TOKEN|REFRESH_TOKEN|AUTH_TOKEN|PRIVATE_KEY|CLIENT_SECRET|BEARER_TOKEN|PASSWORD|PASSWD)|bearerToken|secretPath|geminiApiKey|visionGeminiApiKey|geminiCliApiKey)["']?\s*[:=]\s*)(["'])([^\s"'()[\]{}]{12,})(\2)/gim,
+    re: /((?:^|[\s"'`,{])(?:[A-Z0-9_]*(?:API_KEY|SECRET_KEY|ACCESS_TOKEN|REFRESH_TOKEN|AUTH_TOKEN|PRIVATE_KEY|CLIENT_SECRET|BEARER_TOKEN|TUNNEL_SECRET|TUNNEL_TOKEN|DB_PASS(?:WORD)?|REDIS_PASS(?:WORD)?|PASSWORD|PASSWD)|bearerToken|secretPath|tunnelSecret|geminiApiKey|visionGeminiApiKey|geminiCliApiKey)["']?\s*[:=]\s*)(["'])([^\s"'()[\]{}]{12,})(\2)/gim,
     replace: (_m, prefix, quote, val) => {
       if (!looksLikeRealSecretLiteral(val)) return `${prefix}${quote}${val}${quote}`;
       return `${prefix}${quote}[REDACTED:secret_value]${quote}`;
@@ -112,16 +112,16 @@ const SECRET_RULES = [
   },
   {
     type: "env_line_secret",
-    re: /^((?:[^\r\n:]{1,200}:\d+:[ \t]*|\d+:[ \t]*)?[ \t]*(?:export[ \t]+)?(?:[A-Z][A-Z0-9_]*)?(?:API_KEY|SECRET_KEY|ACCESS_TOKEN|REFRESH_TOKEN|AUTH_TOKEN|PRIVATE_KEY|CLIENT_SECRET|BEARER_TOKEN|PASSWORD|PASSWD)[ \t]*=[ \t]*)([^\s"'#;,()[\]{}]{12,})([ \t]*(?:#.*)?)$/gm,
+    re: /^((?:[^\r\n:]{1,200}:\d+:[ \t]*|\d+:[ \t]*)?[ \t]*(?:export[ \t]+)?(?:[A-Z][A-Z0-9_]*)?(?:API_KEY|SECRET_KEY|ACCESS_TOKEN|REFRESH_TOKEN|AUTH_TOKEN|PRIVATE_KEY|CLIENT_SECRET|BEARER_TOKEN|TUNNEL_SECRET|TUNNEL_TOKEN|DB_PASS(?:WORD)?|REDIS_PASS(?:WORD)?|PASSWORD|PASSWD)[ \t]*=[ \t]*)([^\s"'#;,()[\]{}]{8,})([ \t]*(?:#.*)?)$/gim,
     replace: (_m, prefix, val, suffix) => {
-      // Skip code expressions like os.environ.get / process.env.KEY / plain identifiers
-      if (val.includes(".") || !looksLikeRealSecretLiteral(val)) return `${prefix}${val}${suffix}`;
+      // Skip code expressions like os.environ.get / process.env.KEY / plain dotted identifiers (no digits), while still redacting dotted tokens/JWTs
+      if (/^[a-zA-Z_$]+(?:\.[a-zA-Z_$]+)+$/.test(val) || !looksLikeRealSecretLiteral(val)) return `${prefix}${val}${suffix}`;
       return `${prefix}[REDACTED:secret_value]${suffix}`;
     }
   },
   {
     type: "yaml_unquoted_secret",
-    re: /^((?:[^\r\n:]{1,200}:\d+:[ \t]*|\d+:[ \t]*)?[ \t]*(?:-[ \t]+)?(?:[a-z0-9_.-]*(?:api[_-]?key|secret[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|bearer[_-]?token|password|passwd)|secret|token)[ \t]*:[ \t]+)([^\s"'#;,()[\]{}]{8,})([ \t]*(?:#.*)?)$/gim,
+    re: /^((?:[^\r\n:]{1,200}:\d+:[ \t]*|\d+:[ \t]*)?[ \t]*(?:-[ \t]+)?(?:[a-z0-9_.-]*(?:api[_-]?key|secret[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|bearer[_-]?token|tunnel[_-]?secret|tunnel[_-]?token|db[_-]?pass(?:word)?|redis[_-]?pass(?:word)?|password|passwd)|secret|token)[ \t]*:[ \t]+)([^\s"'#;,()[\]{}]{8,})([ \t]*(?:#.*)?)$/gim,
     replace: (_m, prefix, val, suffix) => {
       if (val.includes(".") || val.includes("/") || val.startsWith("${") || !looksLikeRealSecretLiteral(val)) {
         return `${prefix}${val}${suffix}`;
@@ -634,14 +634,56 @@ export function resolvePathWithSecurity(targetPath, {
   return resolved;
 }
 
-// ---- Runtime Kill-Switch Policy Evaluator (exact 53 registered tool names) ----
+// ---- Child Process Environment Sanitizer (strips host secrets before spawning agents/MCP) ----
+
+const STRIP_CHILD_ENV_PREFIXES = [
+  "GEMINI_HUB_",
+  "GEMINI_CLI_API_KEY",
+  "VISION_GEMINI_API_KEY",
+  "OPENAI_",
+  "ANTHROPIC_",
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "AWS_SECRET",
+  "AWS_SESSION",
+  "GITHUB_TOKEN",
+  "GH_TOKEN",
+  "NPM_TOKEN",
+  "NPM_CONFIG_"
+];
+
+export function sanitizeChildEnv(extraEnv = {}) {
+  const out = {};
+  const isWin = process.platform === "win32";
+  for (const [k, v] of Object.entries(process.env)) {
+    const upper = k.toUpperCase();
+    if (STRIP_CHILD_ENV_PREFIXES.some((p) => upper.startsWith(p))) continue;
+    if (v !== undefined) out[k] = v;
+  }
+  for (const [k, v] of Object.entries(extraEnv || {})) {
+    if (v === undefined || v === null) continue;
+    if (isWin) {
+      const targetUpper = k.toUpperCase();
+      for (const existing of Object.keys(out)) {
+        if (existing !== k && existing.toUpperCase() === targetUpper) {
+          delete out[existing];
+        }
+      }
+    }
+    out[k] = String(v);
+  }
+  const nextDepth = (Number(process.env.GEMINI_HUB_DEPTH) || 0) + 1;
+  out.GEMINI_HUB_DEPTH = String(nextDepth);
+  return out;
+}
+
+// ---- Runtime Kill-Switch Policy Evaluator (exact 52 registered tool names) ----
 
 const ALWAYS_WRITE_TOOLS = new Set([
   "write_file",
   "edit_file",
   "batch_edit",
   "git_action",
-  "cocos_build",
   "cancel_task",
   "desktop_bring_to_front",
   "desktop_click",
@@ -658,7 +700,6 @@ const ALWAYS_SHELL_TOOLS = new Set([
   "run_checks",
   "dispatch_antigravity",
   "dispatch_gemini_cli",
-  "cocos_build",
   "project_diagnostics",
   "git_action",
   "desktop_run_steps"
@@ -791,7 +832,6 @@ export function evaluateToolPolicy(toolName, args = {}, policy = {}) {
       "run_script",
       "run_checks",
       "project_diagnostics",
-      "cocos_build",
       "dispatch_antigravity",
       "dispatch_gemini_cli",
       "desktop_run_steps"

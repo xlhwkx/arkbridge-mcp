@@ -2,52 +2,198 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 
-export function execFileAsync(exe, args, opts = {}) {
-  const execOpts = {
-    maxBuffer: opts?.maxBuffer ?? 16 * 1024 * 1024,
-    windowsHide: true,
-    shell: false
-  };
-  if (opts?.timeout !== undefined) execOpts.timeout = opts.timeout;
-  if (opts?.cwd !== undefined) execOpts.cwd = opts.cwd;
-  if (opts?.env !== undefined) execOpts.env = opts.env;
-  if (opts?.encoding !== undefined) execOpts.encoding = opts.encoding;
-  if (opts?.signal !== undefined) execOpts.signal = opts.signal;
+const UTF8_FATAL_DECODER = new TextDecoder("utf-8", { fatal: true });
+let GB18030_DECODER = null;
+function decodeProcessOutput(buf, encoding) {
+  if (encoding === "buffer") return buf;
+  if (encoding && encoding !== "utf8" && encoding !== "utf-8") {
+    return buf.toString(encoding);
+  }
+  if (!buf || buf.length === 0) return "";
+  try {
+    return UTF8_FATAL_DECODER.decode(buf);
+  } catch {
+    if (process.platform === "win32") {
+      try {
+        if (!GB18030_DECODER) GB18030_DECODER = new TextDecoder("gb18030");
+        return GB18030_DECODER.decode(buf);
+      } catch {}
+    }
+    return buf.toString("utf8");
+  }
+}
+
+function runSpawnManaged(exe, args, opts = {}) {
+  const maxBuffer = Number(opts?.maxBuffer) > 0 ? Number(opts.maxBuffer) : 16 * 1024 * 1024;
+  const timeoutMs = Number(opts?.timeout) > 0 ? Number(opts.timeout) : 0;
+  const encoding = opts?.encoding;
+  const signal = opts?.signal;
+
   return new Promise((resolve, reject) => {
-    execFile(exe, args, execOpts, (err, stdout, stderr) => {
+    if (signal?.aborted) {
+      const abortErr = new Error("The operation was aborted");
+      abortErr.name = "AbortError";
+      abortErr.code = "ABORT_ERR";
+      abortErr.stdout = encoding === "buffer" ? Buffer.alloc(0) : "";
+      abortErr.stderr = encoding === "buffer" ? Buffer.alloc(0) : "";
+      reject(abortErr);
+      return;
+    }
+
+    const spawnOpts = {
+      windowsHide: true,
+      shell: false,
+      stdio: ["ignore", "pipe", "pipe"]
+    };
+    if (opts?.cwd !== undefined) spawnOpts.cwd = opts.cwd;
+    if (opts?.env !== undefined) spawnOpts.env = opts.env;
+
+    let child;
+    try {
+      child = spawn(exe, args || [], spawnOpts);
+    } catch (spawnErr) {
+      spawnErr.stdout = encoding === "buffer" ? Buffer.alloc(0) : "";
+      spawnErr.stderr = encoding === "buffer" ? Buffer.alloc(0) : "";
+      reject(spawnErr);
+      return;
+    }
+
+    const outChunks = [];
+    const errChunks = [];
+    let outBytes = 0;
+    let errBytes = 0;
+    let settled = false;
+    let timedOut = false;
+    let aborted = false;
+    let bufferExceeded = null;
+    let timer = null;
+
+    const destroyPipes = () => {
+      try { child.stdout?.destroy(); } catch {}
+      try { child.stderr?.destroy(); } catch {}
+    };
+
+    const cleanup = () => {
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (signal && onAbort) {
+        try { signal.removeEventListener("abort", onAbort); } catch {}
+      }
+    };
+
+    const finalize = (err, exitCode, exitSignal) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      const stdout = decodeProcessOutput(Buffer.concat(outChunks, outBytes), encoding);
+      const stderr = decodeProcessOutput(Buffer.concat(errChunks, errBytes), encoding);
       if (err) {
         err.stdout = stdout;
         err.stderr = stderr;
         reject(err);
-      } else {
-        resolve({ stdout, stderr });
+        return;
       }
+      if (aborted) {
+        const abortErr = new Error(`Command aborted: ${exe}`);
+        abortErr.name = "AbortError";
+        abortErr.code = "ABORT_ERR";
+        abortErr.killed = true;
+        abortErr.stdout = stdout;
+        abortErr.stderr = stderr;
+        reject(abortErr);
+        return;
+      }
+      if (timedOut) {
+        const toErr = new Error(`Command timed out after ${timeoutMs}ms: ${exe}`);
+        toErr.code = "ETIMEDOUT";
+        toErr.killed = true;
+        toErr.signal = "SIGTERM";
+        toErr.stdout = stdout;
+        toErr.stderr = stderr;
+        reject(toErr);
+        return;
+      }
+      if (bufferExceeded) {
+        const bufErr = new Error(`${bufferExceeded} maxBuffer length exceeded`);
+        bufErr.code = "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
+        bufErr.killed = true;
+        bufErr.stdout = stdout;
+        bufErr.stderr = stderr;
+        reject(bufErr);
+        return;
+      }
+      if (exitCode !== 0 || exitSignal) {
+        const failErr = new Error(`Command failed${exitSignal ? ` (signal ${exitSignal})` : ` (exit code ${exitCode})`}: ${exe}`);
+        failErr.code = exitCode;
+        failErr.signal = exitSignal || null;
+        failErr.stdout = stdout;
+        failErr.stderr = stderr;
+        reject(failErr);
+        return;
+      }
+      resolve({ stdout, stderr });
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      aborted = true;
+      killProcessTreeBestEffort(child.pid, child);
+      destroyPipes();
+      finalize(null, null, "SIGKILL");
+    };
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        if (settled) return;
+        timedOut = true;
+        killProcessTreeBestEffort(child.pid, child);
+        destroyPipes();
+        finalize(null, null, "SIGTERM");
+      }, timeoutMs);
+      if (typeof timer.unref === "function") timer.unref();
+    }
+
+    child.stdout?.on("data", (chunk) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      if (outBytes + buf.length > maxBuffer) {
+        bufferExceeded = "stdout";
+        killProcessTreeBestEffort(child.pid, child);
+        destroyPipes();
+        finalize(null, null, "SIGKILL");
+        return;
+      }
+      outChunks.push(buf);
+      outBytes += buf.length;
     });
+
+    child.stderr?.on("data", (chunk) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      if (errBytes + buf.length > maxBuffer) {
+        bufferExceeded = "stderr";
+        killProcessTreeBestEffort(child.pid, child);
+        destroyPipes();
+        finalize(null, null, "SIGKILL");
+        return;
+      }
+      errChunks.push(buf);
+      errBytes += buf.length;
+    });
+
+    child.on("error", (err) => finalize(err, null, null));
+    child.on("close", (code, sig) => finalize(null, code, sig));
   });
 }
 
+export function execFileAsync(exe, args, opts = {}) {
+  return runSpawnManaged(exe, args, opts);
+}
+
 export function execPowershellAsync(args, opts = {}) {
-  const execOpts = {
-    maxBuffer: opts?.maxBuffer ?? 16 * 1024 * 1024,
-    windowsHide: true,
-    shell: false
-  };
-  if (opts?.timeout !== undefined) execOpts.timeout = opts.timeout;
-  if (opts?.cwd !== undefined) execOpts.cwd = opts.cwd;
-  if (opts?.env !== undefined) execOpts.env = opts.env;
-  return new Promise((resolve, reject) => {
-    execFile("powershell.exe", args, execOpts, (err, stdout, stderr) => {
-      if (err) {
-        err.stdout = stdout;
-        err.stderr = stderr;
-        reject(err);
-      } else {
-        resolve({ stdout, stderr });
-      }
-    });
-  });
+  return runSpawnManaged("powershell.exe", args, opts);
 }
 
 export function formatLocalDate(d = new Date()) {
@@ -76,7 +222,7 @@ export function stripPowershellClixml(text) {
 }
 
 export function buildPowershellInvocation(command, { tmpDir, prefix = "hub_ps" } = {}) {
-  const utf8Prefix = "[Console]::InputEncoding = [Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false)\r\n$ProgressPreference = 'SilentlyContinue'\r\n";
+  const utf8Prefix = "try { $null = & chcp.com 65001 2>$null } catch {}\r\n[Console]::InputEncoding = [Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false)\r\n$ProgressPreference = 'SilentlyContinue'\r\n";
   const wrapped = utf8Prefix + String(command || "");
   const encoded = Buffer.from(wrapped, "utf16le").toString("base64");
   if (encoded.length <= 28000) {
@@ -119,28 +265,34 @@ export function preserveFileMode(destPath, mode) {
 }
 
 export function atomicWriteFilePreserveMode(targetPath, dataBuf, mode = null) {
-  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-  const tmp = `${targetPath}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`;
+  let effectiveTarget = targetPath;
+  try {
+    if (fs.lstatSync(targetPath).isSymbolicLink()) {
+      effectiveTarget = fs.realpathSync(targetPath);
+    }
+  } catch {}
+  fs.mkdirSync(path.dirname(effectiveTarget), { recursive: true });
+  const tmp = `${effectiveTarget}.t${crypto.randomBytes(3).toString("hex")}`;
   try {
     fs.writeFileSync(tmp, dataBuf);
     preserveFileMode(tmp, mode);
     try {
-      fs.renameSync(tmp, targetPath);
+      fs.renameSync(tmp, effectiveTarget);
     } catch (renErr) {
-      if (process.platform === "win32" && (renErr?.code === "EPERM" || renErr?.code === "EACCES") && fs.existsSync(targetPath)) {
+      if (process.platform === "win32" && (renErr?.code === "EPERM" || renErr?.code === "EACCES" || renErr?.code === "EBUSY") && fs.existsSync(effectiveTarget)) {
         let wasReadOnly = false;
-        try { wasReadOnly = (fs.statSync(targetPath).mode & 0o222) === 0; } catch {}
-        try { fs.chmodSync(targetPath, 0o666); } catch {}
+        try { wasReadOnly = (fs.statSync(effectiveTarget).mode & 0o222) === 0; } catch {}
+        try { fs.chmodSync(effectiveTarget, 0o666); } catch {}
         try {
-          fs.renameSync(tmp, targetPath);
+          fs.renameSync(tmp, effectiveTarget);
         } catch (retryErr) {
           if (wasReadOnly) {
-            try { fs.chmodSync(targetPath, 0o444); } catch {}
+            try { fs.chmodSync(effectiveTarget, 0o444); } catch {}
           }
           throw retryErr;
         }
         if ((typeof mode === "number" && (mode & 0o222) === 0) || wasReadOnly) {
-          try { fs.chmodSync(targetPath, 0o444); } catch {}
+          try { fs.chmodSync(effectiveTarget, 0o444); } catch {}
         }
       } else {
         throw renErr;

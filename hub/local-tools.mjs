@@ -279,9 +279,16 @@ function findClosestLineHint(normRaw, normTarget) {
   return best.score >= 0.35 ? best : null;
 }
 
+const MAX_EDIT_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_BATCH_EDIT_TOTAL_BYTES = 20 * 1024 * 1024;
+
 export function editFileSafe({ filePath, target, replacement, replaceAll = false, dryRun = false, fuzzyMatch = true, expectedSha256 = "" }) {
   if (!fs.existsSync(filePath)) {
     throw new Error(`File not found: ${filePath}`);
+  }
+  const fileStat = fs.statSync(filePath);
+  if (fileStat.size > MAX_EDIT_FILE_BYTES) {
+    throw new Error(`Refusing to edit file larger than ${Math.round(MAX_EDIT_FILE_BYTES / (1024 * 1024))}MB (${(fileStat.size / (1024 * 1024)).toFixed(1)}MB): ${filePath}`);
   }
   const buf = fs.readFileSync(filePath);
   const sha256Before = crypto.createHash("sha256").update(buf).digest("hex");
@@ -928,9 +935,17 @@ export function batchEditSafe(edits, resolvePathSafe, { dryRun = false } = {}) {
       stateKey = isCaseInsensitive ? resolved.toLowerCase() : resolved;
     }
     if (!fileStates.has(stateKey)) {
+      const fileStat = fs.statSync(resolved);
+      if (fileStat.size > MAX_EDIT_FILE_BYTES) {
+        throw new Error(`Edit #${i + 1} (${resolved}): refusing to edit file larger than ${Math.round(MAX_EDIT_FILE_BYTES / (1024 * 1024))}MB (${(fileStat.size / (1024 * 1024)).toFixed(1)}MB). Atomic batch aborted.`);
+      }
+      let existingTotalBytes = 0;
+      for (const prevState of fileStates.values()) existingTotalBytes += prevState.bytesBefore;
+      if (existingTotalBytes + fileStat.size > MAX_BATCH_EDIT_TOTAL_BYTES) {
+        throw new Error(`Edit #${i + 1} (${resolved}): batch total file size exceeds ${Math.round(MAX_BATCH_EDIT_TOTAL_BYTES / (1024 * 1024))}MB safety cap. Atomic batch aborted.`);
+      }
       const rawBuf = fs.readFileSync(resolved);
-      let origMode = null;
-      try { origMode = fs.statSync(resolved).mode & 0o777; } catch {}
+      const origMode = fileStat.mode & 0o777;
       const { hasBom, text: rawText } = decodeUtf8StrictOrThrow(resolved, rawBuf);
       const usesCrlf = rawText.includes("\r\n");
       const norm = rawText.replace(/\r\n/g, "\n");
@@ -1026,6 +1041,13 @@ export function batchEditSafe(edits, resolvePathSafe, { dryRun = false } = {}) {
         atomicWriteFilePreserveMode(writtenBackups[i].filePath, writtenBackups[i].origBuf, writtenBackups[i].origMode);
         rolledBack++;
       } catch {}
+    }
+    // Clean up uncommitted backup artifacts created in Stage 2 when the batch write failed and rolled back
+    for (const item of preparedCommits) {
+      if (item.backupPath) {
+        try { fs.rmSync(item.backupPath, { force: true }); } catch {}
+        try { fs.rmSync(`${item.backupPath}.json`, { force: true }); } catch {}
+      }
     }
     throw new Error(`Batch write failed (${writeErr?.message || writeErr}); rolled back ${rolledBack}/${writtenBackups.length} previously written file(s).`);
   }

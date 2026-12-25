@@ -1,15 +1,8 @@
 #!/usr/bin/env node
 /**
- * ask-gemini-mcp.mjs (v0.3.1)
- * Lightweight MCP stdio server + CLI bridge allowing Antigravity (or any MCP client)
- * to offload heavy tasks to local Gemini Desktop (connected to gemini-local-master-hub)
- * using a pluggable platform desktop control layer (Windows UIA/MSAA for Gemini.exe,
- * macOS AXUIElement for Gemini.app) + Hub write_file receipt protocol.
- *
- * Tools:
- *   - gemini_bridge_status
- *   - ask_gemini
- *   - get_gemini_task_result
+ * [FROZEN — Private Self-Hosted Fork]
+ * ask-gemini-mcp.mjs (v0.3.1, archived/frozen — no active UIA investment)
+ * Retained read-only for backward compatibility; Electron 45+ Gemini.exe exposes 0 UIA nodes.
  */
 import fs from "node:fs";
 import path from "node:path";

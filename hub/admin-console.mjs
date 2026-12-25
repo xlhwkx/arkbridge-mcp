@@ -1059,10 +1059,10 @@ function renderConsoleHtml(csrfToken, cspNonce = "") {
     <div class="modal-notes" id="updNotes">-</div>
     <div class="task-log mono" id="updProgressLog" style="display:none;margin-bottom:12px;"></div>
     <div class="modal-actions">
-      <a id="updReleaseLink" href="#" target="_blank" rel="noopener" style="margin-right:auto;font-size:12px;color:#818cf8;text-decoration:none;">查看 Release</a>
-      <button id="updSkipBtn">跳过此版本</button>
-      <button id="updSnoozeBtn">暂不更新</button>
-      <button class="primary" id="updNowBtn">立即更新</button>
+      <a id="updReleaseLink" href="#" target="_blank" rel="noopener" style="margin-right:auto;font-size:12px;color:#818cf8;text-decoration:none;display:none;">查看 Release</a>
+      <button id="updSkipBtn" style="display:none;">跳过此版本</button>
+      <button id="updSnoozeBtn" style="display:none;">暂不更新</button>
+      <button class="primary" id="updNowBtn" style="display:none;" disabled>私有托管（已禁用远程自更新）</button>
     </div>
   </div>
 </div>
@@ -2392,15 +2392,12 @@ export function startAdminConsole({
       }
 
       if (url.pathname === "/api/update/simulate" && req.method === "POST") {
-        const body = await readJsonBody(req);
-        const out = simulateUpdate(body?.version || "", body?.notes || "");
-        writeJson(res, 200, out);
+        writeJson(res, 410, { ok: false, error: "Remote self-update simulation disabled in private self-hosted build" });
         return;
       }
 
       if (url.pathname === "/api/update/apply" && req.method === "POST") {
-        const out = await runSelfUpdate();
-        writeJson(res, out?.ok ? 200 : 400, out);
+        writeJson(res, 410, { ok: false, error: "Remote self-update disabled in private self-hosted build" });
         return;
       }
 

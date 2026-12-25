@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
+import { sanitizeChildEnv } from "../security-core.mjs";
 
 export function registerAgentTaskTools(server, ctx) {
   const {
@@ -413,14 +414,7 @@ export function registerAgentTaskTools(server, ctx) {
       });
 
       const isWin = process.platform === "win32";
-      const childEnv = {};
-      for (const [k, v] of Object.entries(process.env)) {
-        if (k.toUpperCase().startsWith("GEMINI_HUB_")) continue;
-        if (v !== undefined) childEnv[k] = v;
-      }
-      for (const [k, v] of Object.entries(target.env || {})) {
-        if (v !== undefined && v !== null) childEnv[k] = String(v);
-      }
+      const childEnv = sanitizeChildEnv(target.env || {});
       const hasEnvKey = (name) => Object.keys(childEnv).some((k) => (isWin ? k.toUpperCase() === name.toUpperCase() : k === name) && childEnv[k]);
       if (entry.injectProxy) {
         const proxy = await detectProxyUrl();
@@ -486,7 +480,7 @@ export function registerAgentTaskTools(server, ctx) {
     "get_task_status",
     "Get live status and output of any async task. Supports incremental stdoutOffset/stderrOffset to avoid repeating prior logs.",
     {
-      taskId: z.string().describe("Task ID returned by dispatch_* / run_shell(asyncMode=true) / run_script(asyncMode=true) / cocos_build"),
+      taskId: z.string().describe("Task ID returned by dispatch_* / run_shell(asyncMode=true) / run_script(asyncMode=true)"),
       raw: z.boolean().optional().default(false).describe("If true, return uncompacted stdout/stderr"),
       stdoutOffset: z.number().int().min(0).optional().default(0).describe("Pass previous nextStdoutOffset to read only new output"),
       stderrOffset: z.number().int().min(0).optional().default(0).describe("Pass previous nextStderrOffset to read only new errors")
@@ -593,7 +587,7 @@ export function registerAgentTaskTools(server, ctx) {
     "cancel_task",
     "Cancel/terminate a running background task (and its child process tree) by taskId.",
     {
-      taskId: z.string().describe("Task ID returned by dispatch_* / run_shell(asyncMode=true) / run_script(asyncMode=true) / cocos_build")
+      taskId: z.string().describe("Task ID returned by dispatch_* / run_shell(asyncMode=true) / run_script(asyncMode=true)")
     },
     async ({ taskId }) => {
       audit("cancel_task", { taskId });
@@ -695,7 +689,7 @@ export function registerAgentTaskTools(server, ctx) {
     "wait_task",
     "Wait up to maxWaitSec (default 45s) for one async task (taskId) OR multiple async tasks (taskIds[], waitMode='any'|'all') to finish. Supports optional sendInput (single-task stdin) and incremental stdoutOffset/stderrOffset.",
     {
-      taskId: z.string().optional().describe("Single Task ID returned by dispatch_* / run_shell(asyncMode=true) / run_script(asyncMode=true) / cocos_build"),
+      taskId: z.string().optional().describe("Single Task ID returned by dispatch_* / run_shell(asyncMode=true) / run_script(asyncMode=true)"),
       taskIds: z.array(z.string()).min(1).max(10).optional().describe("Multiple Task IDs to wait on in a single call"),
       waitMode: z.enum(["any", "all"]).optional().default("any").describe("For taskIds[]: 'any' returns as soon as any task completes; 'all' waits until all tasks finish or maxWaitSec elapses"),
       maxWaitSec: z.number().int().min(1).max(55).optional().default(45).describe("Max seconds to wait before returning progress"),
