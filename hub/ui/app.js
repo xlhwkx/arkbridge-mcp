@@ -3,7 +3,7 @@
   const $ = (id) => document.getElementById(id), nativeHost = window.chrome?.webview || null;
   const I = window.HubIcons, C = window.HubCharts;
   let STATE = null, expandedCallId = null, es = null, sseState = "connecting", sseBackoff = 1500, sseTimer = null, tickTimer = null;
-  let theme = "dark", activeTab = "overview", feedFilter = "all", logQuery = "", anaTab = "tokens", clearedBeforeMs = 0, flashCallId = null, panelExpanded = true, chartPts = [], tokPts = [];
+  let theme = "dark", activeTab = "overview", feedFilter = "all", logQuery = "", anaTab = "tokens", clearedBeforeMs = 0, flashCallId = null, panelExpanded = true, chartPts = [], tokPts = [], execEcho = null, echoTimer = null;
   let LIVE = { uptimeSec: 0, inFlight: [], recentActivity: [], tasks: [], runningTasksCount: 0, activeLocks: {}, pauseWrites: false, securityProfile: "power", tunnel: { mode: "none", status: "local", readyConnections: 0 }, externalMcp: [], speedStats: { totalCalls: 0, errCount: 0, lastMs: 0, p50Ms: 0, p95Ms: 0, recentMs: [], toolBreakdown: [], buckets: [] }, tokenStats: { totalTokens: 0, inTokens: 0, outTokens: 0, savedTokens: 0, schemaTokens: 0, schemaToolCount: 0, imageCount: 0, recent: [], topTools: [] } };
 
   const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -73,7 +73,9 @@
   }
 
   function syncTicker() {
-    const active = ((LIVE.inFlight || []).length > 0 || (LIVE.tasks || []).some((t) => t.status === "running")) && panelExpanded && !document.hidden;
+    const visibleNow = panelExpanded && !document.hidden;
+    document.querySelector(".shell")?.classList.toggle("is-paused", !visibleNow);
+    const active = ((LIVE.inFlight || []).length > 0 || (LIVE.tasks || []).some((t) => t.status === "running")) && visibleNow;
     if (active && !tickTimer) {
       tickTimer = setInterval(() => document.querySelectorAll("[data-started]").forEach((el) => { const s = Number(el.getAttribute("data-started")) || 0; if (s > 0) el.textContent = fmtMs(Date.now() - s); }), 100);
     } else if (!active && tickTimer) { clearInterval(tickTimer); tickTimer = null; }
@@ -82,9 +84,15 @@
   function renderFocus() {
     const inFlight = LIVE.inFlight || [], running = (LIVE.tasks || []).filter((t) => t.status === "running");
     const locks = LIVE.activeLocks || {}, lockKeys = Object.keys(locks), active = inFlight.length > 0 || running.length > 0;
-    $("focusCard").hidden = !active && !lockKeys.length;
+    const fc = $("focusCard"), showEcho = !active && Boolean(execEcho);
+    fc.hidden = !active && !showEcho && !lockKeys.length;
+    fc.classList.toggle("is-busy", active);
+    fc.classList.toggle("is-echo-ok", showEcho && execEcho.ok !== false);
+    fc.classList.toggle("is-echo-err", showEcho && execEcho.ok === false);
+    document.querySelector(".topbar")?.classList.toggle("is-busy", active);
+    const html = [];
+    if (active || showEcho) html.push(C.renderExecStage(inFlight, running, showEcho ? execEcho : null));
     if (active) {
-      const html = [];
       for (const c of inFlight) {
         const s = c._clientStartMs || Math.min(Date.now(), Number(c.startedMs) || Date.now());
         html.push(`<div class="focus-item"><div class="focus-head"><span class="focus-name mono">${I.svg("activity", 13)}${esc(c.toolName)}</span><span class="focus-right"><span class="focus-timer mono num" data-started="${s}">${fmtMs(Date.now() - s)}</span></span></div>${c.argsSummary ? `<div class="focus-args mono" title="${esc(c.argsSummary)}">${esc(c.argsSummary)}</div>` : ""}${c.progressTail ? `<div class="focus-tail mono">${esc(c.progressTail)}</div>` : ""}</div>`);
@@ -93,8 +101,8 @@
         const s = t._clientStartMs || (Date.now() - (Number(t.elapsedMs) || 0)), tail = String(t.stderrTail || t.stdoutTail || "").trim();
         html.push(`<div class="focus-item"><div class="focus-head"><span class="focus-name mono">${I.svg("activity", 13)}${esc(t.target || t.label || t.id)}</span><span class="focus-right"><span class="focus-timer mono num" data-started="${s}">${fmtMs(Date.now() - s)}</span><button class="btn btn-xs btn-danger-soft" type="button" data-action="cancel-task" data-id="${esc(t.id)}">${I.svg("stop", 11)}终止</button></span></div>${tail ? `<div class="focus-tail mono">${esc(tail)}</div>` : ""}</div>`);
       }
-      $("focusBody").innerHTML = html.join("");
-    } else $("focusBody").innerHTML = "";
+    }
+    $("focusBody").innerHTML = html.join("");
     const lb = $("locksBar");
     if (!lockKeys.length) { lb.hidden = true; lb.innerHTML = ""; }
     else {
@@ -191,15 +199,22 @@
       case "hello": sseState = "open"; renderTopbar(); renderFeed(); return;
       case "schema_update": LIVE.tokenStats = { ...(LIVE.tokenStats || {}), schemaTokens: Number(d.schemaTokens) || 0, schemaToolCount: Number(d.schemaToolCount) || 0 }; return renderOverviewCharts();
       case "call_start":
+        if (echoTimer) { clearTimeout(echoTimer); echoTimer = null; } execEcho = null;
         LIVE.inFlight = [...(LIVE.inFlight || []).filter((x) => x.callId !== d.callId), { callId: d.callId, toolName: d.toolName || "", argsSummary: d.argsSummary || "", startedMs: d.startedMs || Date.now(), progressTail: d.progressTail || "", _clientStartMs: Date.now() - (Number(d.elapsedMs) || 0) }];
         renderFocus(); renderOverviewCharts(); return;
       case "call_progress": { const it = (LIVE.inFlight || []).find((x) => x.callId === d.callId); if (it) { it.progressTail = d.progressTail ?? d.tail ?? ""; renderFocus(); } return; }
       case "call_end": {
         const prev = (LIVE.inFlight || []).find((x) => x.callId === d.callId);
         LIVE.inFlight = (LIVE.inFlight || []).filter((x) => x.callId !== d.callId); flashCallId = d.callId || null;
-        LIVE.recentActivity = [{ callId: d.callId, ts: d.ts || evt.ts || new Date().toISOString(), toolName: d.toolName || prev?.toolName || "", argsSummary: d.argsSummary ?? prev?.argsSummary ?? "", ok: d.ok !== false, durationMs: Number(d.durationMs) || 0, errorSummary: d.errorSummary || "", resultSummary: d.resultSummary || "", inTokens: Number(d.inTokens) || 0, outTokens: Number(d.outTokens) || 0, savedTokens: Number(d.savedTokens) || 0 }, ...(LIVE.recentActivity || [])].slice(0, 60);
+        const inT = Number(d.inTokens) || 0, outT = Number(d.outTokens) || 0;
+        LIVE.recentActivity = [{ callId: d.callId, ts: d.ts || evt.ts || new Date().toISOString(), toolName: d.toolName || prev?.toolName || "", argsSummary: d.argsSummary ?? prev?.argsSummary ?? "", ok: d.ok !== false, durationMs: Number(d.durationMs) || 0, errorSummary: d.errorSummary || "", resultSummary: d.resultSummary || "", inTokens: inT, outTokens: outT, savedTokens: Number(d.savedTokens) || 0 }, ...(LIVE.recentActivity || [])].slice(0, 60);
         if (d.speedStats) LIVE.speedStats = d.speedStats;
         if (d.tokenStats) LIVE.tokenStats = d.tokenStats;
+        if (!LIVE.inFlight.length && !(LIVE.tasks || []).some((t) => t.status === "running")) {
+          if (echoTimer) clearTimeout(echoTimer);
+          execEcho = { toolName: d.toolName || prev?.toolName || "", ok: d.ok !== false, durationMs: Number(d.durationMs) || 0, totalTokens: inT + outT };
+          echoTimer = setTimeout(() => { execEcho = null; echoTimer = null; renderFocus(); }, 420);
+        }
         renderFocus(); renderOverviewCharts(); renderFeed(); renderFooter(); return;
       }
       case "task_update": {

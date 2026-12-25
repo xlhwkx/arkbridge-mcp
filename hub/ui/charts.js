@@ -64,11 +64,12 @@
       const ok = d?.ok !== false;
       pts.push({ idx: i, x: cx, y: topY, inTok, outTok, savedTok, total: tot, ok, tool: String(d?.tool || ""), ts: String(d?.ts || "") });
       const outFill = ok ? "var(--cyan)" : "var(--red)";
-      return (
+      const isLast = i === list.length - 1;
+      const barMarkup =
         (outH > 0 ? `<rect x="${bx.toFixed(1)}" y="${topY.toFixed(1)}" width="${barW.toFixed(1)}" height="${(outH + 1).toFixed(1)}" rx="1.8" fill="${outFill}" fill-opacity="0.88"/>` : "") +
-        (inH > 0 ? `<rect x="${bx.toFixed(1)}" y="${(y0 - inH).toFixed(1)}" width="${barW.toFixed(1)}" height="${inH.toFixed(1)}" rx="1.2" fill="var(--accent-strong)"/>` : "") +
-        `<rect class="tok-hit" data-idx="${i}" x="${(padL + (offset + i) * slotW).toFixed(1)}" y="${padT}" width="${slotW.toFixed(1)}" height="${plotH}" fill="transparent"/>`
-      );
+        (inH > 0 ? `<rect x="${bx.toFixed(1)}" y="${(y0 - inH).toFixed(1)}" width="${barW.toFixed(1)}" height="${inH.toFixed(1)}" rx="1.2" fill="var(--accent-strong)"/>` : "");
+      return (isLast ? `<g class="tok-latest">${barMarkup}</g>` : barMarkup) +
+        `<rect class="tok-hit" data-idx="${i}" x="${(padL + (offset + i) * slotW).toFixed(1)}" y="${padT}" width="${slotW.toFixed(1)}" height="${plotH}" fill="transparent"/>`;
     }).join("");
 
     const midVal = Math.round(Math.expm1(Math.log1p(maxVal) * 0.5));
@@ -152,7 +153,7 @@
 
     const dots = pts.map((p, i) => {
       if (!p.ok) return `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.2" fill="var(--red)" stroke="var(--card)" stroke-width="1.2"/>`;
-      if (i === n - 1) return `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="5.5" fill="var(--accent-strong)" fill-opacity="0.26"/><circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="2.8" fill="var(--accent)"/>`;
+      if (i === n - 1) return `<circle class="pt-radar" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.4" fill="none" stroke="var(--cyan)" stroke-width="1.5"/><circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="5.5" fill="var(--accent-strong)" fill-opacity="0.26"/><circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="2.8" fill="var(--accent)"/>`;
       if (n <= 12) return `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="2.1" fill="var(--accent)" fill-opacity="0.85"/>`;
       return "";
     }).join("");
@@ -315,6 +316,46 @@
     return `<div class="heat-strip">${cells.join("")}</div>`;
   }
 
+  function renderExecStage(inFlight, running, echo) {
+    const inf = Array.isArray(inFlight) ? inFlight : [];
+    const run = Array.isArray(running) ? running : [];
+    const active = inf.length > 0 || run.length > 0;
+    if (!active && !echo) return "";
+    const isErr = !active && echo && echo.ok === false;
+    const isEchoOk = !active && echo && echo.ok !== false;
+    const tone = active ? "busy" : (isErr ? "err" : "ok");
+    const strokeCol = active ? "url(#pipeGrad)" : (isErr ? "var(--red)" : "var(--green)");
+    const nodeCol = active ? "var(--cyan)" : (isErr ? "var(--red)" : "var(--green)");
+    const flowCls = active ? "pipe-flow" : (isEchoOk ? "pipe-flow pipe-rev" : "pipe-flow pipe-err");
+    const topName = active ? (inf[0]?.toolName || run[0]?.target || run[0]?.label || "running") : (echo?.toolName || "tool");
+    const countBadge = active && (inf.length + run.length) > 1 ? ` +${inf.length + run.length - 1}` : "";
+    const statusRight = active
+      ? `<span class="eq-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>`
+      : `<span class="stage-echo mono num ${isErr ? "err" : "ok"}">${isErr ? "失败" : "完成"} · ${fmtMs(echo?.durationMs || 0)}${(echo?.totalTokens || 0) > 0 ? ` · ~${fmtTok(echo.totalTokens)}t` : ""}</span>`;
+
+    const svg =
+      `<svg class="stage-svg" viewBox="0 0 380 46" preserveAspectRatio="xMidYMid meet" aria-hidden="true">` +
+      `<defs><linearGradient id="pipeGrad" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#6366f1"/><stop offset="55%" stop-color="#38bdf8"/><stop offset="100%" stop-color="#a5b4fc"/></linearGradient></defs>` +
+      `<line x1="60" y1="23" x2="170" y2="23" stroke="var(--line)" stroke-width="1.5"/>` +
+      `<line x1="210" y1="23" x2="320" y2="23" stroke="var(--line)" stroke-width="1.5"/>` +
+      `<path class="${flowCls}" d="M60 23 H170" fill="none" stroke="${strokeCol}" stroke-width="2.2" stroke-linecap="round"/>` +
+      `<path class="${flowCls}" d="M210 23 H320" fill="none" stroke="${strokeCol}" stroke-width="2.2" stroke-linecap="round"/>` +
+      `<rect x="6" y="12" width="54" height="22" rx="11" fill="var(--card-2)" stroke="var(--line)" stroke-width="1"/>` +
+      `<circle cx="17" cy="23" r="2.6" fill="var(--accent)"/>` +
+      `<text x="38" y="26.5" text-anchor="middle" fill="var(--fg-2)" font-size="8.5" font-weight="600" class="mono">CLOUD</text>` +
+      `<circle class="stage-ripple ${tone}" cx="190" cy="23" r="10" fill="none" stroke="${nodeCol}" stroke-width="1.4"/>` +
+      `<circle class="stage-ripple r2 ${tone}" cx="190" cy="23" r="10" fill="none" stroke="${nodeCol}" stroke-width="1.1"/>` +
+      `<circle cx="190" cy="23" r="14" fill="var(--card-2)" stroke="${nodeCol}" stroke-width="1.4"/>` +
+      `<polygon points="190,13 192.6,20.4 200,23 192.6,25.6 190,33 187.4,25.6 180,23 187.4,20.4" fill="var(--accent)"/>` +
+      `<circle cx="190" cy="23" r="2.2" fill="${isErr ? "var(--red)" : "var(--green)"}"/>` +
+      `<rect x="320" y="12" width="54" height="22" rx="11" fill="var(--card-2)" stroke="${nodeCol}" stroke-width="1.1"/>` +
+      `<circle cx="331" cy="23" r="2.6" fill="${nodeCol}"/>` +
+      `<text x="352" y="26.5" text-anchor="middle" fill="var(--fg)" font-size="8.5" font-weight="600" class="mono">LOCAL</text>` +
+      `</svg>`;
+
+    return `<div class="exec-stage is-${tone}">${svg}<div class="stage-bar"><span class="stage-tool mono" title="${esc(topName)}">${esc(topName)}${esc(countBadge)}</span>${statusRight}</div></div>`;
+  }
+
   root.HubCharts = {
     renderSuccessRing,
     renderTokenChart,
@@ -325,6 +366,7 @@
     renderToolBreakdown,
     renderLatencyBuckets,
     renderHeatStrip,
+    renderExecStage,
     fmtMs,
     fmtTok
   };

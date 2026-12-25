@@ -1090,7 +1090,7 @@ internal sealed class EdgeHandleForm : Form
             }
         };
 
-        _pulseTimer = new System.Windows.Forms.Timer { Interval = 50 };
+        _pulseTimer = new System.Windows.Forms.Timer { Interval = 33 };
         _pulseTimer.Tick += (_, _) =>
         {
             if (!Visible || _status != "busy")
@@ -1098,7 +1098,7 @@ internal sealed class EdgeHandleForm : Form
                 _pulseTimer.Stop();
                 return;
             }
-            _pulsePhase = (_pulsePhase + 0.28) % (Math.PI * 2.0);
+            _pulsePhase = (_pulsePhase + 0.19) % (Math.PI * 2.0);
             Invalidate();
         };
 
@@ -1255,9 +1255,28 @@ internal sealed class EdgeHandleForm : Form
 
         if (_status == "busy")
         {
-            int glowAlpha = (int)Math.Round(110 + 95 * (0.5 + 0.5 * Math.Sin(_pulsePhase)));
-            using var accentBrush = new SolidBrush(Color.FromArgb(glowAlpha, 99, 102, 241));
-            g.FillRectangle(accentBrush, 0, r, Math.Max(2, ScaleDip(2)), Math.Max(4, h - r * 2));
+            int trackTop = Math.Max(4, r);
+            int trackH = Math.Max(16, h - trackTop * 2);
+            float beamH = Math.Min(trackH, Math.Max(28f, ScaleDip(34)));
+            float scanT = (float)(0.5 - 0.5 * Math.Cos(_pulsePhase));
+            float beamTop = trackTop + scanT * Math.Max(1f, trackH - beamH);
+            int barW = Math.Max(3, ScaleDip(3));
+            var beamRect = new RectangleF(0f, beamTop, barW, beamH);
+            using var laserBrush = new LinearGradientBrush(beamRect, Color.Transparent, Color.Transparent, LinearGradientMode.Vertical);
+            var blend = new ColorBlend
+            {
+                Positions = new[] { 0f, 0.28f, 0.5f, 0.72f, 1f },
+                Colors = new[]
+                {
+                    Color.FromArgb(0, 99, 102, 241),
+                    Color.FromArgb(200, 99, 102, 241),
+                    Color.FromArgb(255, 56, 189, 248),
+                    Color.FromArgb(200, 99, 102, 241),
+                    Color.FromArgb(0, 99, 102, 241)
+                }
+            };
+            laserBrush.InterpolationColors = blend;
+            g.FillRectangle(laserBrush, beamRect);
         }
 
         using var borderPen = new Pen(border, Math.Max(1f, DeviceDpi / 96f));
@@ -1281,6 +1300,14 @@ internal sealed class EdgeHandleForm : Form
         using (var auraBrush = new SolidBrush(Color.FromArgb(auraAlpha, dotColor)))
         {
             g.FillEllipse(auraBrush, cx - auraSize / 2f, cy - auraSize / 2f, auraSize, auraSize);
+        }
+        if (_status == "busy")
+        {
+            float ringT = (float)((_pulsePhase / (Math.PI * 2.0)) % 1.0);
+            float ringSize = dotSize + ScaleDip(11) * ringT;
+            int ringAlpha = Math.Clamp((int)Math.Round((1f - ringT) * 190f), 0, 190);
+            using var ringPen = new Pen(Color.FromArgb(ringAlpha, 56, 189, 248), Math.Max(1.2f, DeviceDpi / 96f));
+            g.DrawEllipse(ringPen, cx - ringSize / 2f, cy - ringSize / 2f, ringSize, ringSize);
         }
         using (var dotBrush = new SolidBrush(dotColor))
         {
