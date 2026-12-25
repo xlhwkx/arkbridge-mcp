@@ -8,7 +8,7 @@
 
 *Also works out of the box with Meta Muse, Today, Manus Cue, Claude, ChatGPT, Open WebUI & any Remote MCP or OpenAPI client*
 
-*Windows / macOS / Linux · 57 Local Tools (8 Selectable Groups) · ~9ms .NET 10 Win32 Worker · Native Dynamic Island & Telemetry Drawer · Free Permanent HTTPS*
+*Windows / macOS / Linux · 60 Local Tools (8 Selectable Groups) · .NET 10 Win32/FlaUI UIA3 Worker + Skydive Overlay & Double-Esc Stop · QuickJS WASM Sandbox & sqlite-vec Hybrid Search · Native Dynamic Island & Telemetry Drawer · Free Permanent HTTPS*
 
 <p>
   <a href="https://wool.softsky.site/?sort=new"><img src="https://img.shields.io/badge/SoftSky%20Free%20AI%20Radar-19200%2B%20Free%20APIs%20%26%20Cloud-ff6b00?style=flat-square&logo=cloudflare&logoColor=white" alt="SoftSky Global Free AI & Cloud Resource Radar" /></a>
@@ -55,7 +55,7 @@
 > | 4 | `TRY1H-DCF3EB-EF8670` | 9 | `TRY1H-FB0E1E-664877` |
 > | 5 | `TRY1H-C0100C-F105E2` | 10 | `TRY1H-7F6C9E-2184F0` |
 
-> **Give Gemini Web, Desktop, and Mobile real hands and eyes on your local computer (`v5.1.0`, 57 tools across 8 groups) — with a native Windows Dynamic Island pill & collapsible telemetry drawer, `/api/pulse` live telemetry, warm PowerShell/Python pools, ~9ms .NET 10 Win32/OCR worker, RTK output compactor, `code_mode`, `ast_grep`, `code_graph`, `doc_search` (BM25), `read_document` (MarkItDown + OCR), `data_query` (DuckDB), `web_fetch`, and `local_skills`.**
+> **Give Gemini Web, Desktop, and Mobile real hands and eyes on your local computer (`v5.2.0`, 60 tools across 8 groups) — with a native Windows Dynamic Island pill & collapsible telemetry drawer, `/api/pulse` live telemetry, warm PowerShell/Python pools, .NET 10 Win32/OCR/FlaUI UIA3 worker (`desktop_ui_tree`, `desktop_ui_invoke`), Skydive-style click-through overlay & Double-Esc emergency stop (`desktop_annotate`), RTK output compactor, QuickJS WASM `code_mode`, `ast_grep`, `code_graph`, `sqlite-vec` hybrid `doc_search`, `read_document` (MarkItDown `convert_local` + OCR), `data_query` (DuckDB), `web_fetch` (with Crawl4AI `renderJs` fallback), and `local_skills`.**
 
 Out of the box, Gemini Web and Desktop stay trapped in the cloud — they cannot touch files on your disk, keep a terminal alive, run multi-step local tasks, inspect browser console errors, click desktop software, or coordinate the local coding agents already installed on your PC.
 

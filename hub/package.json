@@ -1,9 +1,9 @@
 {
   "name": "gemini-local-master-hub",
-  "version": "5.1.0",
+  "version": "5.2.0",
   "license": "AGPL-3.0-only",
   "type": "module",
-  "description": "Private self-hosted Windows Streamable HTTP & stdio MCP hub (57 tools, 8 groups) for Gemini Web & local dev automation — single-process tunnel supervisor, precompiled Win32 desktop worker, warm PowerShell/Python pools, RTK output compactor, code_mode, ast_grep, code_graph, doc_search (BM25), MarkItDown+OCR read_document, DuckDB data_query, web_fetch, Magpie catalog MCP bridge, local_skills & full-height right-edge collapsible desktop drawer panel.",
+  "description": "Private self-hosted Windows Streamable HTTP & stdio MCP hub (60 tools, 8 groups) for Gemini Web & local dev automation — single-process tunnel supervisor, precompiled .NET 10 Win32 worker with FlaUI UIA3 & Skydive overlay/Double-Esc stop, warm PowerShell/Python pools, RTK output compactor, QuickJS WASM code_mode, ast_grep, code_graph, sqlite-vec hybrid doc_search, MarkItDown+OCR read_document, DuckDB data_query, Crawl4AI web_fetch, external MCP catalog bridge, local_skills & native Dynamic Island / drawer panel.",
   "bin": {
     "gemini-local-master-hub": "./run-all.mjs",
     "gemini-local-master-hub-server": "./server.mjs"

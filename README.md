@@ -8,7 +8,7 @@
 
 *同时原生兼容 Meta Muse、Today、Manus Cue、Claude、ChatGPT、Open WebUI 等常见云端 AI，一台电脑一套服务全打通*
 
-*支持 Windows / macOS / Linux · 内置 57 个本地工具（8 大功能组按需开关）· ~9ms .NET 10 Win32 桌面引擎 · 原生灵动岛 / 侧边遥测面板 · 免费永久公网直连*
+*支持 Windows / macOS / Linux · 内置 60 个本地工具（8 大功能组按需开关）· .NET 10 Win32/FlaUI UIA3 桌面引擎 + Skydive 穿透标注 & 双击 Esc 急停 · QuickJS WASM 沙箱 & sqlite-vec 混合检索 · 原生灵动岛 / 侧边遥测面板 · 免费永久公网直连*
 
 <p>
   <a href="https://wool.softsky.site/?sort=new"><img src="https://img.shields.io/badge/SoftSky%20%E5%85%A8%E7%90%83%E7%BE%8A%E6%AF%9B%E7%BD%91-19200%2B%20%E5%85%8D%E8%B4%B9%20AI%2F%E4%BA%91%E8%B5%84%E6%BA%90-ff6b00?style=flat-square&logo=cloudflare&logoColor=white" alt="SoftSky 全球 AI & 云全免费资源雷达" /></a>

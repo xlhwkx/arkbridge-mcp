@@ -1,44 +1,94 @@
 <#
 .SYNOPSIS
-  Safely syncs gemini-local-master-hub source files (and optional native binaries)
-  from the development repository to a live runtime directory (e.g. D:\gemini-hub\hub).
-
-.DESCRIPTION
-  Preserves runtime secrets and state:
-    config.json, audit.jsonl, tasks/, checkpoints/, tmp_captures/, node_modules/, *.db, *.sqlite*
-  Does NOT force-kill running processes unless -ForceStopLockedBinaries is explicitly passed.
+  Safely syncs gemini-local-master-hub source files, native binaries (including companion DLLs),
+  and optional npm dependencies from the dev repo to a live runtime directory (e.g. D:\gemini-hub\hub),
+  with optional stop -> sync -> npm install -> restart automation.
 
 .EXAMPLE
   pwsh -File scripts\sync-to-runtime.ps1 -TargetDir D:\gemini-hub\hub -DryRun
-  pwsh -File scripts\sync-to-runtime.ps1 -TargetDir D:\gemini-hub\hub -BuildNative -CopyBinaries
+  pwsh -File scripts\sync-to-runtime.ps1 -TargetDir D:\gemini-hub\hub -CopyBinaries -InstallDeps -RestartService
 #>
 [CmdletBinding()]
 param(
   [string]$TargetDir = "D:\gemini-hub\hub",
   [switch]$BuildNative,
   [switch]$CopyBinaries,
+  [switch]$InstallDeps,
+  [switch]$RestartService,
+  [int]$DelaySec = 0,
+  [string]$NodeExe = "",
   [switch]$DryRun
 )
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $SourceHub = Join-Path $RepoRoot "hub"
+$LogFile = Join-Path $TargetDir "sync-deploy.log"
+
+function Write-Log([string]$msg) {
+  $ts = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+  $line = "[$ts] $msg"
+  Write-Host $line
+  if (-not $DryRun -and (Test-Path $TargetDir)) {
+    try { Add-Content -Path $LogFile -Value $line -Encoding UTF8 } catch {}
+  }
+}
+
+if ($DelaySec -gt 0 -and -not $DryRun) {
+  Start-Sleep -Seconds $DelaySec
+}
 
 if (-not (Test-Path $SourceHub)) {
   throw "Source hub directory not found: $SourceHub"
 }
 if (-not (Test-Path $TargetDir)) {
   if ($DryRun) {
-    Write-Host "[DRY-RUN] Would create target directory: $TargetDir" -ForegroundColor Yellow
+    Write-Host "[DRY-RUN] Would create target directory: $TargetDir"
   } else {
     New-Item -ItemType Directory -Path $TargetDir -Force | Out-Null
   }
 }
 
-Write-Host "=== Gemini Local Master Hub Sync ===" -ForegroundColor Cyan
-Write-Host "Source : $SourceHub"
-Write-Host "Target : $TargetDir"
-if ($DryRun) { Write-Host "Mode   : DRY RUN (no files modified)" -ForegroundColor Yellow }
+Write-Log "=== Gemini Local Master Hub Sync Start ==="
+Write-Log "Source: $SourceHub | Target: $TargetDir"
+
+# Detect existing daemon node path & args before stopping
+$detectedNode = $NodeExe
+if (-not $detectedNode) {
+  try {
+    $nodeProc = Get-CimInstance Win32_Process | Where-Object {
+      $_.Name -eq "node.exe" -and $_.CommandLine -and $_.CommandLine.ToLowerInvariant().Contains($TargetDir.ToLowerInvariant()) -and $_.CommandLine -match "server\.mjs"
+    } | Select-Object -First 1
+    if ($nodeProc -and $nodeProc.ExecutablePath) {
+      $detectedNode = $nodeProc.ExecutablePath
+    }
+  } catch {}
+}
+if (-not $detectedNode) {
+  $cmdNode = Get-Command node.exe -ErrorAction SilentlyContinue
+  $detectedNode = if ($cmdNode) { $cmdNode.Source } else { "node.exe" }
+}
+Write-Log "Node executable: $detectedNode"
+
+if ($RestartService -and -not $DryRun) {
+  Write-Log "Stopping running processes under $TargetDir..."
+  $targetLow = $TargetDir.ToLowerInvariant()
+  try {
+    $procs = Get-CimInstance Win32_Process | Where-Object {
+      $_.ProcessId -ne $PID -and (
+        ($_.CommandLine -and $_.CommandLine.ToLowerInvariant().Contains($targetLow)) -or
+        ($_.ExecutablePath -and $_.ExecutablePath.ToLowerInvariant().Contains($targetLow))
+      )
+    }
+    foreach ($p in $procs) {
+      Write-Log "  Stopping PID=$($p.ProcessId) ($($p.Name))"
+      try { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue } catch {}
+    }
+  } catch {
+    Write-Log "  Warning while enumerating processes: $_"
+  }
+  Start-Sleep -Milliseconds 1500
+}
 
 $SyncFiles = @(
   "server.mjs",
@@ -55,7 +105,6 @@ $SyncFiles = @(
   "package.json",
   "package-lock.json"
 )
-
 $SyncDirs = @("core", "lib", "tools", "ui")
 
 foreach ($file in $SyncFiles) {
@@ -66,29 +115,29 @@ foreach ($file in $SyncFiles) {
       Write-Host "  [FILE] $file"
     } else {
       Copy-Item -Path $src -Destination $dst -Force
-      Write-Host "  [OK]   $file" -ForegroundColor Green
     }
   }
 }
+Write-Log "Synced top-level files."
 
 foreach ($dir in $SyncDirs) {
   $srcDir = Join-Path $SourceHub $dir
   $dstDir = Join-Path $TargetDir $dir
   if (Test-Path $srcDir) {
     if ($DryRun) {
-      Write-Host "  [DIR]  $dir/ (robocopy /MIR excluding __pycache__)"
+      Write-Host "  [DIR]  $dir/"
     } else {
       $null = robocopy $srcDir $dstDir /MIR /XD "__pycache__" /XF "*.pyc" /NFL /NDL /NJH /NJS /NC /NS
       if ($LASTEXITCODE -ge 8) {
         throw "robocopy failed for $dir with exit code $LASTEXITCODE"
       }
-      Write-Host "  [OK]   $dir/" -ForegroundColor Green
     }
   }
 }
+Write-Log "Synced core/, lib/, tools/, ui/."
 
 if ($BuildNative) {
-  Write-Host "`nBuilding native C# projects (Release)..." -ForegroundColor Cyan
+  Write-Log "Building native C# projects..."
   $nativeProjects = @(
     (Join-Path $SourceHub "native\win32-fast-worker\Win32FastWorker.csproj"),
     (Join-Path $SourceHub "native\hub-panel\HubPanel.csproj")
@@ -99,41 +148,55 @@ if ($BuildNative) {
       Write-Host "  [BUILD] dotnet build -c Release $proj"
     } else {
       & dotnet build $proj -c Release --nologo
-      if ($LASTEXITCODE -ne 0) {
-        throw "dotnet build failed for $proj (exit $LASTEXITCODE)"
-      }
+      if ($LASTEXITCODE -ne 0) { throw "dotnet build failed for $proj" }
     }
   }
 }
 
 if ($CopyBinaries) {
   $targetBin = Join-Path $TargetDir "bin"
-  $binaries = @(
-    @{ Name = "win32-fast-worker.exe"; Src = Join-Path $SourceHub "native\win32-fast-worker\bin\Release\net10.0-windows\win-x64\win32-fast-worker.exe"; Fallback = Join-Path $SourceHub "native\win32-fast-worker\bin\Release\net10.0-windows\win32-fast-worker.exe" },
-    @{ Name = "hub-panel.exe"; Src = Join-Path $SourceHub "native\hub-panel\bin\Release\net10.0-windows\win-x64\hub-panel.exe"; Fallback = Join-Path $SourceHub "native\hub-panel\bin\Release\net10.0-windows\hub-panel.exe" }
-  )
   if (-not $DryRun -and -not (Test-Path $targetBin)) {
     New-Item -ItemType Directory -Path $targetBin -Force | Out-Null
   }
-  foreach ($b in $binaries) {
-    $srcPath = if (Test-Path $b.Src) { $b.Src } elseif (Test-Path $b.Fallback) { $b.Fallback } else { $null }
-    if (-not $srcPath) {
-      Write-Warning "Built binary not found for $($b.Name); run with -BuildNative first."
-      continue
-    }
-    $dstPath = Join-Path $targetBin $b.Name
+  $workerOut = Join-Path $SourceHub "native\win32-fast-worker\bin\Release\net10.0-windows10.0.19041.0\win-x64"
+  if (Test-Path $workerOut) {
     if ($DryRun) {
-      Write-Host "  [BIN]  $($b.Name) <- $srcPath"
+      Write-Host "  [BIN]  win32-fast-worker.exe + companion DLLs <- $workerOut"
     } else {
-      try {
-        Copy-Item -Path $srcPath -Destination $dstPath -Force
-        Write-Host "  [OK]   bin\$($b.Name)" -ForegroundColor Green
-      } catch {
-        Write-Warning "Could not overwrite $dstPath (likely running). Stop the hub service first, then re-run."
+      Get-ChildItem -Path $workerOut -File | Where-Object { $_.Extension -in ".exe", ".dll", ".json" } | ForEach-Object {
+        Copy-Item -Path $_.FullName -Destination (Join-Path $targetBin $_.Name) -Force
       }
+      Write-Log "Copied win32-fast-worker.exe + companion DLLs (including FlaUI.UIA3)."
+    }
+  }
+  $panelOut = Join-Path $SourceHub "native\hub-panel\bin\Release\net10.0-windows"
+  if (Test-Path (Join-Path $panelOut "hub-panel.exe")) {
+    if ($DryRun) {
+      Write-Host "  [BIN]  hub-panel.exe + companion DLLs <- $panelOut"
+    } else {
+      Get-ChildItem -Path $panelOut -File | Where-Object { $_.Extension -in ".exe", ".dll", ".json" } | ForEach-Object {
+        Copy-Item -Path $_.FullName -Destination (Join-Path $targetBin $_.Name) -Force
+      }
+      Write-Log "Copied hub-panel.exe + companion DLLs."
     }
   }
 }
 
-Write-Host "`nDone. Preserved runtime files (config.json, audit.jsonl, tasks/, checkpoints/, node_modules/)." -ForegroundColor Cyan
-Write-Host "If the hub service is running, restart it to load the updated files."
+if ($InstallDeps -and -not $DryRun) {
+  Write-Log "Installing/updating npm dependencies (--omit=dev) in $TargetDir..."
+  Push-Location $TargetDir
+  try {
+    & npm install --omit=dev --no-audit --no-fund 2>&1 | ForEach-Object { Write-Log "  [npm] $_" }
+  } finally {
+    Pop-Location
+  }
+}
+
+if ($RestartService -and -not $DryRun) {
+  $serverJs = Join-Path $TargetDir "server.mjs"
+  $daemonLog = Join-Path $TargetDir "hub-daemon.log"
+  Write-Log "Starting Hub daemon: $detectedNode $serverJs --with-tunnel --log-file=$daemonLog"
+  Start-Process -FilePath $detectedNode -ArgumentList @($serverJs, "--with-tunnel", "--log-file=$daemonLog") -WorkingDirectory $TargetDir -WindowStyle Hidden
+  Start-Sleep -Seconds 2
+  Write-Log "Hub daemon launch command dispatched. Sync complete!"
+}
