@@ -14,7 +14,7 @@
     <div class="fx-aurora"></div>
     <div class="fx-flash"></div>
   </div>
-  <div class="pill-body" id="pillBar" title="按住拖拽位置 · 单击切换最近摘要 · 右键菜单">
+  <div class="pill-body" id="pillBar" title="按住拖拽位置 · 点周期切今日/24h/30天 · 单击看最近摘要 · 右键菜单">
     <div class="pill-brand">
       <span class="brand-ring" aria-hidden="true"></span>
       <span id="brandMark"></span>
@@ -22,13 +22,14 @@
     </div>
 
     <div class="slot-idle" id="slotIdle">
-      <span class="pm-item" title="总调用次数"><span class="pm-val mono num" id="mCalls">0</span><span class="pm-lbl">次</span></span>
+      <button class="pm-range" id="mRange" type="button" title="点击切换统计周期：今日 / 24h / 30天 / 本次">今日</button>
+      <span class="pm-item" title="调用次数"><span class="pm-val mono num" id="mCalls">0</span><span class="pm-lbl">次</span></span>
       <i class="pm-sep"></i>
       <span class="pm-item pm-rate" id="mRateWrap" title="调用成功率"><span id="mRing"></span><span class="pm-val mono num" id="mRate">100%</span></span>
       <i class="pm-sep"></i>
       <span class="pm-item pm-tok" title="MCP 上下文 Token 估算"><span class="pm-val mono num" id="mTok">0</span><span class="pm-lbl">tok</span></span>
       <i class="pm-sep"></i>
-      <span class="pm-item" title="P50 中位响应延迟"><span class="pm-val mono num" id="mLat">—</span></span>
+      <span class="pm-item" id="mLatWrap" title="响应延迟"><span class="pm-val mono num" id="mLat">—</span></span>
     </div>
 
     <div class="slot-scene" id="slotScene" hidden>

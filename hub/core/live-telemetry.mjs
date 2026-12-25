@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { redactSecrets } from "../security-core.mjs";
 import { resolveEffectiveAuthMode } from "./config-store.mjs";
 import { ALL_TOOL_GROUP_NAMES, TOOL_GROUPS, normalizeToolGroups } from "../tools/tool-groups.mjs";
+import { createMetricsStore } from "./metrics-store.mjs";
 
 export function estimateTextTokens(text) {
   if (!text) return 0;
@@ -67,6 +68,7 @@ export function createLiveTelemetry({
   const MAX_TOOL_STATS = 64;
   let totalCalls = 0;
   let errCount = 0;
+  let totalDurationMs = 0;
   let totalInTokens = 0;
   let totalOutTokens = 0;
   let totalSavedTokens = 0;
@@ -75,8 +77,24 @@ export function createLiveTelemetry({
   let schemaToolCount = 0;
   let activePulse = null;
   let lastSyncFlashMs = 0;
+  const metricsStore = createMetricsStore({ dataDir });
+  if (dataDir) {
+    process.once("beforeExit", () => { try { metricsStore.flush(); } catch {} });
+  }
   const PULSE_SCENES = new Set(["code", "vision", "search", "sync", "think", "ok", "err"]);
   const PULSE_PHASES = new Set(["start", "update", "end", "flash"]);
+
+  function getWindowStats(nowMs = Date.now()) {
+    return metricsStore.getWindows(nowMs, {
+      totalCalls,
+      errCount,
+      inTokens: totalInTokens,
+      outTokens: totalOutTokens,
+      savedTokens: totalSavedTokens,
+      imageCount: totalImages,
+      avgMs: totalCalls > 0 ? Math.round(totalDurationMs / totalCalls) : 0
+    });
+  }
 
   function getActivePulse(now = Date.now()) {
     if (!activePulse) return null;
@@ -375,10 +393,20 @@ export function createLiveTelemetry({
 
     totalCalls += 1;
     if (!isOk) errCount += 1;
+    totalDurationMs += ms;
     totalInTokens += inTok;
     totalOutTokens += outTok;
     totalSavedTokens += savedTok;
     totalImages += imgs;
+    metricsStore.record({
+      tsMs: Date.now(),
+      ok: isOk,
+      durationMs: ms,
+      inTokens: inTok,
+      outTokens: outTok,
+      savedTokens: savedTok,
+      imageCount: imgs
+    });
     speedRing.push({ ts, tool: toolName, ms, ok: isOk, inTok, outTok, savedTok });
     if (speedRing.length > MAX_SPEED_RING) speedRing.shift();
 
@@ -428,7 +456,8 @@ export function createLiveTelemetry({
       ...item,
       redactedCount,
       speedStats: getSpeedStats(),
-      tokenStats: getTokenStats()
+      tokenStats: getTokenStats(),
+      windowStats: getWindowStats()
     });
   }
 
@@ -458,6 +487,7 @@ export function createLiveTelemetry({
       externalMcp: getCompactExternalMcp(),
       speedStats: getSpeedStats(),
       tokenStats: getTokenStats(),
+      windowStats: getWindowStats(now),
       activePulse: getActivePulse(now)
     };
   }
@@ -556,6 +586,8 @@ export function createLiveTelemetry({
     recordPulse,
     getSpeedStats,
     getTokenStats,
+    getWindowStats,
+    flushMetrics: () => metricsStore.flush(),
     getLiveSnapshot,
     buildHealthMatrix,
     subscribeLive: (fn) => {

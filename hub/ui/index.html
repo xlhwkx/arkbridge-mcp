@@ -23,6 +23,7 @@
 
   <main class="pane-host">
     <div class="tab-pane active" id="pane-overview" role="tabpanel">
+      <div class="range-bar"><span class="range-lbl">统计周期</span><div class="mini-seg" id="rangeTabs"><button class="seg-tab active" type="button" data-range="today">今日</button><button class="seg-tab" type="button" data-range="24h">24h</button><button class="seg-tab" type="button" data-range="30d">30天</button><button class="seg-tab" type="button" data-range="session">本次</button></div></div>
       <section class="card kpi-strip" aria-label="核心指标">
         <div class="kpi-cell"><span class="kpi-lbl">总调用</span><div class="kpi-val-row"><span class="kpi-val num" id="kpiTotal">0</span><span class="kpi-live num" id="kpiActive" hidden>0</span></div></div>
         <div class="kpi-cell kpi-ring-cell"><span id="kpiRing"></span><div class="kpi-ring-txt"><span class="kpi-lbl">成功率</span><span class="kpi-val num" id="kpiRate">100%</span><span class="kpi-sub num" id="kpiErrSub">0 错误</span></div></div>

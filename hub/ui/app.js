@@ -3,8 +3,8 @@
   const $ = (id) => document.getElementById(id), nativeHost = window.chrome?.webview || null;
   const I = window.HubIcons, C = window.HubCharts;
   let STATE = null, expandedCallId = null, es = null, sseState = "connecting", sseBackoff = 1500, sseTimer = null, tickTimer = null;
-  let theme = "dark", activeTab = "overview", feedFilter = "all", logQuery = "", anaTab = "tokens", clearedBeforeMs = 0, flashCallId = null, panelExpanded = true, chartPts = [], tokPts = [], execEcho = null, echoTimer = null;
-  let LIVE = { uptimeSec: 0, inFlight: [], recentActivity: [], tasks: [], runningTasksCount: 0, activeLocks: {}, pauseWrites: false, securityProfile: "power", tunnel: { mode: "none", status: "local", readyConnections: 0 }, externalMcp: [], speedStats: { totalCalls: 0, errCount: 0, lastMs: 0, p50Ms: 0, p95Ms: 0, recentMs: [], toolBreakdown: [], buckets: [] }, tokenStats: { totalTokens: 0, inTokens: 0, outTokens: 0, savedTokens: 0, schemaTokens: 0, schemaToolCount: 0, imageCount: 0, recent: [], topTools: [] } };
+  let theme = "dark", activeTab = "overview", feedFilter = "all", logQuery = "", anaTab = "tokens", metricsRange = "today", clearedBeforeMs = 0, flashCallId = null, panelExpanded = true, chartPts = [], tokPts = [], execEcho = null, echoTimer = null;
+  let LIVE = { uptimeSec: 0, inFlight: [], recentActivity: [], tasks: [], runningTasksCount: 0, activeLocks: {}, pauseWrites: false, securityProfile: "power", tunnel: { mode: "none", status: "local", readyConnections: 0 }, externalMcp: [], speedStats: { totalCalls: 0, errCount: 0, lastMs: 0, p50Ms: 0, p95Ms: 0, recentMs: [], toolBreakdown: [], buckets: [] }, tokenStats: { totalTokens: 0, inTokens: 0, outTokens: 0, savedTokens: 0, schemaTokens: 0, schemaToolCount: 0, imageCount: 0, recent: [], topTools: [] }, windowStats: null };
 
   const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   const fmtMs = (ms) => C.fmtMs(ms), fmtTok = (n) => C.fmtTok(n);
@@ -40,8 +40,8 @@
   }
   function syncNativeStatus() {
     if (!nativeHost) return;
-    const inF = LIVE.inFlight || [], run = (LIVE.tasks || []).filter((t) => t.status === "running"), act = inF.length + run.length;
-    try { nativeHost.postMessage({ type: "setStatus", activeCount: act, tool: inF[0]?.toolName || run[0]?.target || "", totalCalls: Number(LIVE.speedStats?.totalCalls) || 0, state: sseState !== "open" ? "offline" : (act > 0 ? "busy" : "ok") }); } catch {}
+    const inF = LIVE.inFlight || [], run = (LIVE.tasks || []).filter((t) => t.status === "running"), act = inF.length + run.length, w = LIVE.windowStats?.[metricsRange];
+    try { nativeHost.postMessage({ type: "setStatus", activeCount: act, tool: inF[0]?.toolName || run[0]?.target || "", totalCalls: Number(w ? w.totalCalls : LIVE.speedStats?.totalCalls) || 0, state: sseState !== "open" ? "offline" : (act > 0 ? "busy" : "ok") }); } catch {}
   }
 
   function switchTab(tab) {
@@ -113,22 +113,23 @@
   }
 
   function renderOverviewCharts() {
-    const s = LIVE.speedStats || {}, tk = LIVE.tokenStats || {};
+    const s = LIVE.speedStats || {}, tk = LIVE.tokenStats || {}, w = LIVE.windowStats?.[metricsRange] || null;
     const recentMs = Array.isArray(s.recentMs) ? s.recentMs : [], recentTok = Array.isArray(tk.recent) ? tk.recent : [];
-    const tot = Number(s.totalCalls) || 0, errN = Number(s.errCount) || 0, okPct = tot > 0 ? Math.max(0, Math.round(((tot - errN) / tot) * 100)) : 100;
+    const tot = Number(w ? w.totalCalls : s.totalCalls) || 0, errN = Number(w ? w.errCount : s.errCount) || 0, okPct = tot > 0 ? Math.max(0, Math.round(((tot - errN) / tot) * 100)) : 100;
     const actN = (LIVE.inFlight || []).length + (LIVE.tasks || []).filter((t) => t.status === "running").length;
     $("kpiTotal").textContent = String(tot); $("kpiActive").hidden = actN === 0; if (actN > 0) $("kpiActive").textContent = `+${actN}`;
     $("kpiRing").innerHTML = C.renderSuccessRing(okPct, errN); $("kpiRate").textContent = `${okPct}%`;
     $("kpiErrSub").textContent = `${errN} 错误`; $("kpiErrSub").classList.toggle("has-err", errN > 0);
     $("logErrDot").hidden = !(errN > 0 && activeTab !== "logs");
 
-    const tokTot = Number(tk.totalTokens) || 0, tokIn = Number(tk.inTokens) || 0, tokOut = Number(tk.outTokens) || 0;
+    const tokTot = Number(w ? w.totalTokens : tk.totalTokens) || 0, tokIn = Number(w ? w.inTokens : tk.inTokens) || 0, tokOut = Number(w ? w.outTokens : tk.outTokens) || 0;
     $("kpiTok").textContent = tokTot > 0 ? `~${fmtTok(tokTot)}` : "0";
     $("kpiTokSub").textContent = `${fmtTok(tokIn)} / ${fmtTok(tokOut)}`;
-    $("kpiP50").textContent = (tot > 0 || recentMs.length) ? fmtMs(s.p50Ms) : "—";
-    $("kpiP95Sub").textContent = (tot > 0 || recentMs.length) ? `P95 ${fmtMs(s.p95Ms)}` : "P95 —";
+    const latMain = metricsRange === "session" ? (recentMs.length ? s.p50Ms : 0) : ((w && w.avgMs > 0) ? w.avgMs : (recentMs.length ? s.p50Ms : 0));
+    $("kpiP50").textContent = (tot > 0 && latMain > 0) ? fmtMs(latMain) : "—";
+    $("kpiP95Sub").textContent = metricsRange === "session" ? ((tot > 0 || recentMs.length) ? `P95 ${fmtMs(s.p95Ms)}` : "P95 —") : (w && w.avgMs > 0 ? "均耗时" : "P95 —");
 
-    const scTok = Number(tk.schemaTokens) || 0, savedTok = Number(tk.savedTokens) || 0, imgs = Number(tk.imageCount) || 0;
+    const scTok = Number(tk.schemaTokens) || 0, savedTok = Number(w ? w.savedTokens : tk.savedTokens) || 0, imgs = Number(w ? w.imageCount : tk.imageCount) || 0;
     $("schemaBadge").hidden = scTok <= 0; if (scTok > 0) $("schemaBadge").textContent = `Schema ~${fmtTok(scTok)} (${tk.schemaToolCount || 0})`;
     $("rtkBadge").hidden = savedTok <= 0; if (savedTok > 0) $("rtkBadge").textContent = `RTK 省 ~${fmtTok(savedTok)}`;
     $("tokLegendNote").textContent = imgs > 0 ? `含 ${imgs} 张图 · MCP 上下文估算` : "本地 MCP 上下文估算";
@@ -208,8 +209,7 @@
         LIVE.inFlight = (LIVE.inFlight || []).filter((x) => x.callId !== d.callId); flashCallId = d.callId || null;
         const inT = Number(d.inTokens) || 0, outT = Number(d.outTokens) || 0;
         LIVE.recentActivity = [{ callId: d.callId, ts: d.ts || evt.ts || new Date().toISOString(), toolName: d.toolName || prev?.toolName || "", argsSummary: d.argsSummary ?? prev?.argsSummary ?? "", ok: d.ok !== false, durationMs: Number(d.durationMs) || 0, errorSummary: d.errorSummary || "", resultSummary: d.resultSummary || "", inTokens: inT, outTokens: outT, savedTokens: Number(d.savedTokens) || 0 }, ...(LIVE.recentActivity || [])].slice(0, 60);
-        if (d.speedStats) LIVE.speedStats = d.speedStats;
-        if (d.tokenStats) LIVE.tokenStats = d.tokenStats;
+        if (d.speedStats) LIVE.speedStats = d.speedStats; if (d.tokenStats) LIVE.tokenStats = d.tokenStats; if (d.windowStats) LIVE.windowStats = d.windowStats;
         if (!LIVE.inFlight.length && !(LIVE.tasks || []).some((t) => t.status === "running")) {
           if (echoTimer) clearTimeout(echoTimer);
           execEcho = { toolName: d.toolName || prev?.toolName || "", ok: d.ok !== false, durationMs: Number(d.durationMs) || 0, totalTokens: inT + outT };
@@ -286,7 +286,8 @@
   $("themeSeg").onclick = (e) => { const b = e.target.closest("[data-theme-val]"); if (b) applyTheme(b.getAttribute("data-theme-val")); };
   $("swAutoOpen").onchange = (e) => updatePolicy({ autoOpenStudio: e.target.checked ? "on-activity" : "off" }, "已保存弹窗设置");
   $("popoutBtn").onclick = async () => { const out = await apiPost("/api/studio/popout", { mode: "app" }); toast(out?.ok ? "已打开右侧抽屉" : (out?.error || "打开失败")); };
-  $("anaTabs").onclick = (e) => { const b = e.target.closest("[data-ana]"); if (!b) return; anaTab = b.getAttribute("data-ana"); document.querySelectorAll("#anaTabs [data-ana]").forEach((el) => el.classList.toggle("active", el.getAttribute("data-ana") === anaTab)); renderOverviewCharts(); };
+  const applyRange = (r, persist = true) => { metricsRange = ["today", "24h", "30d", "session"].includes(r) ? r : "today"; if (persist) { try { localStorage.setItem("hub_metrics_range_v52", metricsRange); } catch {} } document.querySelectorAll("#rangeTabs [data-range]").forEach((el) => el.classList.toggle("active", el.getAttribute("data-range") === metricsRange)); renderOverviewCharts(); syncNativeStatus(); };
+  $("rangeTabs").onclick = (e) => { const b = e.target.closest("[data-range]"); if (b) applyRange(b.getAttribute("data-range")); }; $("anaTabs").onclick = (e) => { const b = e.target.closest("[data-ana]"); if (!b) return; anaTab = b.getAttribute("data-ana"); document.querySelectorAll("#anaTabs [data-ana]").forEach((el) => el.classList.toggle("active", el.getAttribute("data-ana") === anaTab)); renderOverviewCharts(); };
   $("focusCard").onclick = async (e) => { const b = e.target.closest("[data-action]"); if (!b) return; if (b.getAttribute("data-action") === "cancel-task") { const out = await apiPost("/api/tasks/cancel", { id: b.getAttribute("data-id") }); toast(out?.ok ? "任务已终止" : (out?.error || "终止失败")); } else if (b.getAttribute("data-action") === "release-locks") { await apiPost("/api/locks/release", {}); LIVE.activeLocks = {}; renderFocus(); toast("已释放独占锁"); } };
   $("feedList").onclick = (e) => { const r = e.target.closest(".feed-row"); if (r) { const cid = r.getAttribute("data-call-id"); expandedCallId = expandedCallId === cid ? null : cid; renderFeed(); } };
   $("feedFilters").onclick = (e) => { const b = e.target.closest("[data-filter]"); if (!b) return; feedFilter = b.getAttribute("data-filter"); document.querySelectorAll("#feedFilters [data-filter]").forEach((el) => el.classList.toggle("active", el.getAttribute("data-filter") === feedFilter)); renderFeed(); };
@@ -311,8 +312,6 @@
   mountIcons();
   document.addEventListener("visibilitychange", syncTicker);
   window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener?.("change", () => { if (theme === "system") syncNativeTheme(); });
-  try { applyTheme(localStorage.getItem("hub_theme_v47") || "dark"); } catch { applyTheme("dark"); }
-  Promise.all([fetchState(), fetchLive()]).then(connectSse);
-  setInterval(fetchLive, 60000);
-  setInterval(() => { if ((LIVE.recentActivity || []).length) renderFeed(); }, 10000);
+  try { applyTheme(localStorage.getItem("hub_theme_v47") || "dark"); } catch { applyTheme("dark"); } try { applyRange(localStorage.getItem("hub_metrics_range_v52") || "today", false); } catch { applyRange("today", false); }
+  window.addEventListener("storage", (e) => { if (e.key === "hub_metrics_range_v52") applyRange(e.newValue || "today", false); }); Promise.all([fetchState(), fetchLive()]).then(connectSse); setInterval(fetchLive, 60000); setInterval(() => { if ((LIVE.recentActivity || []).length) renderFeed(); }, 10000);
 })();

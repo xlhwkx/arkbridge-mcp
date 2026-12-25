@@ -8,11 +8,16 @@
   let execEcho = null, echoTimer = null;
   let flashPulse = null, flashTimer = null;
   let lastActivity = null;
+  const RANGES = ["today", "24h", "30d", "session"];
+  const RANGE_LABELS = { today: "今日", "24h": "24h", "30d": "30天", session: "本次" };
+  let metricsRange = "today";
+  try { const savedRange = localStorage.getItem("hub_metrics_range_v52"); if (RANGES.includes(savedRange)) metricsRange = savedRange; } catch {}
   let LIVE = {
     inFlight: [], tasks: [], recentActivity: [], activePulse: null,
     tunnel: { status: "local", readyConnections: 0 },
     speedStats: { totalCalls: 0, errCount: 0, lastMs: 0, p50Ms: 0, p95Ms: 0, recentMs: [] },
-    tokenStats: { totalTokens: 0, inTokens: 0, outTokens: 0, savedTokens: 0, schemaTokens: 0, schemaToolCount: 0 }
+    tokenStats: { totalTokens: 0, inTokens: 0, outTokens: 0, savedTokens: 0, schemaTokens: 0, schemaToolCount: 0 },
+    windowStats: null
   };
 
   const fmtMs = (ms) => C.fmtMs(ms), fmtTok = (n) => C.fmtTok(n);
@@ -107,11 +112,12 @@
 
   function render() {
     const s = LIVE.speedStats || {}, tk = LIVE.tokenStats || {};
+    const w = LIVE.windowStats && LIVE.windowStats[metricsRange] ? LIVE.windowStats[metricsRange] : null;
     const inF = LIVE.inFlight || [], run = (LIVE.tasks || []).filter((t) => t.status === "running");
     const mcpActive = inF.length > 0 || run.length > 0;
     const now = Date.now();
     if (activePulse && activePulse.expiresAt && now >= activePulse.expiresAt) activePulse = null;
-    const tot = Number(s.totalCalls) || 0, errN = Number(s.errCount) || 0;
+    const tot = Number(w ? w.totalCalls : s.totalCalls) || 0, errN = Number(w ? w.errCount : s.errCount) || 0;
     const okPct = tot > 0 ? Math.max(0, Math.round(((tot - errN) / tot) * 100)) : 100;
 
     // Tunnel dot
@@ -119,14 +125,18 @@
     $("tunDot").className = "tun-dot " + tst;
     $("tunDot").title = sseState !== "open" ? `实时流: ${sseState}` : (tun.status === "online" ? `隧道在线 (${tun.readyConnections || 0})` : "本地模式");
 
-    // Idle metrics
+    // Idle metrics (window-aware)
+    const rangeBtn = $("mRange");
+    if (rangeBtn) rangeBtn.textContent = RANGE_LABELS[metricsRange] || "今日";
     $("mCalls").textContent = String(tot);
     $("mRing").innerHTML = renderMiniRing(okPct, errN);
     $("mRate").textContent = `${okPct}%`;
     $("mRateWrap").className = "pm-item pm-rate" + (errN > 0 ? (okPct < 85 ? " is-bad" : " has-err") : "");
-    const tokTot = Number(tk.totalTokens) || 0;
+    const tokTot = Number(w ? w.totalTokens : tk.totalTokens) || 0;
     $("mTok").textContent = tokTot > 0 ? `~${fmtTok(tokTot)}` : "0";
-    $("mLat").textContent = (tot > 0 || (s.recentMs || []).length) ? fmtMs(s.p50Ms) : "—";
+    const latMs = metricsRange === "session" ? ((s.recentMs || []).length ? s.p50Ms : 0) : ((w && w.avgMs > 0) ? w.avgMs : ((s.recentMs || []).length ? s.p50Ms : 0));
+    $("mLat").textContent = (tot > 0 && latMs > 0) ? fmtMs(latMs) : "—";
+    if ($("mLatWrap")) $("mLatWrap").title = metricsRange === "session" ? "本次 P50 中位响应延迟" : `${RANGE_LABELS[metricsRange] || "今日"}平均响应延迟`;
 
     // Compute fixed-pill scene priority: inFlight/task > activePulse > execEcho > flashPulse > summary > idle
     let scene = "idle";
@@ -237,6 +247,7 @@
         LIVE.inFlight = (LIVE.inFlight || []).filter((x) => x.callId !== d.callId);
         if (d.speedStats) LIVE.speedStats = d.speedStats;
         if (d.tokenStats) LIVE.tokenStats = d.tokenStats;
+        if (d.windowStats) LIVE.windowStats = d.windowStats;
         const inTok = Number(d.inTokens) || 0, outTok = Number(d.outTokens) || 0;
         lastActivity = { toolName: d.toolName || prev?.toolName || "", ok: d.ok !== false, durationMs: Number(d.durationMs) || 0, inTokens: inTok, outTokens: outTok };
         if (!LIVE.inFlight.length && !(LIVE.tasks || []).some((t) => t.status === "running")) {
@@ -290,7 +301,21 @@
     } catch { sseState = "offline"; render(); }
   }
 
-  // Click (toggle summary) vs Drag (>4px) on the fixed pill
+  // Click (toggle summary) vs Drag (>4px) on the fixed pill; range badge cycles today -> 24h -> 30d -> session
+  const cycleRange = (e) => {
+    if (e) e.stopPropagation();
+    metricsRange = RANGES[(RANGES.indexOf(metricsRange) + 1) % RANGES.length];
+    try { localStorage.setItem("hub_metrics_range_v52", metricsRange); } catch {}
+    render();
+  };
+  if ($("mRange")) {
+    $("mRange").addEventListener("mousedown", (e) => e.stopPropagation());
+    $("mRange").addEventListener("mouseup", (e) => e.stopPropagation());
+    $("mRange").addEventListener("click", cycleRange);
+  }
+  window.addEventListener("storage", (e) => {
+    if (e.key === "hub_metrics_range_v52" && RANGES.includes(e.newValue)) { metricsRange = e.newValue; render(); }
+  });
   let dragStart = null, didDrag = false;
   $("pillBar").addEventListener("mousedown", (e) => {
     if (e.button !== 0) return;

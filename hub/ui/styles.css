@@ -102,6 +102,7 @@ body { font-family: var(--font); font-size: 12.5px; line-height: 1.4; background
 .head-badges { display: inline-flex; align-items: center; gap: 5px; }
 .tok-badge { font-size: 10px; padding: 2px 7px; border-radius: 99px; background: var(--pill); color: var(--fg-2); border: 1px solid var(--line); white-space: nowrap; }
 .tok-badge.is-save { background: var(--green-soft); color: var(--green); border-color: rgba(52, 211, 153, 0.28); font-weight: 600; }
+.range-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 2px; } .range-lbl { font-size: 11px; font-weight: 600; color: var(--muted); }
 .kpi-strip { flex: 0 0 auto; display: grid; grid-template-columns: 0.78fr 1.24fr 1.06fr 0.92fr; }
 .kpi-cell { padding: 9px 8px; display: flex; flex-direction: column; justify-content: center; gap: 2px; min-width: 0; }
 .kpi-cell + .kpi-cell { border-left: 1px solid var(--line-2); }

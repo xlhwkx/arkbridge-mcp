@@ -10,6 +10,7 @@ import { WEB_FETCH_SCHEMA } from "../hub/tools/power/helpers.mjs";
 import { TOOL_GROUPS } from "../hub/tools/tool-groups.mjs";
 import { evaluateToolPolicy } from "../hub/core/security/policy-engine.mjs";
 import { parseWindowsSystemProxyOutput } from "../hub/tools/core-fs-git-tools.mjs";
+import { createMetricsStore } from "../hub/core/metrics-store.mjs";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
@@ -225,4 +226,59 @@ test("Ops hardening: parseWindowsSystemProxyOutput & sync-to-runtime Dynamic Isl
   const syncScript = fs.readFileSync(path.join(REPO_ROOT, "scripts", "sync-to-runtime.ps1"), "utf8");
   assert.match(syncScript, /hub-panel\.exe/);
   assert.match(syncScript, /Starting Hub Dynamic Island UI/);
+});
+
+test("Persistent multi-window telemetry: today / 24h / 30d / session rollup, disk persistence & audit backfill", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-metrics-"));
+  try {
+    const now = new Date(2026, 11, 25, 14, 30, 0).getTime();
+    const hourMs = 3600 * 1000;
+    const dayMs = 24 * hourMs;
+
+    // Seed audit.jsonl with 1 call from 2 days ago to verify first-boot backfill
+    fs.writeFileSync(
+      path.join(tmpDir, "audit.jsonl"),
+      JSON.stringify({ ts: new Date(now - 2 * dayMs).toISOString(), tool: "read_file", ok: true, durationMs: 40 }) + "\n",
+      "utf8"
+    );
+
+    const store1 = createMetricsStore({ dataDir: tmpDir, flushDebounceMs: 100 });
+    // Today (14:30 & 09:00)
+    store1.record({ tsMs: now, ok: true, durationMs: 100, inTokens: 100, outTokens: 300, savedTokens: 50 });
+    store1.record({ tsMs: now - 5 * hourMs, ok: false, durationMs: 200, inTokens: 50, outTokens: 50 });
+    // Yesterday within 24h (20 hours ago -> Dec 24 18:30)
+    store1.record({ tsMs: now - 20 * hourMs, ok: true, durationMs: 300, inTokens: 200, outTokens: 400 });
+    // 10 days ago (inside 30d, outside 24h)
+    store1.record({ tsMs: now - 10 * dayMs, ok: true, durationMs: 500, inTokens: 1000, outTokens: 2000 });
+    // 40 days ago (should be pruned)
+    store1.record({ tsMs: now - 40 * dayMs, ok: true, durationMs: 999, inTokens: 9999, outTokens: 9999 });
+    store1.prune(now);
+    assert.equal(store1.flush(), true);
+
+    // Reload from disk (simulating daemon restart)
+    const store2 = createMetricsStore({ dataDir: tmpDir });
+    const w = store2.getWindows(now, { totalCalls: 1, errCount: 0, inTokens: 10, outTokens: 20, savedTokens: 0, imageCount: 0, avgMs: 15 });
+
+    assert.equal(w.today.totalCalls, 2);
+    assert.equal(w.today.errCount, 1);
+    assert.equal(w.today.okPct, 50);
+    assert.equal(w.today.totalTokens, 500);
+
+    assert.equal(w["24h"].totalCalls, 3);
+    assert.equal(w["24h"].totalTokens, 1100);
+
+    // 30d includes today(2) + 20h ago(1) + 10d ago(1) + audit backfill 2d ago(1) = 5; excludes 40d ago
+    assert.equal(w["30d"].totalCalls, 5);
+    assert.equal(w["30d"].totalTokens, 4100);
+
+    assert.equal(w.session.totalCalls, 1);
+    assert.equal(w.session.totalTokens, 30);
+
+    const islandHtml = fs.readFileSync(path.join(REPO_ROOT, "hub", "ui", "island.html"), "utf8");
+    const indexHtml = fs.readFileSync(path.join(REPO_ROOT, "hub", "ui", "index.html"), "utf8");
+    assert.match(islandHtml, /id="mRange"/);
+    assert.match(indexHtml, /id="rangeTabs"/);
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  }
 });
