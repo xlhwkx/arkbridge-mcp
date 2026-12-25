@@ -3,6 +3,10 @@ import { registerCodeModeTool } from "./power/code-mode.mjs";
 import { registerAstAndGraphTools } from "./power/ast-and-graph.mjs";
 import { registerDocAndDataTools } from "./power/doc-and-data.mjs";
 import { registerWebFetchTool } from "./power/web-fetch.mjs";
+import { registerMetaRouterTool } from "./power/meta-router.mjs";
+import { registerEverythingSearchTool } from "./power/everything-search.mjs";
+import { registerRepoPackTool } from "./power/repo-pack.mjs";
+import { registerMediaAndArtifactTools } from "./power/media-and-artifacts.mjs";
 
 export function registerPowerTools(server, ctx) {
   const {
@@ -21,7 +25,9 @@ export function registerPowerTools(server, ctx) {
     execFileAsync,
     checkpointStore,
     invokeInternalTool,
-    getRegisteredToolNames
+    getRegisteredToolNames,
+    getToolCatalog,
+    resolveRipgrepPath
   } = ctx;
 
   const redact = typeof redactText === "function" ? redactText : (s) => s;
@@ -44,11 +50,17 @@ export function registerPowerTools(server, ctx) {
     execFileAsync,
     checkpointStore,
     invokeInternalTool,
-    getRegisteredToolNames
+    getRegisteredToolNames,
+    getToolCatalog,
+    resolveRipgrepPath
   };
 
   registerCodeModeTool(server, deps);
   registerAstAndGraphTools(server, deps);
   registerDocAndDataTools(server, deps);
   registerWebFetchTool(server, deps);
+  registerMetaRouterTool(server, deps);
+  registerEverythingSearchTool(server, deps);
+  registerRepoPackTool(server, deps);
+  registerMediaAndArtifactTools(server, deps);
 }

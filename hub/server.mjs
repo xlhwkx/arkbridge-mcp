@@ -24,7 +24,7 @@ import {
 } from "./security-core.mjs";
 import { createOAuth2Manager } from "./oauth2.mjs";
 import { startAdminConsole } from "./admin-console.mjs";
-import { ALL_TOOL_GROUP_NAMES, normalizeToolGroups, isToolEnabledForGroups, getToolGroup } from "./tools/tool-groups.mjs";
+import { ALL_TOOL_GROUP_NAMES, PROGRESSIVE_CORE_TOOLS, normalizeToolGroups, isToolEnabledForGroups, getToolGroup } from "./tools/tool-groups.mjs";
 import { registerCoreFsGitTools, readTailLinesSafe } from "./tools/core-fs-git-tools.mjs";
 import { registerDesktopTools } from "./tools/desktop-tools.mjs";
 import { registerBrowserTools } from "./tools/browser-tools.mjs";
@@ -49,7 +49,7 @@ import { createTaskEngine, createLiveTelemetry, isPidAlive, estimateTextTokens, 
 import { createTunnelSupervisor } from "./core/tunnel-supervisor.mjs";
 
 const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
-let HUB_VERSION = "5.2.0";
+let HUB_VERSION = "5.3.0";
 try {
   const pkgJson = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8").replace(/^\uFEFF/, ""));
   if (pkgJson?.version) HUB_VERSION = String(pkgJson.version);
@@ -393,6 +393,7 @@ const READ_ONLY_ANNOTATION_TOOLS = new Set([
   "system_inspect", "list_antigravity_conversations", "read_conversation_transcript",
   "get_task_status", "list_tasks",
   "desktop_list_windows", "desktop_get_window_state", "desktop_get_desktop_state",
+  "everything_search", "repo_pack", "media_transcribe",
   "local_skills", "read_document", "data_query", "code_graph", "doc_search"
 ]);
 const NON_DESTRUCTIVE_MIXED_TOOLS = new Set([
@@ -511,9 +512,22 @@ function createMcpServer(requestContext = {}) {
   );
   const _origRegisterTool = server.tool.bind(server);
   const registeredToolNames = [];
+  const toolCatalog = [];
   server.tool = (name, ...rest) => {
     if (!isToolAllowedForRequest(name)) return;
     registeredToolNames.push(name);
+    const desc = typeof rest[0] === "string" ? rest[0] : "";
+    const schemaObj = (rest[1] && typeof rest[1] === "object" && !Array.isArray(rest[1]) && typeof rest[1] !== "function")
+      ? rest[1]
+      : ((rest[0] && typeof rest[0] === "object" && typeof rest[0] !== "function") ? rest[0] : null);
+    const params = schemaObj ? Object.keys(schemaObj) : [];
+    const paramDetails = schemaObj
+      ? Object.entries(schemaObj).map(([k, v]) => ({
+        name: k,
+        description: typeof v?.description === "string" ? v.description : (typeof v?._def?.description === "string" ? v._def.description : "")
+      }))
+      : [];
+    toolCatalog.push({ name, group: getToolGroup(name) || "other", description: desc, params, paramDetails });
     return _origRegisterTool(name, ...rest);
   };
 
@@ -599,6 +613,7 @@ function createMcpServer(requestContext = {}) {
     localMemorySafe,
     memorySync,
     getRegisteredToolNames: () => [...registeredToolNames],
+    getToolCatalog: () => [...toolCatalog],
     invokeInternalTool: async (name, args, extra) => {
       const h = server.server?._requestHandlers?.get("tools/call");
       if (typeof h !== "function") throw new Error("Internal tools/call handler unavailable");
@@ -625,7 +640,8 @@ function createMcpServer(requestContext = {}) {
   const origList = handlers.get("tools/list");
   if (typeof origList === "function") {
     handlers.set("tools/list", async (request, extra) => {
-      const cacheKey = `${configStore.getPolicyEpoch()}|${groupsKey}|${explicitToolsKey}|${getExtToolsSignature()}`;
+      const exposureMode = String(requestPolicyOverrides.exposureMode || config.exposureMode || "full").trim().toLowerCase() === "progressive" ? "progressive" : "full";
+      const cacheKey = `${configStore.getPolicyEpoch()}|${groupsKey}|${explicitToolsKey}|${exposureMode}|${getExtToolsSignature()}`;
       const cached = toolsListCache.get(cacheKey);
       if (cached) {
         toolsListCache.delete(cacheKey);
@@ -636,7 +652,11 @@ function createMcpServer(requestContext = {}) {
         } catch {}
         return cached;
       }
-      const res = await origList(request, extra);
+      const rawRes = await origList(request, extra);
+      const filteredTools = exposureMode === "progressive"
+        ? (rawRes?.tools || []).filter((t) => PROGRESSIVE_CORE_TOOLS.has(t?.name))
+        : (rawRes?.tools || []);
+      const res = exposureMode === "progressive" ? { ...rawRes, tools: filteredTools } : rawRes;
       for (const t of res?.tools || []) {
         if (t?.inputSchema && typeof t.inputSchema === "object") delete t.inputSchema.$schema;
         if (t?.name && !t.annotations) {
@@ -964,7 +984,19 @@ const httpServer = http.createServer(async (req, res) => {
     return;
   }
 
-  res.writeHead(405, { "Content-Type": "application/json" });
+  if (req.method === "HEAD") {
+    res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end();
+    return;
+  }
+
+  if (req.method === "DELETE") {
+    res.writeHead(204, { "Cache-Control": "no-store" });
+    res.end();
+    return;
+  }
+
+  res.writeHead(405, { "Content-Type": "application/json", "Allow": "POST, HEAD, DELETE, OPTIONS" });
   res.end(JSON.stringify({ error: "Method Not Allowed (stateless Streamable HTTP MCP)" }));
 });
 

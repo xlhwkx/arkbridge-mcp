@@ -19,7 +19,11 @@ export const TOOL_GROUPS = {
     "data_query",
     "code_graph",
     "web_fetch",
-    "doc_search"
+    "doc_search",
+    "everything_search",
+    "repo_pack",
+    "media_transcribe",
+    "render_artifact"
   ],
   git: [
     "git_inspect",
@@ -73,9 +77,28 @@ export const TOOL_GROUPS = {
   ],
   mcp_hub: [
     "mcp_hub",
-    "local_skills"
+    "local_skills",
+    "tool_router"
   ]
 };
+
+export const PROGRESSIVE_CORE_TOOLS = new Set([
+  "tool_router",
+  "code_mode",
+  "read_file",
+  "edit_file",
+  "write_file",
+  "grep_search",
+  "find_files",
+  "everything_search",
+  "repo_pack",
+  "run_shell",
+  "run_checks",
+  "git_inspect",
+  "git_action",
+  "local_memory",
+  "mcp_hub"
+]);
 
 export const ALL_TOOL_GROUP_NAMES = Object.keys(TOOL_GROUPS);
 

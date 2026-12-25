@@ -1,7 +1,7 @@
 {
   "name": "gemini-local-master-hub",
   "displayName": "Gemini Local Master Hub",
-  "version": "5.2.0",
+  "version": "5.3.0",
   "description": "Private self-hosted Windows Streamable HTTP & stdio MCP hub (60 tools, 8 groups) for Gemini Web & cloud AI: single-process Cloudflare tunnel supervisor, precompiled .NET 10 Win32 worker with FlaUI UIA3 control tree, Skydive click-through overlay & Double-Esc emergency stop, ROI OCR & 8x8 frame cache, warm PowerShell/Python pools, RTK output compactor, QuickJS WASM code_mode, ast_grep, code_graph, sqlite-vec hybrid doc_search, MarkItDown+OCR read_document, DuckDB data_query, Crawl4AI web_fetch, external MCP catalog bridge, local_skills, OAuth 2.1+PIN, Secret Shield & native Windows Dynamic Island / telemetry drawer.",
   "logo": "assets/logo.svg",
   "homepage": "https://github.com/xlhwkx/gemini-local-master-hub",

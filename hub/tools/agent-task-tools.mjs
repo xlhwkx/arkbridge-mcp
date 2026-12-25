@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { sanitizeChildEnv } from "../security-core.mjs";
+import { rememberSemanticMemory, recallSemanticMemory, forgetSemanticMemory, statsSemanticMemory } from "../lib/semantic-memory.mjs";
 
 const LIST_CONVERSATIONS_SCHEMA = {
   limit: z.number().int().min(1).max(50).optional().default(20)
@@ -68,9 +69,14 @@ const CANCEL_TASK_SCHEMA = {
 };
 
 const LOCAL_MEMORY_SCHEMA = {
-  action: z.enum(["read", "search", "append"]).default("read"),
+  action: z.enum(["read", "search", "append", "remember", "recall", "forget", "stats"]).default("read"),
   query: z.string().optional(),
-  entry: z.string().optional().describe("Concise note (<=10 lines) for append"),
+  entry: z.string().optional().describe("Concise note (<=10 lines) for append or remember"),
+  id: z.string().optional().describe("Memory ID for remember (upsert) or forget"),
+  scope: z.string().optional().describe("Project or topic scope for remember/recall (default 'global')"),
+  category: z.string().optional().describe("Category tag such as 'fact', 'decision', 'pattern'"),
+  tags: z.array(z.string()).optional().describe("Optional tags for semantic memory"),
+  limit: z.number().int().min(1).max(50).optional().default(10),
   maxChars: z.number().int().min(1000).max(48000).optional().default(12000),
   tailLines: z.number().int().min(0).max(500).optional().default(0)
 };
@@ -129,7 +135,8 @@ export function registerAgentTaskTools(server, ctx) {
     hasRestrictedClientRoots,
     getEffectiveDefaultWorkspace,
     localMemorySafe,
-    memorySync
+    memorySync,
+    DATA_DIR
   } = ctx;
   const config = new Proxy({}, { get: (_, prop) => getConfig()?.[prop] });
   const resolveDefaultWs = () => (typeof getEffectiveDefaultWorkspace === "function" ? getEffectiveDefaultWorkspace() : DEFAULT_WORKSPACE);
@@ -688,11 +695,26 @@ export function registerAgentTaskTools(server, ctx) {
 
   server.tool(
     "local_memory",
-    "Read, search, or append shared project memory (MEMORY.md + MEMORY.gemini.md).",
+    "Read, search, or append shared project memory (MEMORY.md) OR store/recall/forget semantic SQLite WAL+FTS5+sqlite-vec memories across sessions.",
     LOCAL_MEMORY_SCHEMA,
-    async ({ action, query, entry, maxChars, tailLines }) => {
-      audit("local_memory", { action, query: query?.slice(0, 80), entryLen: entry?.length || 0, maxChars, tailLines });
+    async ({ action, query, entry, id, scope, category, tags, limit, maxChars, tailLines }) => {
+      audit("local_memory", { action, query: query?.slice(0, 80), entryLen: entry?.length || 0, scope, category, limit });
       try {
+        if (action === "remember" || action === "recall" || action === "forget" || action === "stats") {
+          const memDataDir = DATA_DIR || path.dirname(getMemoryPaths().memoryPath);
+          let out;
+          if (action === "remember") {
+            out = rememberSemanticMemory({ dataDir: memDataDir, content: entry || query, scope, category, tags, author: requestClientId, id });
+            memorySync.markMemoryWrittenBy(requestClientId);
+          } else if (action === "recall") {
+            out = recallSemanticMemory({ dataDir: memDataDir, query, scope, category, limit });
+          } else if (action === "forget") {
+            out = forgetSemanticMemory({ dataDir: memDataDir, id });
+          } else {
+            out = statsSemanticMemory({ dataDir: memDataDir });
+          }
+          return { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] };
+        }
         const { memoryPath, sidecarPath, handoffPath } = getMemoryPaths();
         if (typeof hasRestrictedClientRoots === "function" && hasRestrictedClientRoots()) {
           resolvePathSafe(memoryPath);

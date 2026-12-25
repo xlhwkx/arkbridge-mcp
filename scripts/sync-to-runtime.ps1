@@ -15,6 +15,7 @@ param(
   [switch]$CopyBinaries,
   [switch]$InstallDeps,
   [switch]$RestartService,
+  [switch]$RestartTunnel,
   [int]$DelaySec = 0,
   [string]$NodeExe = "",
   [switch]$DryRun
@@ -81,6 +82,10 @@ if ($RestartService -and -not $DryRun) {
       )
     }
     foreach ($p in $procs) {
+      if (-not $RestartTunnel -and $p.Name -eq "cloudflared.exe") {
+        Write-Log "  Keeping active tunnel PID=$($p.ProcessId) (cloudflared.exe) alive for zero-downtime hot swap (pass -RestartTunnel to recycle)."
+        continue
+      }
       Write-Log "  Stopping PID=$($p.ProcessId) ($($p.Name))"
       try { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue } catch {}
     }

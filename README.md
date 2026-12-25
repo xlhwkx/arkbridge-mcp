@@ -8,7 +8,7 @@
 
 *同时原生兼容 Meta Muse、Today、Manus Cue、Claude、ChatGPT、Open WebUI 等常见云端 AI，一台电脑一套服务全打通*
 
-*支持 Windows / macOS / Linux · 内置 60 个本地工具（8 大功能组按需开关）· .NET 10 Win32/FlaUI UIA3 桌面引擎 + Skydive 穿透标注 & 双击 Esc 急停 · QuickJS WASM 沙箱 & sqlite-vec 混合检索 · 原生灵动岛 / 侧边遥测面板 · 免费永久公网直连*
+*支持 Windows / macOS / Linux · 内置 65 个本地工具（8 大功能组 + 渐进式披露 `tool_router`）· .NET 10 Win32/FlaUI UIA3 桌面引擎 + Skydive 穿透标注 & 双击 Esc 急停 · QuickJS WASM 沙箱 & SQLite WAL + FTS5 + sqlite-vec 语义记忆 · `everything_search` / `repo_pack` / `media_transcribe` / `render_artifact` · 原生灵动岛（今日 / 24h / 30天持久化遥测）· 免费永久公网直连*
 
 <p>
   <a href="https://wool.softsky.site/?sort=new"><img src="https://img.shields.io/badge/SoftSky%20%E5%85%A8%E7%90%83%E7%BE%8A%E6%AF%9B%E7%BD%91-19200%2B%20%E5%85%8D%E8%B4%B9%20AI%2F%E4%BA%91%E8%B5%84%E6%BA%90-ff6b00?style=flat-square&logo=cloudflare&logoColor=white" alt="SoftSky 全球 AI & 云全免费资源雷达" /></a>
@@ -61,7 +61,7 @@
 
 平时用网页版或桌面版 **Gemini**，它只能隔着屏幕给你贴代码、出主意——碰不到你硬盘里的项目、跑不了终端和脚本、看不到网页报错、点不了桌面软件，也没法指挥你电脑里装的其他 AI 工具。
 
-**Gemini Local Master Hub（v5.1.0）** 原生支持 **Windows**（并兼容 macOS / Linux），装在自己电脑上就能把 **57 个本地工具（8 大功能组）** 安全接进 Gemini，同时提供单进程托管公网隧道、**常驻 PowerShell / Python 热池 + .NET 10 原生 Win32/OCR 引擎**、**Power Tools 高阶套件**（`code_mode` / `ast_grep` / `code_graph` / `doc_search` / `read_document` / `data_query` / `web_fetch` / `local_skills`）以及**原生 WebView2 灵动岛（Dynamic Island）与右侧折叠遥测控制台**：
+**Gemini Local Master Hub（v5.3.0）** 原生支持 **Windows**（并兼容 macOS / Linux），装在自己电脑上就能把 **65 个本地工具（8 大功能组，支持 `exposureMode: "progressive"` 渐进式披露 + `tool_router` 元路由，Token 占用直降 70%+）** 安全接进 Gemini，同时提供单进程托管公网隧道、**常驻 PowerShell / Python 热池 + .NET 10 原生 Win32/OCR/FlaUI UIA3 引擎**、**Power Tools 高阶套件**（`tool_router` / `everything_search` / `repo_pack` / `media_transcribe` / `render_artifact` / `code_mode` / `ast_grep` / `code_graph` / `doc_search` / `read_document` / `data_query` / `web_fetch` / `local_skills`）、**SQLite WAL + FTS5 + `sqlite-vec` 跨会话语义记忆（`local_memory`）**、**一键预设生态**（`dbhub` / `everything` / `omniparser` / `playwright` / `serena` / `context7`）以及**原生 WebView2 灵动岛（今日 / 24h / 30天持久化遥测）与右侧折叠遥测控制台**：
 
 - **像本机编程助手一样写代码、改完不怕翻车**：批量读文件、查代码结构、搜全项目、一次改多个文件；改完自动跑检查，一旦报错**自动恢复原状**，还支持在控制台点一下按钮整批回滚。
 - **一句顶十句，省时间也省对话额度**：支持**多步连跑**（一次指令连做「搜文件 → 读代码 → 改代码 → 跑测试」），减少公网来回等待；自带**不会断线的中文交互终端**（PowerShell / Bash / Python / Node），变量和上下文跨轮保留，彻底告别中文乱码。

@@ -28,6 +28,30 @@
       "command": "npx",
       "args": ["-y", "@upstash/context7-mcp@latest"],
       "keepAlive": false
+    },
+    "dbhub": {
+      "enabled": false,
+      "mode": "catalog",
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "@bytebase/dbhub", "--transport", "stdio"],
+      "keepAlive": false
+    },
+    "everything": {
+      "enabled": false,
+      "mode": "catalog",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": ["mcp-everything-search"],
+      "keepAlive": false
+    },
+    "omniparser": {
+      "enabled": false,
+      "mode": "catalog",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": ["omniparser-mcp"],
+      "keepAlive": false
     }
   }
 }

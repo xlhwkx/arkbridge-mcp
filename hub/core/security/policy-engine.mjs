@@ -55,7 +55,8 @@ const ALWAYS_WRITE_TOOLS = new Set([
   "desktop_drag",
   "desktop_type_text",
   "desktop_hotkey",
-  "desktop_scroll"
+  "desktop_scroll",
+  "render_artifact"
 ]);
 
 const ALWAYS_SHELL_TOOLS = new Set([
@@ -72,7 +73,7 @@ const ALWAYS_SHELL_TOOLS = new Set([
 const MUTATING_FS_ACTIONS = new Set(["mkdir", "move", "copy", "delete", "restore_backup", "restore_checkpoint"]);
 const SPAWNING_MCP_HUB_ACTIONS = new Set(["call", "search", "list_namespaces", "reconnect"]);
 const MUTATING_TERMINAL_ACTIONS = new Set(["start", "send", "interrupt", "close"]);
-const MUTATING_MEMORY_ACTIONS = new Set(["append", "replace_section", "write"]);
+const MUTATING_MEMORY_ACTIONS = new Set(["append", "replace_section", "write", "remember", "forget"]);
 const MUTATING_DEVTOOLS_ACTIONS = new Set([
   "click", "fill", "fill_form", "type_text", "press_key", "drag", "hover",
   "upload_file", "handle_dialog", "navigate_page", "new_page", "close_page", "select_page",
