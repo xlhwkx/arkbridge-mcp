@@ -1,0 +1,625 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Local Master Hub · Mission Control</title>
+<!--__STYLES__-->
+</head>
+<body>
+<div class="app-shell">
+  <!-- ==================== LEFT SIDEBAR ==================== -->
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-name">Local Master Hub</div>
+      <div class="brand-meta">
+        <span class="mono" id="verBadge">v-</span>
+        <span class="sep">·</span>
+        <span class="mono" id="osBadge">win32</span>
+      </div>
+    </div>
+
+    <div class="nav-label" data-i18n="navConsole">工作区</div>
+    <nav class="nav-list" role="tablist" aria-label="Mission Control Navigation">
+      <button class="nav-item active" type="button" role="tab" aria-selected="true" data-tab="live">
+        <span class="nav-main">
+          <span class="nav-key mono">1</span>
+          <span data-i18n="tabLive">实时总览</span>
+        </span>
+        <span class="nav-count num" id="badgeLive">0</span>
+      </button>
+      <button class="nav-item" type="button" role="tab" aria-selected="false" data-tab="health">
+        <span class="nav-main">
+          <span class="nav-key mono">2</span>
+          <span data-i18n="tabHealth">健康与工具</span>
+        </span>
+        <span class="nav-count num" id="badgeHealth">-</span>
+      </button>
+      <button class="nav-item" type="button" role="tab" aria-selected="false" data-tab="security">
+        <span class="nav-main">
+          <span class="nav-key mono">3</span>
+          <span data-i18n="tabSecurity">安全与访问</span>
+        </span>
+      </button>
+      <button class="nav-item" type="button" role="tab" aria-selected="false" data-tab="audit">
+        <span class="nav-main">
+          <span class="nav-key mono">4</span>
+          <span data-i18n="tabAudit">审计与性能</span>
+        </span>
+      </button>
+    </nav>
+
+    <div class="sidebar-footer">
+      <button class="status-row" id="sseReconnectBtn" type="button" title="点击检查或重连实时通道">
+        <span class="status-left">
+          <span class="dot ok" id="sseDot"></span>
+          <span id="sseLabel">实时在线</span>
+        </span>
+        <span class="mono num status-port" id="portBadge">:-</span>
+      </button>
+      <div class="footer-actions">
+        <button class="btn btn-pause" id="quickPauseBtn" type="button">暂停远程写入</button>
+        <button class="btn btn-subtle" id="popoutBtn" type="button" title="以独立桌面小窗打开" data-i18n="popoutBtn">独立小窗</button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ==================== RIGHT WORKSPACE ==================== -->
+  <div class="workspace">
+    <header class="topbar">
+      <div class="topbar-left">
+        <h1 class="page-title" id="topPageTitle">实时总览</h1>
+        <span class="page-meta mono num" id="subtitle">Loading...</span>
+      </div>
+
+      <div class="topbar-center">
+        <!-- Contextual Segmented Control: Tab 2 (Health & Tools) -->
+        <div class="seg-control" id="segHealth" role="tablist" hidden>
+          <button class="seg-btn active" type="button" data-subtab="health:core" data-i18n="segHealthCore">子系统与 8 大工具组</button>
+          <button class="seg-btn" type="button" data-subtab="health:ext" data-i18n="segHealthExt">多智能体与外部 MCP</button>
+        </div>
+
+        <!-- Contextual Segmented Control: Tab 3 (Security & Access) -->
+        <div class="seg-control" id="segSecurity" role="tablist" hidden>
+          <button class="seg-btn active" type="button" data-subtab="security:endpoints" data-i18n="segSecEndpoints">端点与 OAuth</button>
+          <button class="seg-btn" type="button" data-subtab="security:policy" data-i18n="segSecPolicy">安全策略与根目录</button>
+          <button class="seg-btn" type="button" data-subtab="security:permissions" data-i18n="segSecPerms">多端权限中心</button>
+          <button class="seg-btn" type="button" data-subtab="security:checkpoints" data-i18n="segSecCheckpoints">回滚检查点</button>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <span class="uptime-meta num" id="liveUpdatedAt"></span>
+        <button class="btn btn-pill" id="themeBtn" type="button" title="切换主题（跟随系统 / 浅色 / 深色）">跟随系统</button>
+        <button class="btn btn-pill" id="langBtn" type="button" title="Switch Language">中 / EN</button>
+        <button class="btn btn-primary" id="refreshBtn" type="button" title="刷新 (R)" data-i18n="refreshBtn">刷新</button>
+      </div>
+    </header>
+
+    <main class="stage">
+      <!-- ==================== TAB 1: LIVE OVERVIEW ==================== -->
+      <section class="tab-pane active" id="tab-live">
+        <div class="summary-strip" aria-label="核心运行指标">
+          <div class="summary-cell">
+            <div class="summary-top">
+              <span class="summary-label" data-i18n="kpiInFlight">此刻执行中</span>
+              <span class="dot off" id="kpiFlightDot"></span>
+            </div>
+            <div class="summary-val-row">
+              <span class="summary-val num" id="kpiInFlightVal">0</span>
+              <span class="summary-sub" id="kpiInFlightSub">空闲待命中</span>
+            </div>
+          </div>
+          <div class="summary-cell">
+            <div class="summary-top">
+              <span class="summary-label" data-i18n="kpiClients">控制通道</span>
+              <span class="pill-tag off" id="kpiClientsTag">0 活跃</span>
+            </div>
+            <div class="summary-val-row">
+              <span class="summary-val num" id="kpiClientsVal">0</span>
+              <span class="summary-sub" id="kpiClientsSub">多端通道</span>
+            </div>
+          </div>
+          <div class="summary-cell">
+            <div class="summary-top">
+              <span class="summary-label" data-i18n="kpiTasks">派活任务</span>
+              <span class="pill-tag off" id="kpiTasksTag">0 运行中</span>
+            </div>
+            <div class="summary-val-row">
+              <span class="summary-val num" id="kpiTasksVal">0</span>
+              <span class="summary-sub" id="kpiTasksSub">暂无运行任务</span>
+            </div>
+          </div>
+          <div class="summary-cell">
+            <div class="summary-top">
+              <span class="summary-label" data-i18n="kpiHealth">功能就绪度</span>
+              <span class="pill-tag ok" id="kpiHealthTag">-</span>
+            </div>
+            <div class="summary-val-row">
+              <span class="summary-val num" id="kpiHealthVal">-</span>
+              <span class="summary-sub" id="kpiHealthSub">子系统体检中</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="split split-live">
+          <!-- Left 55%: Radar + Recent Activity -->
+          <div class="col-stack">
+            <section class="panel panel-radar">
+              <div class="panel-head">
+                <div class="panel-title-group">
+                  <span class="dot ok" id="radarDot"></span>
+                  <span class="panel-title" data-i18n="radarTitle">实时执行雷达</span>
+                </div>
+                <span class="pill-tag off mono" id="radarProfileTag">-</span>
+              </div>
+              <div class="panel-body pad-sm" id="inFlightBox"></div>
+            </section>
+
+            <section class="panel panel-flex">
+              <div class="panel-head">
+                <div class="panel-title-group">
+                  <span class="panel-title" data-i18n="recentLiveTitle">最近实时动态</span>
+                  <span class="panel-hint" data-i18n="recentLiveHint">按调用方实时追踪</span>
+                </div>
+                <span class="mono num panel-hint" id="recentCountHint">0</span>
+              </div>
+              <div class="panel-body table-scroll">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th data-i18n="thTime">时间</th>
+                      <th data-i18n="thClient">控制方</th>
+                      <th data-i18n="thTool">工具</th>
+                      <th data-i18n="thSummary">动作摘要</th>
+                      <th data-i18n="thStatus">状态</th>
+                      <th class="num-col" data-i18n="thDuration">耗时</th>
+                    </tr>
+                  </thead>
+                  <tbody id="recentActivityBody"></tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+
+          <!-- Right 45%: Channels & Locks / Async Tasks -->
+          <section class="panel">
+            <div class="panel-head">
+              <div class="seg-control seg-compact" id="segLiveRight" role="tablist">
+                <button class="seg-btn active" type="button" data-subtab="liveRight:channels" data-i18n="segLiveChannels">控制通道与锁</button>
+                <button class="seg-btn" type="button" data-subtab="liveRight:tasks" data-i18n="segLiveTasks">异步任务流</button>
+              </div>
+              <div class="panel-actions">
+                <button class="btn btn-danger-subtle" id="releaseAllLocksBtn" type="button" data-i18n="releaseLocksBtn">释放全部锁</button>
+                <button class="btn btn-pill" id="refreshTasksBtn" type="button" hidden data-i18n="refreshTasksBtn">刷新任务</button>
+              </div>
+            </div>
+            <div class="panel-body" id="liveRightChannels">
+              <div class="list-block" id="liveClientsGrid"></div>
+              <div class="section-divider" data-i18n="locksSectionTitle">独占资源锁</div>
+              <div class="list-block" id="liveLocksBox"></div>
+            </div>
+            <div class="panel-body pad-sm" id="liveRightTasks" hidden>
+              <div id="tasksBoardBox"></div>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 2: HEALTH & TOOLS ==================== -->
+      <section class="tab-pane" id="tab-health">
+        <!-- Sub-view A: Subsystems & 8 Tool Groups -->
+        <div class="split split-health-core sub-view active" id="sub-health-core">
+          <section class="panel">
+            <div class="panel-head">
+              <div class="panel-title-group">
+                <span class="panel-title" data-i18n="subsystemsTitle">子系统与依赖体检</span>
+              </div>
+              <button class="btn btn-pill" id="refreshHealthBtn" type="button" data-i18n="recheckBtn">重新体检</button>
+            </div>
+            <div class="panel-body list-block" id="subsystemsGrid"></div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <div class="panel-title-group">
+                <span class="panel-title" data-i18n="toolGroupsMatrixTitle">8 大工具组</span>
+                <span class="panel-hint mono num" id="toolGroupsSummary">-</span>
+              </div>
+              <button class="btn btn-pill" id="resetToolGroupsBtn" type="button" data-i18n="enableAllGroupsBtn">全部开启</button>
+            </div>
+            <div class="panel-body list-block" id="toolGroupsMatrix"></div>
+          </section>
+        </div>
+
+        <!-- Sub-view B: Local Agents & External MCP -->
+        <div class="split split-equal sub-view" id="sub-health-ext">
+          <section class="panel">
+            <div class="panel-head">
+              <div class="panel-title-group">
+                <span class="panel-title" data-i18n="agentsTitle">本机可插拔多智能体</span>
+                <span class="panel-hint" data-i18n="agentsHint">仅开启的 CLI 可被派活</span>
+              </div>
+            </div>
+            <div class="panel-body list-block" id="agentsGrid"></div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <div class="panel-title-group">
+                <span class="panel-title" data-i18n="mcpHubTitle">外部 MCP 聚合</span>
+              </div>
+              <button class="btn btn-pill" id="scanMcpBtn" type="button" data-i18n="scanMcp">扫描本机 IDE</button>
+            </div>
+            <div class="panel-toolbar">
+              <span class="panel-hint" data-i18n="presetLabel">快捷预设：</span>
+              <button class="btn btn-pill btn-xs" type="button" data-action="mcp-preset" data-val="ast-grep">+ ast-grep</button>
+              <button class="btn btn-pill btn-xs" type="button" data-action="mcp-preset" data-val="serena">+ serena</button>
+              <button class="btn btn-pill btn-xs" type="button" data-action="mcp-preset" data-val="context7">+ context7</button>
+            </div>
+            <div class="panel-body list-block" id="mcpHubList"></div>
+          </section>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 3: SECURITY & ACCESS ==================== -->
+      <section class="tab-pane" id="tab-security">
+        <!-- Sub-view 1: Endpoints & OAuth -->
+        <div class="split split-equal sub-view active" id="sub-security-endpoints">
+          <section class="panel">
+            <div class="panel-head">
+              <div class="panel-title-group">
+                <span class="panel-title" data-i18n="endpointsTitle">MCP 接入端点与穿透</span>
+              </div>
+              <span class="pill-tag ok mono" id="tunnelTag">-</span>
+            </div>
+            <div class="panel-body pad-md">
+              <div id="secretPathSection" class="field-group">
+                <div class="field-caption" data-i18n="secretPathCaption">快速直连链接（SecretPath）</div>
+                <div class="code-line">
+                  <span class="mono code-line-text" id="legacyUrl">-</span>
+                  <div class="inline-actions">
+                    <button class="btn btn-pill btn-xs" id="copyLegacyBtn" type="button" data-i18n="copyBtn">复制</button>
+                    <button class="btn btn-danger-subtle btn-xs" id="rotateSecretBtn" type="button" data-i18n="rotateBtn">换锁</button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="oauthUrlSection" class="field-group" hidden>
+                <div class="field-caption" data-i18n="oauthUrlCaption">OAuth 2.1 标准端点</div>
+                <div class="code-line">
+                  <span class="mono code-line-text" id="oauthUrl">-</span>
+                  <button class="btn btn-pill btn-xs" id="copyOauthBtn" type="button" data-i18n="copyBtn">复制</button>
+                </div>
+              </div>
+
+              <div class="field-note" id="inactiveEndpointNote"></div>
+
+              <div class="setting-list">
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-label" data-i18n="authModeLabel">HTTP 鉴权模式</div>
+                    <div class="setting-desc" data-i18n="authModeDesc">SecretPath 直连 / OAuth 2.1 / 双模并行</div>
+                  </div>
+                  <select class="select" id="authModeSel">
+                    <option value="legacy">SecretPath 直连</option>
+                    <option value="oauth2">OAuth 2.1 (PIN)</option>
+                    <option value="dual">Dual 双模并行</option>
+                  </select>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-label" data-i18n="tunnelModeLabel">穿透模式</div>
+                    <div class="setting-desc" data-i18n="tunnelModeDesc">修改后需重启守护进程生效</div>
+                  </div>
+                  <select class="select" id="tunnelModeSel">
+                    <option value="tailscale-funnel">Tailscale Funnel</option>
+                    <option value="cloudflare-quick">Cloudflare Quick</option>
+                    <option value="cloudflare-named">Cloudflare Named</option>
+                    <option value="ngrok">ngrok</option>
+                    <option value="none">Local Only</option>
+                  </select>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-label" data-i18n="autoOpenLabel">桌面自动弹出时机</div>
+                    <div class="setting-desc" data-i18n="autoOpenDesc">每次启动最多自动弹 1 次，不叠开窗口</div>
+                  </div>
+                  <div class="inline-actions">
+                    <span class="pill-tag ok" id="autoOpenTag">-</span>
+                    <select class="select" id="autoOpenSel">
+                      <option value="on-client">首次接入弹 1 次</option>
+                      <option value="on-start">启动时弹 1 次</option>
+                      <option value="off">仅手动打开</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-label" data-i18n="winModeLabel">窗口形态</div>
+                    <div class="setting-desc" data-i18n="winModeDesc">独立小窗使用无地址栏 App 窗口</div>
+                  </div>
+                  <div class="inline-actions">
+                    <select class="select" id="winModeSel">
+                      <option value="app">独立桌面小窗</option>
+                      <option value="browser">默认浏览器</option>
+                    </select>
+                    <button class="btn btn-pill btn-xs" id="testPopoutBtn" type="button" data-i18n="popoutBtn">弹出</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel" id="oauthCard">
+            <div class="panel-head">
+              <div class="panel-title-group">
+                <span class="panel-title" data-i18n="oauthCardTitle">OAuth 2.1 一次性门禁</span>
+              </div>
+              <span class="pill-tag off mono" id="tokenCountTag">OFF</span>
+            </div>
+            <div class="panel-body pad-md">
+              <div id="oauthInactiveBanner" class="empty-box" hidden>
+                <div class="empty-title" data-i18n="oauthOffTitle">OAuth 2.1 当前未启用</div>
+                <div class="empty-sub" data-i18n="oauthOffDesc">当前使用 SecretPath 快速直连模式。需要 PIN 审批时可一键切换。</div>
+                <button class="btn btn-primary" id="switchToOauthBtn" type="button" data-i18n="switchOauthBtn">切换为 OAuth 2.1</button>
+              </div>
+              <div id="oauthActiveBody">
+                <div class="pin-panel">
+                  <div>
+                    <div class="field-caption" data-i18n="pinCaption">一次性授权 PIN</div>
+                    <div class="pin-val mono" id="pinVal">----</div>
+                  </div>
+                  <div class="inline-actions">
+                    <button class="btn btn-pill btn-xs" id="copyPinBtn" type="button" data-i18n="copyBtn">复制</button>
+                    <button class="btn btn-pill btn-xs" id="rotatePinBtn" type="button" data-i18n="rotatePinBtn">换新</button>
+                  </div>
+                </div>
+                <div class="section-subtitle-row">
+                  <span class="field-caption" data-i18n="activeTokensLabel">已签发 Token</span>
+                  <button class="btn btn-danger-subtle btn-xs" id="revokeAllBtn" type="button" data-i18n="revokeAllBtn">吊销全部</button>
+                </div>
+                <div class="list-inset" id="tokenList"></div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <!-- Sub-view 2: Security Policy & Workspace Roots -->
+        <div class="split split-equal sub-view" id="sub-security-policy">
+          <section class="panel">
+            <div class="panel-head">
+              <div class="panel-title-group">
+                <span class="panel-title" data-i18n="secTitle">实时安全策略</span>
+              </div>
+            </div>
+            <div class="panel-body pad-md">
+              <div class="setting-list">
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-label">权限档位 (securityProfile)</div>
+                    <div class="setting-desc">power 全权 / standard 仅改码 / readonly 只读</div>
+                  </div>
+                  <select class="select" id="secProfileSel">
+                    <option value="power">power</option>
+                    <option value="standard">standard</option>
+                    <option value="readonly">readonly</option>
+                  </select>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-label">紧急暂停写入 (423 Locked)</div>
+                    <div class="setting-desc">一键熔断远程写入、改码与命令执行</div>
+                  </div>
+                  <label class="switch warn"><input type="checkbox" id="swPauseWrites"><span class="slider"></span></label>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-label">只读模式</div>
+                    <div class="setting-desc">禁止一切文件写入与桌面操作</div>
+                  </div>
+                  <label class="switch warn"><input type="checkbox" id="swReadOnly"><span class="slider"></span></label>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-label">禁用 Shell / 派活</div>
+                    <div class="setting-desc">阻止 run_shell / run_script / dispatch_agent</div>
+                  </div>
+                  <label class="switch warn"><input type="checkbox" id="swDisableShell"><span class="slider"></span></label>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-label">Secret Shield 自动脱敏</div>
+                    <div class="setting-desc">返回云端前自动遮蔽密钥与 Token</div>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="swSecretShield"><span class="slider"></span></label>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-label">敏感目录红线保护</div>
+                    <div class="setting-desc">拦截 .ssh / .aws / 浏览器密码库等高危目录</div>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="swSensitiveGuard"><span class="slider"></span></label>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <div class="panel-title-group">
+                <span class="panel-title" data-i18n="rootsTitle">授权工作区白名单</span>
+              </div>
+              <label class="inline-switch">
+                <span class="panel-hint" data-i18n="allowAllLabel">允许任意路径</span>
+                <label class="switch warn"><input type="checkbox" id="swAllowAll"><span class="slider"></span></label>
+              </label>
+            </div>
+            <div class="panel-toolbar">
+              <input class="input mono" type="text" id="newRootInput" placeholder="D:\project">
+              <button class="btn btn-pill" id="pickFolderBtn" type="button" data-i18n="pickFolderBtn">选目录</button>
+              <button class="btn btn-primary" id="addRootBtn" type="button" data-i18n="addBtn">添加</button>
+            </div>
+            <div class="panel-body list-block" id="rootsList"></div>
+          </section>
+        </div>
+
+        <!-- Sub-view 3: Multi-Client Permission Center (Master-Detail) -->
+        <div class="split split-master-detail sub-view" id="permissionCenterCard">
+          <!-- Master: Client List + New Client Form -->
+          <section class="panel">
+            <div class="panel-head">
+              <div class="panel-title-group">
+                <span class="panel-title" data-i18n="permCenterTitle">客户端通道</span>
+                <span class="panel-hint mono num" id="permClientCount">0</span>
+              </div>
+              <div class="inline-actions">
+                <button class="btn btn-pill btn-xs" id="toggleNewClientBtn" type="button">+ 新增</button>
+                <button class="btn btn-pill btn-xs" id="refreshClientPermsBtn" type="button" data-i18n="refreshBtn">刷新</button>
+              </div>
+            </div>
+
+            <div class="new-client-drawer" id="newClientDrawer" hidden>
+              <div class="drawer-row">
+                <input class="input mono" type="text" id="newClientIdInput" placeholder="客户端 ID (如 muse)">
+                <select class="select" id="newClientProfileSel">
+                  <option value="standard">standard</option>
+                  <option value="power">power</option>
+                  <option value="readonly">readonly</option>
+                </select>
+              </div>
+              <div class="drawer-row">
+                <input class="input mono" type="text" id="newClientRootsInput" placeholder="专属目录（逗号分隔，空=继承，none=禁全部）">
+              </div>
+              <div class="drawer-actions">
+                <button class="btn btn-primary btn-xs" id="createClientBtn" type="button">创建专属通道</button>
+              </div>
+            </div>
+
+            <div class="secret-notice" id="newClientSecretBanner" hidden>
+              <div class="field-caption">新通道专属链接（仅展示一次）</div>
+              <div class="mono secret-notice-url" id="newClientSecretText"></div>
+              <button class="btn btn-pill btn-xs" id="copyNewClientSecretBtn" type="button">复制专属链接</button>
+            </div>
+
+            <div class="panel-body list-block" id="clientMasterList"></div>
+          </section>
+
+          <!-- Detail: Selected Client Permission Editor -->
+          <section class="panel">
+            <div class="panel-head">
+              <div class="panel-title-group">
+                <span class="panel-title" id="permDetailTitle" data-i18n="permDetailTitle">客户端精细权限</span>
+                <span class="panel-hint" id="permDetailSub">选择左侧客户端进行配置</span>
+              </div>
+            </div>
+            <div class="panel-body pad-md" id="clientPermsBox"></div>
+          </section>
+        </div>
+
+        <!-- Sub-view 4: Edit Checkpoints -->
+        <div class="split split-single sub-view" id="sub-security-checkpoints">
+          <section class="panel">
+            <div class="panel-head">
+              <div class="panel-title-group">
+                <span class="panel-title" data-i18n="checkpointsTitle">改码 Checkpoints（一键回滚）</span>
+                <span class="panel-hint" data-i18n="checkpointsHint">仅在写入或批量编辑文件前自动创建</span>
+              </div>
+              <button class="btn btn-pill" id="refreshCpBtn" type="button" data-i18n="refreshBtn">刷新</button>
+            </div>
+            <div class="panel-body list-block" id="cpList"></div>
+          </section>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 4: AUDIT & METRICS ==================== -->
+      <section class="tab-pane" id="tab-audit">
+        <div class="audit-top-bar">
+          <div class="summary-strip summary-compact" aria-label="审计指标">
+            <div class="summary-cell">
+              <div class="summary-label" data-i18n="auditCallsLabel">统计调用</div>
+              <div class="summary-val num" id="auditTotalCalls">0</div>
+            </div>
+            <div class="summary-cell">
+              <div class="summary-label" data-i18n="auditOkRateLabel">成功率</div>
+              <div class="summary-val num" id="auditOkRate">-</div>
+            </div>
+            <div class="summary-cell">
+              <div class="summary-label" data-i18n="auditErrLabel">错误 / 拦截</div>
+              <div class="summary-val num" id="auditErrCount">0</div>
+            </div>
+            <div class="summary-cell">
+              <div class="summary-label" data-i18n="auditP95Label">最高 P95</div>
+              <div class="summary-val num" id="auditTopP95">-</div>
+            </div>
+          </div>
+
+          <div class="filter-bar">
+            <input class="pill-input mono" type="text" id="auditFilter" placeholder="筛选工具名...">
+            <label class="pill-check">
+              <input type="checkbox" id="auditOnlyErr">
+              <span data-i18n="onlyErrLabel">仅看报错</span>
+            </label>
+            <button class="btn btn-pill" id="refreshMetricsBtn" type="button" data-i18n="refreshBtn">刷新</button>
+          </div>
+        </div>
+
+        <div class="split split-audit">
+          <!-- Left 62%: Audit Table -->
+          <section class="panel">
+            <div class="panel-head">
+              <div class="panel-title-group">
+                <span class="panel-title" data-i18n="auditTitle">工具调用审计日志（已脱敏）</span>
+              </div>
+              <span class="mono num panel-hint" id="auditCountHint">0</span>
+            </div>
+            <div class="panel-body table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Client</th>
+                    <th>Tool</th>
+                    <th>Status</th>
+                    <th class="num-col">Duration</th>
+                    <th>Detail</th>
+                  </tr>
+                </thead>
+                <tbody id="auditBody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- Right 38%: Tool Latency & Error Ranking -->
+          <section class="panel">
+            <div class="panel-head">
+              <div class="panel-title-group">
+                <span class="panel-title" data-i18n="metricsTitle">工具耗时与错误率排行</span>
+              </div>
+              <span class="panel-hint">Avg / P95 / Err%</span>
+            </div>
+            <div class="panel-body list-block" id="metricsBody"></div>
+          </section>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<!-- Quiet Confirmation Dialog -->
+<div class="dialog-backdrop" id="confirmDialog" role="dialog" aria-modal="true" hidden>
+  <div class="dialog-card">
+    <div class="dialog-title" id="confirmTitle">确认操作</div>
+    <div class="dialog-desc" id="confirmMessage"></div>
+    <div class="dialog-actions">
+      <button class="btn btn-pill" id="confirmCancelBtn" type="button">取消</button>
+      <button class="btn btn-danger" id="confirmOkBtn" type="button">确认</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<!--__SCRIPT__-->
+</body>
+</html>

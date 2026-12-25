@@ -1,6 +1,6 @@
 {
   "name": "gemini-local-master-hub",
-  "version": "2.12.0",
+  "version": "3.0.0",
   "license": "AGPL-3.0-only",
   "type": "module",
   "description": "Private self-hosted Windows Streamable HTTP & stdio MCP hub (52 tools, 8 groups) for Gemini Web & local dev automation — with auto-rollback edits, run_pipeline, persistent UTF-8 terminal, ~9ms Win32 desktop worker, Chrome DevTools & Mission Control Studio UI.",
@@ -21,8 +21,10 @@
     "devtools-bridge.mjs",
     "mcp-hub.mjs",
     "doctor.mjs",
+    "core/",
     "lib/",
     "tools/",
+    "ui/",
     "winrt-ocr.ps1",
     "template-match.ps1",
     "win32-desktop.ps1",

@@ -2,8 +2,21 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { formatLocalDate, formatLocalTimestamp, getEditBackupDir, atomicWriteFilePreserveMode, readAndVerifyEditBackup } from "./exec-utils.mjs";
+
+function canonPathCase(p) {
+  const abs = path.resolve(String(p || ""));
+  let real = abs;
+  try {
+    if (fs.existsSync(abs)) {
+      real = (process.platform === "win32" && typeof fs.realpathSync?.native === "function")
+        ? fs.realpathSync.native(abs)
+        : fs.realpathSync(abs);
+    }
+  } catch {}
+  return (process.platform === "win32" || process.platform === "darwin") ? real.toLowerCase() : real;
+}
 
 export function createCheckpointStore({ dataDir, maxCheckpoints = 50 } = {}) {
   const cpDir = path.join(dataDir, "checkpoints");
@@ -80,23 +93,10 @@ export function createCheckpointStore({ dataDir, maxCheckpoints = 50 } = {}) {
     const cp = JSON.parse(fs.readFileSync(cpFile, "utf8"));
     const plan = [];
     const resolvedEntries = [];
-    const isCaseInsens = process.platform === "win32" || process.platform === "darwin";
-    const normCmp = (p) => (isCaseInsens ? p.toLowerCase() : p);
-    const canonPath = (p) => {
-      const abs = path.resolve(p);
-      try {
-        if (!fs.existsSync(abs)) return abs;
-        return (process.platform === "win32" && typeof fs.realpathSync?.native === "function")
-          ? fs.realpathSync.native(abs)
-          : fs.realpathSync(abs);
-      } catch {
-        return abs;
-      }
-    };
     const allowedBackupPrefixes = [getEditBackupDir(), dataDir]
       .filter(Boolean)
       .map((d) => {
-        const c = normCmp(canonPath(d));
+        const c = canonPathCase(d);
         return c.endsWith(path.sep) ? c : c + path.sep;
       });
     for (const f of cp.files || []) {
@@ -107,8 +107,14 @@ export function createCheckpointStore({ dataDir, maxCheckpoints = 50 } = {}) {
       if (!f.backupPath || !fs.existsSync(f.backupPath)) {
         throw new Error(`Backup missing for ${targetPath}; cannot restore checkpoint ${checkpointId}`);
       }
-      const realBak = canonPath(f.backupPath);
-      const normBak = normCmp(realBak);
+      const absBak = path.resolve(f.backupPath);
+      let realBak = absBak;
+      try {
+        realBak = (process.platform === "win32" && typeof fs.realpathSync?.native === "function")
+          ? fs.realpathSync.native(absBak)
+          : fs.realpathSync(absBak);
+      } catch {}
+      const normBak = (process.platform === "win32" || process.platform === "darwin") ? realBak.toLowerCase() : realBak;
       if (!allowedBackupPrefixes.some((pref) => normBak.startsWith(pref))) {
         throw new Error(`Refusing checkpoint restore: backupPath "${f.backupPath}" is outside edit_backups directory.`);
       }
@@ -159,49 +165,67 @@ export function createCheckpointStore({ dataDir, maxCheckpoints = 50 } = {}) {
 }
 
 let lastDesktopNotifyMs = 0;
+let activeNotifyChild = null;
 export function notifyDesktop(title, message, { minIntervalMs = 5000 } = {}) {
   if (process.env.GEMINI_HUB_NO_NOTIFY === "1") return false;
   const now = Date.now();
   if (now - lastDesktopNotifyMs < minIntervalMs) return false;
+  if (activeNotifyChild && activeNotifyChild.exitCode === null && activeNotifyChild.signalCode === null) {
+    return false;
+  }
   lastDesktopNotifyMs = now;
   const safeTitle = String(title || "Gemini Hub").replace(/[\r\n]+/g, " ").slice(0, 80);
   const safeMsg = String(message || "").replace(/[\r\n]+/g, " ").slice(0, 200);
   try {
     if (process.platform === "win32") {
-      // Pass title/message via child env vars to eliminate any PowerShell quote/Unicode-quote injection
+      // Lightweight fire-and-exit WinRT Toast notification (no System.Windows.Forms, no Start-Sleep 4s stall).
+      // Pass title/message strictly via child env vars to prevent any PowerShell quote/injection issues.
       const ps = [
-        "Add-Type -AssemblyName System.Windows.Forms;",
-        "$n = New-Object System.Windows.Forms.NotifyIcon;",
-        "$n.Icon = [System.Drawing.SystemIcons]::Information;",
-        "$n.Visible = $true;",
-        "$n.ShowBalloonTip(4000, [string]$env:HUB_NOTIFY_TITLE, [string]$env:HUB_NOTIFY_MSG, [System.Windows.Forms.ToolTipIcon]::Info);",
-        "Start-Sleep -Seconds 4; $n.Dispose()"
+        "$ErrorActionPreference='SilentlyContinue';",
+        "[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]|Out-Null;",
+        "[Windows.Data.Xml.Dom.XmlDocument,Windows.Data.Xml.Dom.XmlDocument,ContentType=WindowsRuntime]|Out-Null;",
+        "$t=[System.Security.SecurityElement]::Escape([string]$env:HUB_NOTIFY_TITLE);",
+        "$m=[System.Security.SecurityElement]::Escape([string]$env:HUB_NOTIFY_MSG);",
+        "$xml=[Windows.Data.Xml.Dom.XmlDocument]::new();",
+        "$xml.LoadXml(\"<toast><visual><binding template='ToastText02'><text id='1'>$t</text><text id='2'>$m</text></binding></visual></toast>\");",
+        "$toast=[Windows.UI.Notifications.ToastNotification]::new($xml);",
+        "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe').Show($toast)"
       ].join(" ");
       const encoded = Buffer.from(ps, "utf16le").toString("base64");
-      execFile(
+      const child = spawn(
         "powershell.exe",
-        ["-NoProfile", "-WindowStyle", "Hidden", "-EncodedCommand", encoded],
+        ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded],
         {
           windowsHide: true,
-          timeout: 8000,
+          stdio: "ignore",
           env: { ...process.env, HUB_NOTIFY_TITLE: safeTitle, HUB_NOTIFY_MSG: safeMsg }
-        },
-        () => {}
+        }
       );
+      activeNotifyChild = child;
+      const timer = setTimeout(() => {
+        try {
+          if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+        } catch {}
+      }, 2500);
+      if (typeof timer.unref === "function") timer.unref();
+      child.on("exit", () => {
+        clearTimeout(timer);
+        if (activeNotifyChild === child) activeNotifyChild = null;
+      });
+      child.on("error", () => {
+        clearTimeout(timer);
+        if (activeNotifyChild === child) activeNotifyChild = null;
+      });
+      if (typeof child.unref === "function") child.unref();
       return true;
     }
-    if (process.platform === "darwin") {
-      execFile("osascript", ["-e", "on run argv\ndisplay notification (item 1 of argv) with title (item 2 of argv)\nend run", "--", safeMsg, safeTitle], { timeout: 4000 }, () => {});
-      return true;
-    }
-    execFile("notify-send", ["--", safeTitle, safeMsg], { timeout: 4000 }, () => {});
-    return true;
+    return false;
   } catch {
     return false;
   }
 }
 
-// 9. Safe shared local memory bridge (read/search MEMORY.md, guarded append with 100-line overflow to sidecar)
+// Safe shared local memory bridge (read/search MEMORY.md, guarded append with overflow to sidecar + monthly archive rotation)
 function boundMemoryTail(text, { maxChars = 12000, tailLines = 0 } = {}) {
   const raw = String(text || "");
   const totalChars = raw.length;
@@ -231,7 +255,60 @@ function boundMemoryTail(text, { maxChars = 12000, tailLines = 0 } = {}) {
   };
 }
 
-export function localMemorySafe({ action = "read", query = "", entry = "", memoryPath, sidecarPath, handoffPath = "", authorLabel = "", maxMainLines = 100, maxChars = 12000, tailLines = 0 }) {
+function rotateSidecarIfOversized(sidecarPath, { maxSidecarLines = 500, maxSidecarBytes = 128 * 1024, maxMainLines = 100 } = {}) {
+  try {
+    if (!sidecarPath || !fs.existsSync(sidecarPath)) return null;
+    const st = fs.statSync(sidecarPath);
+    const raw = fs.readFileSync(sidecarPath, "utf8");
+    const lines = raw.split(/\r?\n/);
+    if (lines.length <= maxSidecarLines && st.size <= maxSidecarBytes) return null;
+
+    const keepTailCount = Math.max(40, Math.min(Math.floor(maxSidecarLines * 0.4), lines.length - 1));
+    const archiveLines = lines.slice(0, lines.length - keepTailCount);
+    const keptLines = lines.slice(lines.length - keepTailCount);
+    const monthTag = formatLocalDate().slice(0, 7); // YYYY-MM
+    const baseName = path.basename(sidecarPath, path.extname(sidecarPath));
+    const ext = path.extname(sidecarPath) || ".md";
+    const archivePath = path.join(path.dirname(sidecarPath), `${baseName}.${monthTag}.archive${ext}`);
+
+    const archiveChunk = archiveLines.join("\n").trim();
+    if (archiveChunk) {
+      if (!fs.existsSync(archivePath)) {
+        fs.writeFileSync(archivePath, `# ${baseName} Archive (${monthTag})\n\n${archiveChunk}\n`, "utf8");
+      } else {
+        fs.appendFileSync(archivePath, `\n\n<!-- rotated ${new Date().toISOString()} -->\n${archiveChunk}\n`, "utf8");
+      }
+    }
+
+    const rotatedDoc = [
+      `# MEMORY (Gemini Shared Sidecar)`,
+      "",
+      `> Overflow / Gemini-authored notes (main MEMORY.md stays within ${maxMainLines} lines; older entries archived to ${path.basename(archivePath)}).`,
+      "",
+      ...keptLines
+    ].join("\n") + "\n";
+
+    atomicWriteFilePreserveMode(sidecarPath, Buffer.from(rotatedDoc, "utf8"));
+    return archivePath;
+  } catch {
+    return null;
+  }
+}
+
+export function localMemorySafe({
+  action = "read",
+  query = "",
+  entry = "",
+  memoryPath,
+  sidecarPath,
+  handoffPath = "",
+  authorLabel = "",
+  maxMainLines = 100,
+  maxSidecarLines = 500,
+  maxSidecarBytes = 128 * 1024,
+  maxChars = 12000,
+  tailLines = 0
+}) {
   const readIfExists = (p) => (p && fs.existsSync(p) ? fs.readFileSync(p, "utf8") : "");
   const resolvedHandoffPath = handoffPath === null
     ? ""
@@ -321,11 +398,15 @@ export function localMemorySafe({ action = "read", query = "", entry = "", memor
       }
     }
     fs.appendFileSync(targetPath, formatted, "utf8");
+    const rotatedArchivePath = useSidecar
+      ? rotateSidecarIfOversized(targetPath, { maxSidecarLines, maxSidecarBytes, maxMainLines })
+      : null;
     return {
       ok: true,
       action: "append",
       targetPath,
       routedToSidecar: useSidecar,
+      ...(rotatedArchivePath ? { rotatedArchivePath } : {}),
       reason: useSidecar ? `Main MEMORY.md has ${mainLineCount} lines (threshold ${maxMainLines}); safely appended to sidecar.` : "Appended to main MEMORY.md."
     };
   }
@@ -355,7 +436,6 @@ export function pruneHubStorage({ auditLog, auditJsonl = "", tasksDir, trashDir,
     if (nlIdx >= 0 && nlIdx + 1 < slice.length) {
       slice = slice.subarray(nlIdx + 1);
     } else if (startPos > 0) {
-      // Advance past any UTF-8 continuation bytes (10xxxxxx) if no newline exists in window
       let utf8Start = 0;
       while (utf8Start < slice.length && (slice[utf8Start] & 0xc0) === 0x80) utf8Start++;
       slice = slice.subarray(utf8Start);
@@ -398,7 +478,6 @@ export function pruneHubStorage({ auditLog, auditJsonl = "", tasksDir, trashDir,
             const t = JSON.parse(fs.readFileSync(f.full, "utf8"));
             isRunning = t?.status === "running";
           } catch {
-            // Unparseable/corrupt old task JSON past maxTasks is safe to prune
             isRunning = false;
           }
           if (isRunning) continue;
@@ -438,9 +517,14 @@ export function pruneHubStorage({ auditLog, auditJsonl = "", tasksDir, trashDir,
           const cp = JSON.parse(fs.readFileSync(path.join(cpDir, f), "utf8"));
           for (const entry of cp?.files || []) {
             if (entry?.backupPath) {
-              const norm = path.resolve(entry.backupPath).toLowerCase();
-              protectedBackups.add(norm);
-              protectedBackups.add(`${norm}.json`);
+              const canonBak = canonPathCase(entry.backupPath);
+              const canonMeta = canonPathCase(`${entry.backupPath}.json`);
+              protectedBackups.add(canonBak);
+              protectedBackups.add(canonMeta);
+              // Also add resolved form in case realpath differs from symlinked backup dir
+              const resBak = path.resolve(entry.backupPath).toLowerCase();
+              protectedBackups.add(resBak);
+              protectedBackups.add(`${resBak}.json`);
             }
           }
         } catch {}
@@ -453,7 +537,7 @@ export function pruneHubStorage({ auditLog, auditJsonl = "", tasksDir, trashDir,
       const cutoff = Date.now() - maxAgeDays * 86400 * 1000;
       for (const name of fs.readdirSync(dir)) {
         const full = path.join(dir, name);
-        if (protectedSet && protectedSet.has(path.resolve(full).toLowerCase())) continue;
+        if (protectedSet && (protectedSet.has(canonPathCase(full)) || protectedSet.has(path.resolve(full).toLowerCase()))) continue;
         try {
           if (fs.lstatSync(full).mtimeMs < cutoff) {
             fs.rmSync(full, { recursive: true, force: true });
@@ -507,6 +591,10 @@ export function createSharedMemorySync({
   const MAX_TRACKED_CLIENTS = 64;
   let state = { version: 1, clients: Object.create(null) };
 
+  // Lightweight (mtimeMs, size) statSync cache: zero readFileSync & zero SHA-256 when files are unchanged
+  const fileStatCache = new Map();
+  const MAX_STAT_CACHE = 16;
+
   function loadState() {
     try {
       if (fs.existsSync(statePath)) {
@@ -545,14 +633,35 @@ export function createSharedMemorySync({
 
   loadState();
 
-  function readFileLinesSafe(p) {
+  function readFileLinesSafe(p, { extractBullets = false } = {}) {
+    if (!p) return { text: "", lines: [], sha: "", bullets: [] };
     try {
-      if (!p || !fs.existsSync(p)) return { text: "", lines: [], sha: "" };
+      const st = fs.statSync(p);
+      const cached = fileStatCache.get(p);
+      if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+        if (extractBullets && !cached.data.bullets) {
+          cached.data.bullets = cached.data.lines.map((l) => l.trim()).filter((l) => l.startsWith("- ["));
+        }
+        return cached.data;
+      }
       const text = fs.readFileSync(p, "utf8");
       const lines = text.split(/\r?\n/);
-      return { text, lines, sha: hashTextShort(text) };
+      const sha = hashTextShort(text);
+      const data = {
+        text,
+        lines,
+        sha,
+        bullets: extractBullets ? lines.map((l) => l.trim()).filter((l) => l.startsWith("- [")) : null
+      };
+      if (fileStatCache.size >= MAX_STAT_CACHE && !fileStatCache.has(p)) {
+        const oldest = fileStatCache.keys().next().value;
+        if (oldest !== undefined) fileStatCache.delete(oldest);
+      }
+      fileStatCache.set(p, { mtimeMs: st.mtimeMs, size: st.size, data });
+      return data;
     } catch {
-      return { text: "", lines: [], sha: "" };
+      fileStatCache.delete(p);
+      return { text: "", lines: [], sha: "", bullets: [] };
     }
   }
 
@@ -560,8 +669,10 @@ export function createSharedMemorySync({
     const { memoryPath, sidecarPath, handoffPath } = getMemoryPaths();
     const main = readFileLinesSafe(memoryPath);
     const side = readFileLinesSafe(sidecarPath);
-    const handoff = readFileLinesSafe(handoffPath);
-    const handoffBullets = handoff.lines.map((l) => l.trim()).filter((l) => l.startsWith("- ["));
+    const handoff = readFileLinesSafe(handoffPath, { extractBullets: true });
+    const handoffBullets = Array.isArray(handoff.bullets)
+      ? handoff.bullets
+      : handoff.lines.map((l) => l.trim()).filter((l) => l.startsWith("- ["));
     return { memoryPath, sidecarPath, handoffPath, main, side, handoff, handoffBullets };
   }
 
@@ -646,6 +757,7 @@ export function createSharedMemorySync({
       fs.mkdirSync(path.dirname(snap.handoffPath), { recursive: true });
       fs.writeFileSync(tmp, doc, "utf8");
       fs.renameSync(tmp, snap.handoffPath);
+      fileStatCache.delete(snap.handoffPath);
     } catch {
       try { fs.rmSync(tmp, { force: true }); } catch {}
       return null;

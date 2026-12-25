@@ -30,10 +30,10 @@ export function registerTerminalTools(server, ctx) {
   // 52. Pure-Node persistent interactive terminal / REPL session manager
   server.tool(
     "terminal_session",
-    "Manage persistent interactive terminal/REPL sessions (PowerShell, Bash, Python REPL, Node REPL) across multiple turns without native node-pty build issues. Supports 'start', 'send' (smart idle-ready/regex wait returning only new output), 'read', 'list', and 'close'.",
+    "Manage persistent interactive terminal/REPL sessions (PowerShell, Bash, Python REPL, Node REPL) across multiple turns without native node-pty build issues. Supports 'start', 'send' (deterministic completion sentinel or regex wait returning only new output), 'read', 'interrupt', 'list', and 'close'.",
     {
-      action: z.enum(["start", "send", "read", "list", "close"]).default("list"),
-      id: z.string().optional().describe("Session ID (optional custom alias for 'start'; required for 'send'/'read'/'close')"),
+      action: z.enum(["start", "send", "read", "interrupt", "list", "close"]).default("list"),
+      id: z.string().optional().describe("Session ID (optional custom alias for 'start'; required for 'send'/'read'/'interrupt'/'close')"),
       shell: z.enum(["default", "powershell", "bash", "python", "node"]).optional().default("default").describe("Interactive shell or REPL runtime for action='start'"),
       cwd: z.string().optional().describe("Working directory for action='start'"),
       initCommand: z.string().optional().describe("Optional initial command to run immediately on action='start'"),
@@ -88,11 +88,15 @@ export function registerTerminalTools(server, ctx) {
         }
         if (action === "read") {
           const res = terminalSessions.readOutput({ id });
-          return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+          return { content: [{ type: "text", text: JSON.stringify(res) }] };
+        }
+        if (action === "interrupt") {
+          const res = await terminalSessions.interruptSession(id);
+          return { content: [{ type: "text", text: JSON.stringify(res) }], isError: !res.ok };
         }
         if (action === "close") {
           const res = await terminalSessions.closeSession(id);
-          return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }], isError: !res.ok };
+          return { content: [{ type: "text", text: JSON.stringify(res) }], isError: !res.ok };
         }
         throw new Error(`Unsupported terminal_session action: ${action}`);
       } catch (err) {

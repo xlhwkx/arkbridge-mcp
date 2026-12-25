@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import util from "node:util";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -50,8 +51,47 @@ if (cliCmd === "doctor" || cliCmd === "install-rule") {
   }
 }
 
-const IS_WIN = process.platform === "win32";
-const IS_MAC = process.platform === "darwin";
+// Optional in-process rotating log file (5MB x 3) when GEMINI_HUB_LOG_FILE is configured
+const LOG_FILE = String(process.env.GEMINI_HUB_LOG_FILE || "").trim();
+const LOG_MAX_BYTES = 5 * 1024 * 1024;
+const LOG_MAX_BACKUPS = 3;
+
+function createRotatingLogWriter(filePath) {
+  if (!filePath) return null;
+  const resolved = path.resolve(filePath);
+  try { fs.mkdirSync(path.dirname(resolved), { recursive: true }); } catch {}
+  let approxBytes = 0;
+  try { approxBytes = fs.existsSync(resolved) ? fs.statSync(resolved).size : 0; } catch {}
+
+  const rotateIfNeeded = (incomingBytes) => {
+    if (approxBytes + incomingBytes <= LOG_MAX_BYTES) return;
+    try {
+      for (let i = LOG_MAX_BACKUPS; i >= 1; i--) {
+        const src = i === 1 ? resolved : `${resolved}.${i - 1}`;
+        const dst = `${resolved}.${i}`;
+        if (fs.existsSync(src)) {
+          try { fs.rmSync(dst, { force: true }); } catch {}
+          try { fs.renameSync(src, dst); } catch {}
+        }
+      }
+      approxBytes = 0;
+    } catch {}
+  };
+
+  return (text) => {
+    if (!text) return;
+    const chunk = String(text);
+    const bytes = Buffer.byteLength(chunk, "utf8");
+    rotateIfNeeded(bytes);
+    try {
+      fs.appendFileSync(resolved, chunk, "utf8");
+      approxBytes += bytes;
+    } catch {}
+  };
+}
+
+const appendRotatedLog = createRotatingLogWriter(LOG_FILE);
+
 const _origLog = console.log.bind(console);
 const _origErr = console.error.bind(console);
 function _logTs() {
@@ -59,8 +99,23 @@ function _logTs() {
   const p = (n) => String(n).padStart(2, "0");
   return `[${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}]`;
 }
-console.log = (...args) => _origLog(_logTs(), ...args);
-console.error = (...args) => _origErr(_logTs(), ...args);
+console.log = (...args) => {
+  const ts = _logTs();
+  _origLog(ts, ...args);
+  if (appendRotatedLog) appendRotatedLog(`${ts} ${util.format(...args)}\n`);
+};
+console.error = (...args) => {
+  const ts = _logTs();
+  _origErr(ts, ...args);
+  if (appendRotatedLog) appendRotatedLog(`${ts} ${util.format(...args)}\n`);
+};
+
+function emitRawOutput(stream, chunk) {
+  const text = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk || "");
+  stream.write(text);
+  if (appendRotatedLog) appendRotatedLog(text);
+}
+
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const USER_HOME = process.env.USERPROFILE || process.env.HOME || os.homedir() || "";
 const LOCAL_APPDATA = process.env.LOCALAPPDATA || path.join(USER_HOME, "AppData", "Local");
@@ -80,6 +135,8 @@ const SELF_UPDATE_EXIT_CODE = 43;
 const BASE_RESTART_DELAY_MS = 5000;
 const MAX_RESTART_DELAY_MS = 60000;
 const STABLE_RESET_MS = 60000;
+const HEALTH_POLL_INTERVAL_MS = 200;
+const HEALTH_POLL_MAX_WAIT_MS = 5000;
 
 if (!fs.existsSync(CONFIG_FILE)) {
   const defaultCfg = {
@@ -101,18 +158,17 @@ if (!fs.existsSync(CONFIG_FILE)) {
     tunnelMode: "",
     publicDomain: "",
     tunnelName: "gemini-hub",
-    agyPath: IS_WIN ? path.join(LOCAL_APPDATA, "agy", "bin", "agy.exe") : "agy",
+    agyPath: path.join(LOCAL_APPDATA, "agy", "bin", "agy.exe"),
     agyStandardModel: "",
     agyHeavyModel: "",
-    geminiCliPath: IS_WIN ? "gemini.cmd" : "gemini",
+    geminiCliPath: "gemini.cmd",
     geminiCliAuthMode: "auto",
     geminiCliDefaultModel: "",
     agents: {},
-    cuaDriverPath: IS_WIN ? path.join(LOCAL_APPDATA, "Programs", "Cua", "cua-driver", "bin", "cua-driver.exe") : "",
+    cuaDriverPath: path.join(LOCAL_APPDATA, "Programs", "Cua", "cua-driver", "bin", "cua-driver.exe"),
     chromeDevtoolsBrowserUrl: "auto",
-    cocosCreatorPath: "",
     safeCleanupScript: "",
-    disableUpdateCheck: false,
+    disableUpdateCheck: true,
     maxOutputChars: 32000
   };
   fs.writeFileSync(CONFIG_FILE, JSON.stringify(defaultCfg, null, 2), { encoding: "utf8", mode: 0o600 });
@@ -162,20 +218,13 @@ const RESOLVED_TUNNEL = resolveTunnelMode();
 const TUNNEL_MODE = RESOLVED_TUNNEL.mode;
 const TUNNEL_MODE_FROM_CLI = RESOLVED_TUNNEL.fromCli;
 
-const cfCandidates = IS_WIN
-  ? [path.join(DATA_DIR, "bin", "cloudflared.exe"), path.join(ROOT, "bin", "cloudflared.exe")]
-  : [path.join(DATA_DIR, "bin", "cloudflared"), path.join(ROOT, "bin", "cloudflared"), "/opt/homebrew/bin/cloudflared", "/usr/local/bin/cloudflared"];
+const cfCandidates = [path.join(DATA_DIR, "bin", "cloudflared.exe"), path.join(ROOT, "bin", "cloudflared.exe")];
 const cfBin = cfCandidates.find((p) => fs.existsSync(p)) || "cloudflared";
 
-const tsCandidates = IS_WIN
-  ? ["C:\\Program Files\\Tailscale\\tailscale.exe", path.join(LOCAL_APPDATA, "Tailscale", "tailscale.exe")]
-  : (IS_MAC
-    ? ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"]
-    : ["/usr/bin/tailscale", "/usr/local/bin/tailscale"]);
+const tsCandidates = ["C:\\Program Files\\Tailscale\\tailscale.exe", path.join(LOCAL_APPDATA, "Tailscale", "tailscale.exe")];
 const tsBin = tsCandidates.find((p) => fs.existsSync(p)) || "tailscale";
 
 function resolveBinary(candidates = []) {
-  const probeCmd = IS_WIN ? "where.exe" : "which";
   for (const c of candidates) {
     if (!c) continue;
     if (path.isAbsolute(c)) {
@@ -183,7 +232,7 @@ function resolveBinary(candidates = []) {
       continue;
     }
     try {
-      const r = spawnSync(probeCmd, [c], { encoding: "utf8", timeout: 3000, windowsHide: true });
+      const r = spawnSync("where.exe", [c], { encoding: "utf8", timeout: 3000, windowsHide: true });
       if (r.status === 0 && r.stdout && r.stdout.trim()) {
         return r.stdout.trim().split(/\r?\n/)[0].trim();
       }
@@ -195,13 +244,13 @@ function resolveBinary(candidates = []) {
 let shuttingDown = false;
 let mcpChild = null;
 let tunnelChild = null;
-let wakeLockChild = null;
 let mcpTimer = null;
 let tunnelTimer = null;
 let mcpBackoffMs = BASE_RESTART_DELAY_MS;
 let tunnelBackoffMs = BASE_RESTART_DELAY_MS;
 let mcpStableTimer = null;
 let tunnelStableTimer = null;
+let forcedTunnelProtocol = "";
 
 function maskSecretPath(p) {
   if (!p || p.length <= 10) return "/***";
@@ -212,19 +261,13 @@ function openBrowserUrl(targetUrl) {
   try {
     const u = new URL(String(targetUrl || ""));
     if (u.protocol !== "http:" && u.protocol !== "https:") return;
-    const safeUrl = u.toString();
-    let child = null;
-    if (IS_WIN) {
-      child = spawn("rundll32.exe", ["url.dll,FileProtocolHandler", safeUrl], { detached: true, stdio: "ignore", windowsHide: true });
-    } else if (IS_MAC) {
-      child = spawn("open", [safeUrl], { detached: true, stdio: "ignore" });
-    } else {
-      child = spawn("xdg-open", [safeUrl], { detached: true, stdio: "ignore" });
-    }
-    if (child) {
-      child.on("error", () => {});
-      child.unref();
-    }
+    const child = spawn("rundll32.exe", ["url.dll,FileProtocolHandler", u.toString()], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true
+    });
+    child.on("error", () => {});
+    child.unref();
   } catch {}
 }
 
@@ -255,10 +298,7 @@ async function selfCheckExternalHttps(baseUrl) {
 
 function scheduleMcpRestart(reason) {
   if (shuttingDown || mcpTimer) return;
-  if (mcpStableTimer) {
-    clearTimeout(mcpStableTimer);
-    mcpStableTimer = null;
-  }
+  if (mcpStableTimer) { clearTimeout(mcpStableTimer); mcpStableTimer = null; }
   const delay = mcpBackoffMs;
   mcpBackoffMs = Math.min(MAX_RESTART_DELAY_MS, mcpBackoffMs * 2);
   console.error(`[hub-daemon] MCP server stopped (${reason}). Restarting in ${delay / 1000}s...`);
@@ -268,14 +308,9 @@ function scheduleMcpRestart(reason) {
   }, delay);
 }
 
-let forcedTunnelProtocol = "";
-
 function scheduleTunnelRestart(reason) {
   if (shuttingDown || tunnelTimer || TUNNEL_MODE === "none") return;
-  if (tunnelStableTimer) {
-    clearTimeout(tunnelStableTimer);
-    tunnelStableTimer = null;
-  }
+  if (tunnelStableTimer) { clearTimeout(tunnelStableTimer); tunnelStableTimer = null; }
   const delay = tunnelBackoffMs;
   tunnelBackoffMs = Math.min(MAX_RESTART_DELAY_MS, tunnelBackoffMs * 2);
   console.error(`[hub-daemon] Tunnel (${TUNNEL_MODE}) stopped (${reason}). Reconnecting in ${delay / 1000}s...`);
@@ -297,10 +332,13 @@ function startMcpServer() {
   const child = spawn(process.execPath, [path.join(ROOT, "server.mjs")], {
     cwd: ROOT,
     env: childEnv,
-    stdio: "inherit",
-    windowsHide: true,
-    detached: !IS_WIN
+    stdio: appendRotatedLog ? ["ignore", "pipe", "pipe"] : "inherit",
+    windowsHide: true
   });
+  if (appendRotatedLog) {
+    child.stdout?.on("data", (buf) => emitRawOutput(process.stdout, buf));
+    child.stderr?.on("data", (buf) => emitRawOutput(process.stderr, buf));
+  }
   mcpChild = child;
   if (mcpStableTimer) clearTimeout(mcpStableTimer);
   mcpStableTimer = setTimeout(() => {
@@ -329,44 +367,9 @@ function startMcpServer() {
   });
 }
 
-function startWakeLock() {
-  if (shuttingDown || process.argv.includes("--no-sleep-lock") || cfg.preventSleep === false) return;
-  try {
-    if (IS_WIN) {
-      const ps = [
-        "Add-Type -Namespace Win32 -Name Power -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint esFlags);';",
-        "[Win32.Power]::SetThreadExecutionState([uint32]2147483649) | Out-Null;",
-        `try { Wait-Process -Id ${process.pid} -ErrorAction Stop } catch { Start-Sleep -Seconds 5 }`
-      ].join(" ");
-      wakeLockChild = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps], {
-        stdio: "ignore",
-        windowsHide: true
-      });
-      const wl = wakeLockChild;
-      wl.on("error", () => { if (wakeLockChild === wl) wakeLockChild = null; });
-      wl.on("exit", () => { if (wakeLockChild === wl) wakeLockChild = null; });
-      console.log("[hub-daemon] Sleep prevention active (Windows SetThreadExecutionState ES_SYSTEM_REQUIRED)");
-    } else if (IS_MAC) {
-      wakeLockChild = spawn("caffeinate", ["-is", "-w", String(process.pid)], { stdio: "ignore" });
-      const wl = wakeLockChild;
-      wl.on("error", () => { if (wakeLockChild === wl) wakeLockChild = null; });
-      wl.on("exit", () => { if (wakeLockChild === wl) wakeLockChild = null; });
-      console.log("[hub-daemon] Sleep prevention active (macOS caffeinate)");
-    } else {
-      const hasInhibit = spawnSync("which", ["systemd-inhibit"], { encoding: "utf8" }).status === 0;
-      if (hasInhibit) {
-        wakeLockChild = spawn("systemd-inhibit", ["--what=idle", "--who=gemini-local-master-hub", "--why=Active MCP hub", "--mode=block", "sh", "-c", `while kill -0 ${process.pid} 2>/dev/null; do sleep 5; done`], {
-          stdio: "ignore"
-        });
-        const wl = wakeLockChild;
-        wl.on("error", () => { if (wakeLockChild === wl) wakeLockChild = null; });
-        wl.on("exit", () => { if (wakeLockChild === wl) wakeLockChild = null; });
-        console.log("[hub-daemon] Sleep prevention active (Linux systemd-inhibit)");
-      }
-    }
-  } catch {
-    wakeLockChild = null;
-  }
+function logSleepPolicyMode() {
+  if (process.argv.includes("--no-sleep-lock") || cfg.preventSleep === false) return;
+  console.log("[hub-daemon] Sleep prevention managed on-demand by persistent Win32 worker / OS power policy (0MB standalone PowerShell wake-lock)");
 }
 
 function startTunnel() {
@@ -405,8 +408,7 @@ function startTunnel() {
     child = spawn(tsBin, ["funnel", String(port)], {
       cwd: ROOT,
       stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
-      detached: !IS_WIN
+      windowsHide: true
     });
     let tsBuf = "";
     let lastTsUrl = "";
@@ -426,15 +428,13 @@ function startTunnel() {
     };
     const onTsData = (buf) => {
       const text = buf.toString("utf8");
-      process.stdout.write(text);
+      emitRawOutput(process.stdout, text);
       tsBuf = (tsBuf + text).slice(-4096);
       if (/funnel (?:is )?not (?:available|enabled)|not logged in|tailscale is stopped|access denied|permission denied/i.test(tsBuf)) {
         permanentTunnelError = true;
       }
       const m = tsBuf.match(/https:\/\/[a-z0-9.-]+\.ts\.net/i);
-      if (m && m[0]) {
-        recordTailscaleReady(m[0]);
-      }
+      if (m && m[0]) recordTailscaleReady(m[0]);
     };
     child.stdout.on("data", onTsData);
     child.stderr.on("data", onTsData);
@@ -446,7 +446,7 @@ function startTunnel() {
       }, 3000).unref();
     }
   } else if (TUNNEL_MODE === "ngrok") {
-    const ngBin = resolveBinary(IS_WIN ? ["ngrok.exe", "ngrok"] : ["ngrok"]);
+    const ngBin = resolveBinary(["ngrok.exe", "ngrok"]);
     if (!ngBin) {
       console.error("[hub-daemon] ngrok binary not found in PATH. Tunnel stopped; local MCP remains available.");
       return;
@@ -455,9 +455,9 @@ function startTunnel() {
     const liveNg = readLiveCfg();
     if (liveNg.ngrokDomain) ngArgs.push(`--domain=${liveNg.ngrokDomain}`);
     console.log(`[hub-daemon] Starting ngrok tunnel -> 127.0.0.1:${port}${liveNg.ngrokDomain ? ` (${liveNg.ngrokDomain})` : ""}...`);
-    child = spawn(ngBin, ngArgs, { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, detached: !IS_WIN });
-    child.stdout?.on("data", (buf) => process.stdout.write(buf));
-    child.stderr?.on("data", (buf) => process.stderr.write(buf));
+    child = spawn(ngBin, ngArgs, { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    child.stdout?.on("data", (buf) => emitRawOutput(process.stdout, buf));
+    child.stderr?.on("data", (buf) => emitRawOutput(process.stderr, buf));
     let ngExited = false;
     child.once("exit", () => { ngExited = true; });
     (async () => {
@@ -499,9 +499,12 @@ function startTunnel() {
     child = spawn(
       cfBin,
       ["tunnel", "--config", TUNNEL_CFG, "--edge-ip-version", "4", "--protocol", protocol, "--no-autoupdate", "run", tunnelName],
-      { cwd: ROOT, stdio: "inherit", windowsHide: true, detached: !IS_WIN }
+      { cwd: ROOT, stdio: appendRotatedLog ? ["ignore", "pipe", "pipe"] : "inherit", windowsHide: true }
     );
-    // Watchdog for cloudflared /ready blackout (e.g., QUIC timeout stall where process stays alive with 0 connections)
+    if (appendRotatedLog) {
+      child.stdout?.on("data", (buf) => emitRawOutput(process.stdout, buf));
+      child.stderr?.on("data", (buf) => emitRawOutput(process.stderr, buf));
+    }
     const cfStartedAt = Date.now();
     let everReady = false;
     let consecutiveZeroReady = 0;
@@ -520,14 +523,12 @@ function startTunnel() {
           consecutiveZeroReady += 1;
           if (consecutiveZeroReady >= 3) {
             consecutiveZeroReady = 0;
-            console.error(`[hub-daemon] cloudflared /ready reported readyConnections=0 for 3 consecutive probes (~45s); restarting tunnel with --protocol http2...`);
+            console.error("[hub-daemon] cloudflared /ready reported readyConnections=0 for 3 consecutive probes (~45s); restarting tunnel with --protocol http2...");
             forcedTunnelProtocol = "http2";
             killTree(child);
           }
         }
-      } catch {
-        // Metrics endpoint unreachable / port occupied elsewhere: fail-open without false restarts
-      }
+      } catch {}
     }, 15_000);
     if (typeof tunnelReadyWatchdog.unref === "function") tunnelReadyWatchdog.unref();
   } else if (TUNNEL_MODE === "cloudflare-quick") {
@@ -535,13 +536,13 @@ function startTunnel() {
     child = spawn(
       cfBin,
       ["tunnel", "--url", `http://127.0.0.1:${port}`, "--edge-ip-version", "4", "--protocol", protocol, "--no-autoupdate"],
-      { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, detached: !IS_WIN }
+      { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"], windowsHide: true }
     );
     let quickBuf = "";
     let lastQuickUrl = "";
     const onData = (buf) => {
       const text = buf.toString("utf8");
-      process.stdout.write(text);
+      emitRawOutput(process.stdout, text);
       quickBuf = (quickBuf + text).slice(-4096);
       const allMatches = [...quickBuf.matchAll(/https:\/\/(?!api\.)[a-z0-9-]+\.trycloudflare\.com/gi)];
       const latestUrl = allMatches.length ? allMatches[allMatches.length - 1][0] : "";
@@ -573,8 +574,8 @@ function startTunnel() {
     if (tunnelChild === child) tunnelChild = null;
     if (err?.code === "ENOENT") {
       const hint = TUNNEL_MODE === "tailscale-funnel"
-        ? (IS_WIN ? "winget install Tailscale.Tailscale" : IS_MAC ? "brew install --cask tailscale" : "curl -fsSL https://tailscale.com/install.sh | sh")
-        : (IS_WIN ? "winget install Cloudflare.cloudflared" : IS_MAC ? "brew install cloudflared" : "install cloudflared");
+        ? "winget install Tailscale.Tailscale"
+        : "winget install Cloudflare.cloudflared";
       console.error(`[hub-daemon] Tunnel binary not found for mode="${TUNNEL_MODE}". Install via: ${hint} (MCP server remains online locally on 127.0.0.1:${port})`);
       return;
     }
@@ -593,17 +594,10 @@ function startTunnel() {
 
 function killTree(child) {
   if (!child?.pid) return;
-  if (IS_WIN) {
-    try {
-      const r = spawnSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, timeout: 5000 });
-      if (!r.error && r.status === 0) return;
-    } catch {}
-  } else {
-    try {
-      process.kill(-child.pid, "SIGTERM");
-      return;
-    } catch {}
-  }
+  try {
+    const r = spawnSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, timeout: 5000 });
+    if (!r.error && r.status === 0) return;
+  } catch {}
   try { child.kill("SIGKILL"); } catch {}
 }
 
@@ -624,6 +618,7 @@ function acquireDaemonLock() {
     try {
       const payload = JSON.stringify({
         pid: process.pid,
+        execPath: process.execPath,
         port,
         adminPort,
         startedAt: new Date().toISOString()
@@ -632,7 +627,10 @@ function acquireDaemonLock() {
       daemonLockOwned = true;
       return true;
     } catch (err) {
-      if (err?.code !== "EEXIST") return true;
+      if (err?.code !== "EEXIST") {
+        console.error(`[hub-daemon] Failed to acquire daemon lock (${LOCK_FILE}): ${err?.message || err}. Refusing duplicate start (fail-closed).`);
+        return false;
+      }
       let existingPid = 0;
       try {
         const raw = JSON.parse(fs.readFileSync(LOCK_FILE, "utf8"));
@@ -664,15 +662,27 @@ function releaseDaemonLock() {
   }
 }
 
-async function isHubAlreadyHealthy() {
+async function isHubAlreadyHealthy(timeoutMs = 1500) {
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(1500) });
+    const res = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) return false;
     const data = await res.json();
     return Boolean(data?.ok && data?.service === "gemini-local-master-hub");
   } catch {
     return false;
   }
+}
+
+async function waitForMcpHealth(maxWaitMs = HEALTH_POLL_MAX_WAIT_MS) {
+  const deadline = Date.now() + maxWaitMs;
+  while (!shuttingDown && Date.now() < deadline) {
+    if (await isHubAlreadyHealthy(400)) return true;
+    await new Promise((r) => {
+      const t = setTimeout(r, HEALTH_POLL_INTERVAL_MS);
+      if (typeof t.unref === "function") t.unref();
+    });
+  }
+  return false;
 }
 
 function shutdown(sig, exitCode = 0) {
@@ -683,7 +693,6 @@ function shutdown(sig, exitCode = 0) {
   if (tunnelTimer) clearTimeout(tunnelTimer);
   if (mcpStableTimer) clearTimeout(mcpStableTimer);
   if (tunnelStableTimer) clearTimeout(tunnelStableTimer);
-  killTree(wakeLockChild);
   killTree(tunnelChild);
   killTree(mcpChild);
   releaseDaemonLock();
@@ -712,18 +721,23 @@ if (!acquireDaemonLock()) {
   process.exit(0);
 }
 
-startWakeLock();
+logSleepPolicyMode();
 startMcpServer();
-tunnelTimer = setTimeout(() => {
-  tunnelTimer = null;
-  startTunnel();
-}, 1500);
 
-if (
-  (process.argv.includes("--open-ui") || process.argv.includes("--gui")) &&
-  !cfg.disableAdminConsole &&
-  String(cfg.autoOpenStudio || "").toLowerCase() !== "on-start"
-) {
-  setTimeout(() => openBrowserUrl(`http://127.0.0.1:${adminPort}`), 2200).unref();
+const ready = await waitForMcpHealth(HEALTH_POLL_MAX_WAIT_MS);
+if (!shuttingDown) {
+  if (ready) {
+    console.log(`[hub-daemon] MCP server health probe ready on 127.0.0.1:${port}; starting tunnel immediately.`);
+  } else {
+    console.log(`[hub-daemon] MCP server health probe timed out after ${HEALTH_POLL_MAX_WAIT_MS}ms; proceeding to start tunnel.`);
+  }
+  startTunnel();
+  if (
+    (process.argv.includes("--open-ui") || process.argv.includes("--gui")) &&
+    !cfg.disableAdminConsole &&
+    String(cfg.autoOpenStudio || "").toLowerCase() !== "on-start"
+  ) {
+    openBrowserUrl(`http://127.0.0.1:${adminPort}`);
+  }
 }
 }

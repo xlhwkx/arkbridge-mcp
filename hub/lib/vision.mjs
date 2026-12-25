@@ -54,7 +54,7 @@ function runCurlWithStdinConfig(curlBin, args, stdinText, timeoutMs = 50000) {
 
 let PROXY_CACHE = { at: 0, value: "" };
 
-// Helper: detect system proxy if HTTPS_PROXY isn't explicitly set (fast reg.exe + 60s cache on win32; env on macOS/Linux)
+// Detect system proxy if HTTPS_PROXY isn't explicitly set (fast reg.exe + 60s cache on win32)
 export async function detectProxyUrl() {
   if (process.env.HTTPS_PROXY) return process.env.HTTPS_PROXY;
   if (process.env.HTTP_PROXY) return process.env.HTTP_PROXY;
@@ -102,7 +102,7 @@ export async function detectProxyUrl() {
   }
 }
 
-// Pure-Node PNG/JPEG/WebP header parser so non-Windows hosts report accurate dimensions and MIME type
+// Pure-Node PNG/JPEG/WebP header parser for zero-subprocess fast path & metadata detection
 function detectImageMeta(filePath) {
   let fd = null;
   try {
@@ -162,8 +162,8 @@ function detectImageMeta(filePath) {
   return { mimeType: "image/jpeg", width: 0, height: 0 };
 }
 
-// Helper: get image dimensions, optionally crop region, and downscale to maxDim (Windows .NET, Python Pillow, macOS sips, or raw fallback)
-async function prepareImageForVision(inputPath, tmpDir, maxDim = 1280, crop = null) {
+// Crop & downscale to JPEG for Vision: prefers persistent Win32 Worker (zero cold PS) or pure-Node passthrough for small images
+async function prepareImageForVision(inputPath, tmpDir, maxDim = 1280, crop = null, { runWin32WorkerAction = null, runWin32DesktopFallback = null } = {}) {
   fs.mkdirSync(tmpDir, { recursive: true });
   const outPath = path.join(tmpDir, `vis_${Date.now()}_${crypto.randomBytes(3).toString("hex")}.jpg`);
   const safeMaxDim = Number.isFinite(Number(maxDim)) ? Math.max(256, Math.round(Number(maxDim))) : 1280;
@@ -172,89 +172,127 @@ async function prepareImageForVision(inputPath, tmpDir, maxDim = 1280, crop = nu
   const cy = hasCrop && Number.isFinite(Number(crop.y)) ? Math.max(0, Math.round(Number(crop.y))) : 0;
   const cw = hasCrop ? Math.max(1, Math.round(Number(crop.width))) : 0;
   const ch = hasCrop ? Math.max(1, Math.round(Number(crop.height))) : 0;
-  if (process.platform !== "win32") {
-    const origMeta = detectImageMeta(inputPath);
 
-    // Try Python3 + Pillow first when crop is requested or on Linux for accurate crop + downscale
-    if (hasCrop || process.platform !== "darwin") {
-      try {
-        const pyCode = [
-          "import json, os, sys",
-          "from PIL import Image",
-          "im = Image.open(os.environ['HUB_VIS_IN'])",
-          "fw, fh = im.size",
-          "has_crop = os.environ.get('HUB_VIS_CROP') == '1'",
-          "cx, cy, cw, ch = int(os.environ['HUB_VIS_CX']), int(os.environ['HUB_VIS_CY']), int(os.environ['HUB_VIS_CW']), int(os.environ['HUB_VIS_CH'])",
-          "rx, ry, rw, rh = 0, 0, fw, fh",
-          "if has_crop and cw > 0 and ch > 0:",
-          "    rx = min(max(0, cx), max(0, fw - 1))",
-          "    ry = min(max(0, cy), max(0, fh - 1))",
-          "    rw = max(1, min(cw, fw - rx))",
-          "    rh = max(1, min(ch, fh - ry))",
-          "    im = im.crop((rx, ry, rx + rw, ry + rh))",
-          "max_d = max(256, int(os.environ['HUB_VIS_MAX']))",
-          "sw, sh = im.size",
-          "if max_d > 0 and (sw > max_d or sh > max_d):",
-          "    scale = min(max_d / float(sw), max_d / float(sh))",
-          "    sw, sh = max(1, round(sw * scale)), max(1, round(sh * scale))",
-          "    im = im.resize((sw, sh))",
-          "if im.mode not in ('RGB', 'L'): im = im.convert('RGB')",
-          "im.save(os.environ['HUB_VIS_OUT'], format='JPEG', quality=84)",
-          "print(json.dumps({'origW': rw, 'origH': rh, 'sentW': sw, 'sentH': sh, 'crop': {'x': rx, 'y': ry, 'width': rw, 'height': rh, 'fullWidth': fw, 'fullHeight': fh} if has_crop else None}))"
-        ].join("\n");
-        const { stdout } = await execFileAsync("python3", ["-c", pyCode], {
-          timeout: 15000,
-          env: {
-            ...process.env,
-            HUB_VIS_IN: inputPath,
-            HUB_VIS_OUT: outPath,
-            HUB_VIS_MAX: String(safeMaxDim),
-            HUB_VIS_CROP: hasCrop ? "1" : "0",
-            HUB_VIS_CX: String(cx),
-            HUB_VIS_CY: String(cy),
-            HUB_VIS_CW: String(cw),
-            HUB_VIS_CH: String(ch)
-          }
-        });
-        const meta = JSON.parse(stdout.trim());
+  // Ultra-fast zero-subprocess path: no crop requested, already within maxDim and <= 512KB
+  const origMeta = detectImageMeta(inputPath);
+  if (!hasCrop && origMeta.width > 0 && origMeta.height > 0 && origMeta.width <= safeMaxDim && origMeta.height <= safeMaxDim) {
+    try {
+      const sz = fs.statSync(inputPath).size;
+      if (sz > 0 && sz <= 512 * 1024 && (origMeta.mimeType === "image/jpeg" || origMeta.mimeType === "image/png" || origMeta.mimeType === "image/webp")) {
+        return {
+          jpegPath: inputPath,
+          isOriginalFile: true,
+          mimeType: origMeta.mimeType,
+          origW: origMeta.width,
+          origH: origMeta.height,
+          sentW: origMeta.width,
+          sentH: origMeta.height,
+          cropApplied: null
+        };
+      }
+    } catch {}
+  }
+
+  // Fast path on Windows: reuse persistent Win32 Worker (no cold PowerShell spawn)
+  if (process.platform === "win32" && (typeof runWin32WorkerAction === "function" || typeof runWin32DesktopFallback === "function")) {
+    try {
+      let wRes = null;
+      if (typeof runWin32WorkerAction === "function") {
+        wRes = await runWin32WorkerAction({
+          Action: "prepare-image",
+          ImagePath: inputPath,
+          OutPath: outPath,
+          MaxDimension: safeMaxDim,
+          Quality: 84,
+          ...(hasCrop ? { CropX: cx, CropY: cy, CropW: cw, CropH: ch } : {})
+        }, 15000);
+      } else {
+        const psArgs = [
+          "-Action", "prepare-image",
+          "-ImagePath", inputPath,
+          "-OutPath", outPath,
+          "-MaxDimension", String(safeMaxDim),
+          "-Quality", "84"
+        ];
+        if (hasCrop) {
+          psArgs.push("-CropX", String(cx), "-CropY", String(cy), "-CropW", String(cw), "-CropH", String(ch));
+        }
+        wRes = await runWin32DesktopFallback(psArgs, 15000);
+      }
+      if (wRes && Number(wRes.origW) > 0 && Number(wRes.origH) > 0 && fs.existsSync(outPath)) {
         return {
           jpegPath: outPath,
           mimeType: "image/jpeg",
-          origW: meta.origW,
-          origH: meta.origH,
-          sentW: meta.sentW,
-          sentH: meta.sentH,
-          cropApplied: meta.crop || null
+          origW: Number(wRes.origW),
+          origH: Number(wRes.origH),
+          sentW: Number(wRes.sentW) || Number(wRes.origW),
+          sentH: Number(wRes.sentH) || Number(wRes.origH),
+          cropApplied: hasCrop
+            ? {
+                x: Number(wRes.cropX) || 0,
+                y: Number(wRes.cropY) || 0,
+                width: Number(wRes.origW),
+                height: Number(wRes.origH),
+                fullWidth: Number(wRes.fullW) || Number(wRes.origW),
+                fullHeight: Number(wRes.fullH) || Number(wRes.origH)
+              }
+            : null
         };
-      } catch {}
-    }
+      }
+    } catch {}
+  }
 
-    if (process.platform === "darwin") {
-      try {
-        let sipsInput = inputPath;
-        let appliedCrop = null;
-        if (hasCrop && origMeta.width > 0 && origMeta.height > 0) {
-          const rx = Math.min(Math.max(0, cx), Math.max(0, origMeta.width - 1));
-          const ry = Math.min(Math.max(0, cy), Math.max(0, origMeta.height - 1));
-          const rw = Math.max(1, Math.min(cw, origMeta.width - rx));
-          const rh = Math.max(1, Math.min(ch, origMeta.height - ry));
-          await execFileAsync("sips", ["-c", String(rh), String(rw), "--cropOffset", String(ry), String(rx), inputPath, "--out", outPath], { timeout: 15000 });
-          sipsInput = outPath;
-          appliedCrop = { x: rx, y: ry, width: rw, height: rh, fullWidth: origMeta.width, fullHeight: origMeta.height };
+  if (process.platform !== "win32") {
+    try {
+      const pyCode = [
+        "import json, os",
+        "from PIL import Image",
+        "im = Image.open(os.environ['HUB_VIS_IN'])",
+        "fw, fh = im.size",
+        "has_crop = os.environ.get('HUB_VIS_CROP') == '1'",
+        "cx, cy, cw, ch = int(os.environ['HUB_VIS_CX']), int(os.environ['HUB_VIS_CY']), int(os.environ['HUB_VIS_CW']), int(os.environ['HUB_VIS_CH'])",
+        "rx, ry, rw, rh = 0, 0, fw, fh",
+        "if has_crop and cw > 0 and ch > 0:",
+        "    rx = min(max(0, cx), max(0, fw - 1))",
+        "    ry = min(max(0, cy), max(0, fh - 1))",
+        "    rw = max(1, min(cw, fw - rx))",
+        "    rh = max(1, min(ch, fh - ry))",
+        "    im = im.crop((rx, ry, rx + rw, ry + rh))",
+        "max_d = max(256, int(os.environ['HUB_VIS_MAX']))",
+        "sw, sh = im.size",
+        "if max_d > 0 and (sw > max_d or sh > max_d):",
+        "    scale = min(max_d / float(sw), max_d / float(sh))",
+        "    sw, sh = max(1, round(sw * scale)), max(1, round(sh * scale))",
+        "    im = im.resize((sw, sh))",
+        "if im.mode not in ('RGB', 'L'): im = im.convert('RGB')",
+        "im.save(os.environ['HUB_VIS_OUT'], format='JPEG', quality=84)",
+        "print(json.dumps({'origW': rw, 'origH': rh, 'sentW': sw, 'sentH': sh, 'crop': {'x': rx, 'y': ry, 'width': rw, 'height': rh, 'fullWidth': fw, 'fullHeight': fh} if has_crop else None}))"
+      ].join("\n");
+      const { stdout } = await execFileAsync("python3", ["-c", pyCode], {
+        timeout: 15000,
+        env: {
+          ...process.env,
+          HUB_VIS_IN: inputPath,
+          HUB_VIS_OUT: outPath,
+          HUB_VIS_MAX: String(safeMaxDim),
+          HUB_VIS_CROP: hasCrop ? "1" : "0",
+          HUB_VIS_CX: String(cx),
+          HUB_VIS_CY: String(cy),
+          HUB_VIS_CW: String(cw),
+          HUB_VIS_CH: String(ch)
         }
-        await execFileAsync("sips", ["-s", "format", "jpeg", "-Z", String(safeMaxDim), sipsInput, "--out", outPath], { timeout: 15000 });
-        const sentMeta = detectImageMeta(outPath);
-        return {
-          jpegPath: outPath,
-          mimeType: sentMeta.mimeType || "image/jpeg",
-          origW: appliedCrop ? appliedCrop.width : origMeta.width,
-          origH: appliedCrop ? appliedCrop.height : origMeta.height,
-          sentW: sentMeta.width || (appliedCrop ? appliedCrop.width : origMeta.width),
-          sentH: sentMeta.height || (appliedCrop ? appliedCrop.height : origMeta.height),
-          cropApplied: appliedCrop
-        };
-      } catch {}
-    }
+      });
+      const meta = JSON.parse(stdout.trim());
+      return {
+        jpegPath: outPath,
+        mimeType: "image/jpeg",
+        origW: meta.origW,
+        origH: meta.origH,
+        sentW: meta.sentW,
+        sentH: meta.sentH,
+        cropApplied: meta.crop || null
+      };
+    } catch {}
     fs.copyFileSync(inputPath, outPath);
     return {
       jpegPath: outPath,
@@ -264,10 +302,11 @@ async function prepareImageForVision(inputPath, tmpDir, maxDim = 1280, crop = nu
       sentW: origMeta.width,
       sentH: origMeta.height,
       cropApplied: null,
-      ...(hasCrop ? { cropSkippedReason: "Image processing backend (Pillow/sips) unavailable on host" } : {})
+      ...(hasCrop ? { cropSkippedReason: "Image processing backend unavailable on host" } : {})
     };
   }
 
+  // Fallback on Windows when persistent worker isn't available
   const ps = [
     "$ErrorActionPreference = 'Stop'",
     "Add-Type -AssemblyName System.Drawing",
@@ -307,6 +346,7 @@ async function prepareImageForVision(inputPath, tmpDir, maxDim = 1280, crop = nu
     }
     return {
       jpegPath: outPath,
+      mimeType: "image/jpeg",
       origW,
       origH,
       sentW,
@@ -321,7 +361,7 @@ async function prepareImageForVision(inputPath, tmpDir, maxDim = 1280, crop = nu
   }
 }
 
-// 4. Local Vision Inspect via free-tier Gemini Flash API (bypasses client image stripping)
+// Local Vision Inspect via free-tier Gemini Flash API (reuses persistent worker & native keep-alive fetch)
 export async function visionInspectGemini({
   imagePath,
   prompt,
@@ -332,14 +372,19 @@ export async function visionInspectGemini({
   apiKey,
   proxyUrl = "",
   fallbackUrl = "",
-  fallbackModels
+  fallbackModels,
+  runWin32WorkerAction = null,
+  runWin32DesktopFallback = null
 }) {
   const key = apiKey || process.env.GEMINI_API_KEY || "";
 
   let prepared = null;
   let bodyFile = null;
   try {
-    prepared = await prepareImageForVision(imagePath, tmpDir, maxDimension, crop);
+    prepared = await prepareImageForVision(imagePath, tmpDir, maxDimension, crop, {
+      runWin32WorkerAction,
+      runWin32DesktopFallback
+    });
     const b64 = fs.readFileSync(prepared.jpegPath).toString("base64");
     const systemHint = [
       `Image original resolution: ${prepared.origW}x${prepared.origH} pixels.`,
@@ -366,29 +411,52 @@ export async function visionInspectGemini({
 
     if (key) {
       try {
-        fs.mkdirSync(tmpDir, { recursive: true });
-        bodyFile = path.join(tmpDir, `vis_req_${Date.now()}_${crypto.randomBytes(3).toString("hex")}.json`);
-        fs.writeFileSync(bodyFile, JSON.stringify(payload), { encoding: "utf8", mode: 0o600 });
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-        // Pass API key strictly via curl stdin (-K -) so it never touches disk or process argv
         const safeKeyHeader = String(key).replace(/[\r\n"\\]/g, "");
-        const curlStdinCfg = `header = "x-goog-api-key: ${safeKeyHeader}"\n`;
-        const curlArgs = [
-          "-sS",
-          "-X", "POST",
-          "-H", "Content-Type: application/json",
-          "-K", "-",
-          "--data-binary", `@${bodyFile}`,
-          "--max-time", "45"
-        ];
-        if (proxy) {
-          curlArgs.push("--proxy", proxy);
-        }
-        curlArgs.push("--", url);
+        const payloadJson = JSON.stringify(payload);
+        let resp;
 
-        const curlBin = process.platform === "win32" ? "curl.exe" : "curl";
-        const { stdout } = await runCurlWithStdinConfig(curlBin, curlArgs, curlStdinCfg, 50000);
-        const resp = JSON.parse(stdout);
+        // Prefer Node native fetch (TLS/HTTP keep-alive pooling, zero temp file & zero curl.exe spawn) when no proxy is required
+        if (!proxy) {
+          const fetchRes = await fetch(url, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": safeKeyHeader
+            },
+            body: payloadJson,
+            redirect: "error",
+            signal: AbortSignal.timeout(45000)
+          });
+          const respText = await fetchRes.text();
+          try {
+            resp = JSON.parse(respText);
+          } catch {
+            throw new Error(`HTTP ${fetchRes.status}: ${respText.replace(/\s+/g, " ").trim().slice(0, 200)}`);
+          }
+          if (!fetchRes.ok && !resp?.error) {
+            throw new Error(`Gemini API HTTP ${fetchRes.status}`);
+          }
+        } else {
+          fs.mkdirSync(tmpDir, { recursive: true });
+          bodyFile = path.join(tmpDir, `vis_req_${Date.now()}_${crypto.randomBytes(3).toString("hex")}.json`);
+          fs.writeFileSync(bodyFile, payloadJson, { encoding: "utf8", mode: 0o600 });
+          const curlStdinCfg = `header = "x-goog-api-key: ${safeKeyHeader}"\n`;
+          const curlArgs = [
+            "-sS",
+            "-X", "POST",
+            "-H", "Content-Type: application/json",
+            "-K", "-",
+            "--data-binary", `@${bodyFile}`,
+            "--max-time", "45",
+            "--proxy", proxy,
+            "--", url
+          ];
+          const curlBin = process.platform === "win32" ? "curl.exe" : "curl";
+          const { stdout } = await runCurlWithStdinConfig(curlBin, curlArgs, curlStdinCfg, 50000);
+          resp = JSON.parse(stdout);
+        }
+
         if (resp.error) {
           throw new Error(`Gemini API error ${resp.error.code || ""}: ${resp.error.message || JSON.stringify(resp.error)}`);
         }
@@ -411,7 +479,7 @@ export async function visionInspectGemini({
       primaryErr = new Error("GEMINI_API_KEY not set");
     }
 
-    // Optional fallback OpenAI-compatible vision endpoint (configured via config.json or VISION_FALLBACK_URL)
+    // Optional fallback OpenAI-compatible vision endpoint
     const resolvedFallbackUrl = (fallbackUrl || process.env.VISION_FALLBACK_URL || "").trim();
     if (!answerText && resolvedFallbackUrl) {
       const fbModels = Array.isArray(fallbackModels) && fallbackModels.length
@@ -517,7 +585,7 @@ export async function visionInspectGemini({
       answer: answerText || "(empty model response)"
     };
   } finally {
-    if (prepared?.jpegPath) { try { fs.rmSync(prepared.jpegPath, { force: true }); } catch {} }
+    if (prepared?.jpegPath && !prepared.isOriginalFile) { try { fs.rmSync(prepared.jpegPath, { force: true }); } catch {} }
     if (bodyFile) { try { fs.rmSync(bodyFile, { force: true }); } catch {} }
   }
 }

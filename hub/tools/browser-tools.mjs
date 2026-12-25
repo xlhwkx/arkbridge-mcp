@@ -181,7 +181,19 @@ export function registerBrowserTools(server, ctx) {
       } catch (err) {
         return { content: [{ type: "text", text: `[browser_devtools security] ${err?.message || err}` }], isError: true };
       }
-      return await callDevtoolsTool(action, args || {}, 60000, {
+      const effectiveArgs = { ...(args || {}) };
+      if (action === "take_screenshot" && !effectiveArgs.format) {
+        const outPathCandidate = String(
+          effectiveArgs.filePath || effectiveArgs.path || effectiveArgs.outputPath || effectiveArgs.savePath || ""
+        ).trim();
+        if (!/\.png$/i.test(outPathCandidate)) {
+          effectiveArgs.format = "jpeg";
+          if (effectiveArgs.quality === undefined) {
+            effectiveArgs.quality = 78;
+          }
+        }
+      }
+      return await callDevtoolsTool(action, effectiveArgs, 60000, {
         clientId: requestClientId,
         reconnect: Boolean(reconnect || browserUrl),
         browserUrl: browserUrl || "",

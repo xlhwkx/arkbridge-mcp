@@ -1,6 +1,6 @@
 param(
   [Parameter(Mandatory=$true)]
-  [ValidateSet("list-windows", "capture", "bring-to-front", "click", "drag", "type-text", "hotkey", "scroll", "clipboard-read", "clipboard-write", "worker")]
+  [ValidateSet("list-windows", "capture", "bring-to-front", "click", "drag", "type-text", "hotkey", "scroll", "clipboard-read", "clipboard-write", "ocr", "template-match", "wake-lock", "prepare-image", "worker")]
   [string]$Action,
   [string]$App = "",
   [int]$TargetPid = 0,
@@ -8,6 +8,14 @@ param(
   [int]$OnScreenOnly = 1,
   [string]$OutPath = "",
   [int]$MaxDimension = 0,
+  [ValidateSet("png", "jpeg", "jpg")]
+  [string]$Format = "png",
+  [int]$Quality = 78,
+  [int]$CropX = 0,
+  [int]$CropY = 0,
+  [int]$CropW = 0,
+  [int]$CropH = 0,
+  [string]$DiffHash = "",
   [double]$X = 0,
   [double]$Y = 0,
   [double]$ToX = 0,
@@ -28,7 +36,12 @@ param(
   [string]$By = "line",
   [int]$IncludeText = 1,
   [string]$ImagePath = "",
-  [string]$FilePath = ""
+  [string]$FilePath = "",
+  [AllowEmptyString()][string]$Query = "",
+  [string]$TemplatePath = "",
+  [double]$Threshold = 0.80,
+  [string]$Scales = "1.0",
+  [int]$Enable = 1
 )
 
 $ErrorActionPreference = "Stop"
@@ -45,10 +58,12 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 public static class HubWin32Desktop
@@ -103,14 +118,20 @@ public static class HubWin32Desktop
     [DllImport("user32.dll")]
     private static extern int GetSystemMetrics(int nIndex);
 
-    [DllImport("user32.dll")]
-    private static extern bool SetCursorPos(int x, int y);
-
-    [DllImport("user32.dll")]
-    private static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
-
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint SetThreadExecutionState(uint esFlags);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsClipboardFormatAvailable(uint format);
+
+    private const uint CF_TEXT = 1;
+    private const uint CF_BITMAP = 2;
+    private const uint CF_DIB = 8;
+    private const uint CF_UNICODETEXT = 13;
+    private const uint CF_HDROP = 15;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct INPUT
@@ -156,12 +177,26 @@ public static class HubWin32Desktop
         public ushort wParamH;
     }
 
+    private const uint INPUT_MOUSE = 0;
     private const uint INPUT_KEYBOARD = 1;
     private const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
     private const uint KEYEVENTF_KEYUP = 0x0002;
     private const uint KEYEVENTF_UNICODE = 0x0004;
+
+    private const uint MOUSEEVENTF_MOVE = 0x0001;
+    private const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
+    private const uint MOUSEEVENTF_LEFTUP = 0x0004;
+    private const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
+    private const uint MOUSEEVENTF_RIGHTUP = 0x0010;
+    private const uint MOUSEEVENTF_MIDDLEDOWN = 0x0020;
+    private const uint MOUSEEVENTF_MIDDLEUP = 0x0040;
     private const uint MOUSEEVENTF_WHEEL = 0x0800;
     private const uint MOUSEEVENTF_HWHEEL = 0x01000;
+    private const uint MOUSEEVENTF_VIRTUALDESK = 0x4000;
+    private const uint MOUSEEVENTF_ABSOLUTE = 0x8000;
+
+    private const uint ES_CONTINUOUS = 0x80000000;
+    private const uint ES_SYSTEM_REQUIRED = 0x00000001;
 
     [DllImport("user32.dll")]
     private static extern bool SetProcessDPIAware();
@@ -175,15 +210,28 @@ public static class HubWin32Desktop
     private const int DWMWA_CLOAKED = 14;
     private const int SM_CXSCREEN = 0;
     private const int SM_CYSCREEN = 1;
+    private const int SM_XVIRTUALSCREEN = 76;
+    private const int SM_YVIRTUALSCREEN = 77;
+    private const int SM_CXVIRTUALSCREEN = 78;
+    private const int SM_CYVIRTUALSCREEN = 79;
     private const int SW_RESTORE = 9;
     private const uint PW_RENDERFULLCONTENT = 2;
 
-    private const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
-    private const uint MOUSEEVENTF_LEFTUP = 0x0004;
-    private const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
-    private const uint MOUSEEVENTF_RIGHTUP = 0x0010;
-    private const uint MOUSEEVENTF_MIDDLEDOWN = 0x0020;
-    private const uint MOUSEEVENTF_MIDDLEUP = 0x0040;
+    private static ImageCodecInfo _jpegCodec;
+
+    private static ImageCodecInfo GetJpegCodec()
+    {
+        if (_jpegCodec != null) return _jpegCodec;
+        foreach (ImageCodecInfo c in ImageCodecInfo.GetImageEncoders())
+        {
+            if (c.FormatID == ImageFormat.Jpeg.Guid)
+            {
+                _jpegCodec = c;
+                return c;
+            }
+        }
+        return null;
+    }
 
     public static void EnableDpiAwareness()
     {
@@ -194,6 +242,45 @@ public static class HubWin32Desktop
         }
         catch { }
         try { SetProcessDPIAware(); } catch { }
+    }
+
+    public static uint SetWakeLock(bool enable)
+    {
+        uint flags = enable ? (ES_CONTINUOUS | ES_SYSTEM_REQUIRED) : ES_CONTINUOUS;
+        return SetThreadExecutionState(flags);
+    }
+
+    private static void SendMouseEvent(int dx, int dy, uint mouseData, uint flags)
+    {
+        INPUT[] inp = new INPUT[1];
+        inp[0].type = INPUT_MOUSE;
+        inp[0].u.mi = new MOUSEINPUT
+        {
+            dx = dx,
+            dy = dy,
+            mouseData = mouseData,
+            dwFlags = flags,
+            time = 0,
+            dwExtraInfo = UIntPtr.Zero
+        };
+        uint sent = SendInput(1, inp, Marshal.SizeOf(typeof(INPUT)));
+        if (sent == 0)
+        {
+            throw new Exception("SendInput blocked by Windows UIPI or desktop lock (target window may be running elevated/Administrator).");
+        }
+    }
+
+    private static void MoveCursorAbsolute(int screenX, int screenY)
+    {
+        int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        int vw = Math.Max(1, GetSystemMetrics(SM_CXVIRTUALSCREEN));
+        int vh = Math.Max(1, GetSystemMetrics(SM_CYVIRTUALSCREEN));
+        int absX = (int)Math.Round(((double)(screenX - vx) * 65535.0) / Math.Max(1, vw - 1));
+        int absY = (int)Math.Round(((double)(screenY - vy) * 65535.0) / Math.Max(1, vh - 1));
+        if (absX < 0) absX = 0; else if (absX > 65535) absX = 65535;
+        if (absY < 0) absY = 0; else if (absY > 65535) absY = 65535;
+        SendMouseEvent(absX, absY, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK);
     }
 
     private static bool IsCloaked(IntPtr hWnd)
@@ -346,35 +433,33 @@ public static class HubWin32Desktop
         return true;
     }
 
-    public static int[] CaptureToPng(int pid, long windowId, string outPath, int maxDim)
+    public static Bitmap CaptureRawBitmap(int pid, long windowId, out int originX, out int originY)
     {
         EnableDpiAwareness();
-        Bitmap raw = null;
-        Bitmap finalBmp = null;
-        int originX = 0;
-        int originY = 0;
-        try
+        originX = 0;
+        originY = 0;
+        if (pid > 0 || windowId > 0)
         {
-            if (pid > 0 || windowId > 0)
+            IntPtr hWnd = ResolveHwnd(pid, windowId);
+            if (hWnd == IntPtr.Zero)
             {
-                IntPtr hWnd = ResolveHwnd(pid, windowId);
-                if (hWnd == IntPtr.Zero)
-                {
-                    throw new Exception("Target window not found for pid=" + pid + ", window_id=" + windowId);
-                }
-                if (IsIconic(hWnd))
-                {
-                    ShowWindow(hWnd, SW_RESTORE);
-                    Thread.Sleep(120);
-                }
-                RECT rect;
-                if (!GetWindowRect(hWnd, out rect))
-                {
-                    throw new Exception("GetWindowRect failed for window_id=" + hWnd.ToInt64());
-                }
-                int w = Math.Max(1, rect.Right - rect.Left);
-                int h = Math.Max(1, rect.Bottom - rect.Top);
-                raw = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+                throw new Exception("Target window not found for pid=" + pid + ", window_id=" + windowId);
+            }
+            if (IsIconic(hWnd))
+            {
+                ShowWindow(hWnd, SW_RESTORE);
+                Thread.Sleep(120);
+            }
+            RECT rect;
+            if (!GetWindowRect(hWnd, out rect))
+            {
+                throw new Exception("GetWindowRect failed for window_id=" + hWnd.ToInt64());
+            }
+            int w = Math.Max(1, rect.Right - rect.Left);
+            int h = Math.Max(1, rect.Bottom - rect.Top);
+            Bitmap raw = new Bitmap(w, h, PixelFormat.Format24bppRgb);
+            try
+            {
                 bool pwOk = false;
                 using (Graphics g = Graphics.FromImage(raw))
                 {
@@ -391,69 +476,296 @@ public static class HubWin32Desktop
                 }
                 if (!pwOk || LooksMostlyEmpty(raw))
                 {
-                    try
-                    {
-                        using (Graphics g = Graphics.FromImage(raw))
-                        {
-                            g.CopyFromScreen(rect.Left, rect.Top, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);
-                        }
-                    }
-                    catch (System.ComponentModel.Win32Exception ex)
-                    {
-                        throw new Exception("Window screen capture failed (interactive Windows desktop session may be locked or RDP-disconnected): " + ex.Message, ex);
-                    }
-                }
-            }
-            else
-            {
-                Rectangle vs = SystemInformation.VirtualScreen;
-                originX = vs.Left;
-                originY = vs.Top;
-                int w = Math.Max(1, vs.Width > 0 ? vs.Width : GetSystemMetrics(SM_CXSCREEN));
-                int h = Math.Max(1, vs.Height > 0 ? vs.Height : GetSystemMetrics(SM_CYSCREEN));
-                raw = new Bitmap(w, h, PixelFormat.Format32bppArgb);
-                try
-                {
                     using (Graphics g = Graphics.FromImage(raw))
                     {
-                        g.CopyFromScreen(originX, originY, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);
+                        g.CopyFromScreen(rect.Left, rect.Top, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);
                     }
                 }
-                catch (System.ComponentModel.Win32Exception ex)
+                return raw;
+            }
+            catch (System.ComponentModel.Win32Exception ex)
+            {
+                raw.Dispose();
+                throw new Exception("Window screen capture failed (interactive Windows desktop session may be locked or RDP-disconnected): " + ex.Message, ex);
+            }
+            catch
+            {
+                raw.Dispose();
+                throw;
+            }
+        }
+        else
+        {
+            Rectangle vs = SystemInformation.VirtualScreen;
+            originX = vs.Left;
+            originY = vs.Top;
+            int w = Math.Max(1, vs.Width > 0 ? vs.Width : GetSystemMetrics(SM_CXSCREEN));
+            int h = Math.Max(1, vs.Height > 0 ? vs.Height : GetSystemMetrics(SM_CYSCREEN));
+            Bitmap raw = new Bitmap(w, h, PixelFormat.Format24bppRgb);
+            try
+            {
+                using (Graphics g = Graphics.FromImage(raw))
                 {
-                    throw new Exception("Desktop screen capture failed (interactive Windows desktop session may be locked or RDP-disconnected): " + ex.Message, ex);
+                    g.CopyFromScreen(originX, originY, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);
+                }
+                return raw;
+            }
+            catch (System.ComponentModel.Win32Exception ex)
+            {
+                raw.Dispose();
+                throw new Exception("Desktop screen capture failed (interactive Windows desktop session may be locked or RDP-disconnected): " + ex.Message, ex);
+            }
+            catch
+            {
+                raw.Dispose();
+                throw;
+            }
+        }
+    }
+
+    // 8x8 grid luminance hash (quantized 4-bit per cell -> 64 hex chars): detects frame diffs cleanly in <1ms
+    private static string ComputeGridHash8x8(Bitmap bmp)
+    {
+        using (Bitmap tiny = new Bitmap(8, 8, PixelFormat.Format24bppRgb))
+        {
+            using (Graphics g = Graphics.FromImage(tiny))
+            {
+                g.InterpolationMode = InterpolationMode.Bilinear;
+                g.DrawImage(bmp, 0, 0, 8, 8);
+            }
+            var rect = new Rectangle(0, 0, 8, 8);
+            BitmapData data = tiny.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+            try
+            {
+                int stride = data.Stride;
+                byte[] buf = new byte[stride * 8];
+                Marshal.Copy(data.Scan0, buf, 0, buf.Length);
+                char[] hex = new char[64];
+                const string digits = "0123456789abcdef";
+                int idx = 0;
+                for (int y = 0; y < 8; y++)
+                {
+                    int rowOff = y * stride;
+                    for (int x = 0; x < 8; x++)
+                    {
+                        int p = rowOff + x * 3;
+                        int lum = (buf[p + 2] * 77 + buf[p + 1] * 150 + buf[p] * 29) >> 8;
+                        hex[idx++] = digits[(lum >> 4) & 0x0f];
+                    }
+                }
+                return new string(hex);
+            }
+            finally
+            {
+                tiny.UnlockBits(data);
+            }
+        }
+    }
+
+    private static void SaveEncodedBitmap(Bitmap bmp, string outPath, string format, int quality)
+    {
+        bool isJpeg = string.Equals(format, "jpeg", StringComparison.OrdinalIgnoreCase) ||
+                      string.Equals(format, "jpg", StringComparison.OrdinalIgnoreCase);
+        if (isJpeg)
+        {
+            ImageCodecInfo codec = GetJpegCodec();
+            if (codec != null)
+            {
+                int q = Math.Max(20, Math.Min(98, quality > 0 ? quality : 78));
+                using (var encParams = new EncoderParameters(1))
+                {
+                    encParams.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)q);
+                    bmp.Save(outPath, codec, encParams);
+                    return;
                 }
             }
+            bmp.Save(outPath, ImageFormat.Jpeg);
+            return;
+        }
+        bmp.Save(outPath, ImageFormat.Png);
+    }
 
-            int origW = raw.Width;
-            int origH = raw.Height;
+    public sealed class CaptureResult
+    {
+        public bool unchanged;
+        public string hash;
+        public string format;
+        public int width;
+        public int height;
+        public int originalWidth;
+        public int originalHeight;
+        public int originX;
+        public int originY;
+        public long bytes;
+    }
+
+    public static CaptureResult CaptureSmart(
+        int pid,
+        long windowId,
+        string outPath,
+        int maxDim,
+        string format,
+        int quality,
+        int cropX,
+        int cropY,
+        int cropW,
+        int cropH,
+        string diffHash)
+    {
+        int originX, originY;
+        Bitmap raw = CaptureRawBitmap(pid, windowId, out originX, out originY);
+        Bitmap cropped = null;
+        Bitmap finalBmp = null;
+        try
+        {
+            Bitmap src = raw;
+            if (cropW > 0 && cropH > 0)
+            {
+                int rx = Math.Max(0, Math.Min(raw.Width - 1, cropX));
+                int ry = Math.Max(0, Math.Min(raw.Height - 1, cropY));
+                int rw = Math.Max(1, Math.Min(cropW, raw.Width - rx));
+                int rh = Math.Max(1, Math.Min(cropH, raw.Height - ry));
+                cropped = raw.Clone(new Rectangle(rx, ry, rw, rh), PixelFormat.Format24bppRgb);
+                src = cropped;
+                originX += rx;
+                originY += ry;
+            }
+
+            int origW = src.Width;
+            int origH = src.Height;
             int outW = origW;
             int outH = origH;
-
             if (maxDim > 0 && (origW > maxDim || origH > maxDim))
             {
                 double scale = Math.Min((double)maxDim / origW, (double)maxDim / origH);
                 outW = Math.Max(1, (int)Math.Round(origW * scale));
                 outH = Math.Max(1, (int)Math.Round(origH * scale));
-                finalBmp = new Bitmap(outW, outH, PixelFormat.Format32bppArgb);
+            }
+
+            string currentHash = ComputeGridHash8x8(src);
+            string normFmt = (string.Equals(format, "jpeg", StringComparison.OrdinalIgnoreCase) || string.Equals(format, "jpg", StringComparison.OrdinalIgnoreCase))
+                ? "jpeg"
+                : "png";
+
+            if (!string.IsNullOrEmpty(diffHash) && string.Equals(currentHash, diffHash, StringComparison.OrdinalIgnoreCase))
+            {
+                return new CaptureResult
+                {
+                    unchanged = true,
+                    hash = currentHash,
+                    format = normFmt,
+                    width = outW,
+                    height = outH,
+                    originalWidth = origW,
+                    originalHeight = origH,
+                    originX = originX,
+                    originY = originY,
+                    bytes = 0
+                };
+            }
+
+            if (outW != origW || outH != origH)
+            {
+                finalBmp = new Bitmap(outW, outH, PixelFormat.Format24bppRgb);
                 using (Graphics g = Graphics.FromImage(finalBmp))
                 {
                     g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                     g.SmoothingMode = SmoothingMode.HighQuality;
-                    g.DrawImage(raw, 0, 0, outW, outH);
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    g.DrawImage(src, 0, 0, outW, outH);
                 }
-                finalBmp.Save(outPath, ImageFormat.Png);
+                SaveEncodedBitmap(finalBmp, outPath, normFmt, quality);
             }
             else
             {
-                raw.Save(outPath, ImageFormat.Png);
+                SaveEncodedBitmap(src, outPath, normFmt, quality);
             }
 
-            return new int[] { outW, outH, origW, origH, originX, originY };
+            long fileBytes = 0;
+            try { fileBytes = new FileInfo(outPath).Length; } catch { }
+
+            return new CaptureResult
+            {
+                unchanged = false,
+                hash = currentHash,
+                format = normFmt,
+                width = outW,
+                height = outH,
+                originalWidth = origW,
+                originalHeight = origH,
+                originX = originX,
+                originY = originY,
+                bytes = fileBytes
+            };
         }
         finally
         {
             if (finalBmp != null) finalBmp.Dispose();
+            if (cropped != null) cropped.Dispose();
+            if (raw != null) raw.Dispose();
+        }
+    }
+
+    public static byte[] CaptureToMemoryPngBytes(int pid, long windowId, out int width, out int height, out int originX, out int originY)
+    {
+        using (Bitmap bmp = CaptureRawBitmap(pid, windowId, out originX, out originY))
+        {
+            width = bmp.Width;
+            height = bmp.Height;
+            using (var ms = new MemoryStream())
+            {
+                bmp.Save(ms, ImageFormat.Png);
+                return ms.ToArray();
+            }
+        }
+    }
+
+    public static int[] PrepareImageForVision(string inputPath, string outPath, int maxDim, int quality, int cropX, int cropY, int cropW, int cropH)
+    {
+        Bitmap raw = null;
+        Bitmap cropped = null;
+        Bitmap dst = null;
+        try
+        {
+            raw = new Bitmap(inputPath);
+            int fullW = raw.Width;
+            int fullH = raw.Height;
+            int rx = 0, ry = 0;
+            Bitmap src = raw;
+            if (cropW > 0 && cropH > 0)
+            {
+                rx = Math.Max(0, Math.Min(fullW - 1, cropX));
+                ry = Math.Max(0, Math.Min(fullH - 1, cropY));
+                int rw = Math.Max(1, Math.Min(cropW, fullW - rx));
+                int rh = Math.Max(1, Math.Min(cropH, fullH - ry));
+                cropped = raw.Clone(new Rectangle(rx, ry, rw, rh), PixelFormat.Format24bppRgb);
+                src = cropped;
+            }
+            int origW = src.Width;
+            int origH = src.Height;
+            int outW = origW;
+            int outH = origH;
+            int safeMax = maxDim > 0 ? Math.Max(256, maxDim) : 1280;
+            if (origW > safeMax || origH > safeMax)
+            {
+                double scale = Math.Min((double)safeMax / origW, (double)safeMax / origH);
+                outW = Math.Max(1, (int)Math.Round(origW * scale));
+                outH = Math.Max(1, (int)Math.Round(origH * scale));
+            }
+            dst = new Bitmap(outW, outH, PixelFormat.Format24bppRgb);
+            using (Graphics g = Graphics.FromImage(dst))
+            {
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.SmoothingMode = SmoothingMode.HighQuality;
+                g.DrawImage(src, 0, 0, outW, outH);
+            }
+            SaveEncodedBitmap(dst, outPath, "jpeg", quality > 0 ? quality : 84);
+            return new int[] { origW, origH, outW, outH, rx, ry, fullW, fullH };
+        }
+        finally
+        {
+            if (dst != null) dst.Dispose();
+            if (cropped != null) cropped.Dispose();
             if (raw != null) raw.Dispose();
         }
     }
@@ -516,14 +828,14 @@ public static class HubWin32Desktop
             upFlag = MOUSEEVENTF_MIDDLEUP;
         }
 
-        SetCursorPos(screenX, screenY);
+        MoveCursorAbsolute(screenX, screenY);
         Thread.Sleep(25);
         int clicks = Math.Max(1, Math.Min(3, count));
         for (int i = 0; i < clicks; i++)
         {
-            mouse_event(downFlag, 0, 0, 0, UIntPtr.Zero);
+            SendMouseEvent(0, 0, 0, downFlag);
             Thread.Sleep(20);
-            mouse_event(upFlag, 0, 0, 0, UIntPtr.Zero);
+            SendMouseEvent(0, 0, 0, upFlag);
             if (i + 1 < clicks) Thread.Sleep(45);
         }
 
@@ -580,9 +892,9 @@ public static class HubWin32Desktop
         int totalMs = Math.Max(0, Math.Min(10000, durationMs));
         int sleepPerStep = Math.Max(1, totalMs / nSteps);
 
-        SetCursorPos(sx0, sy0);
+        MoveCursorAbsolute(sx0, sy0);
         Thread.Sleep(25);
-        mouse_event(downFlag, 0, 0, 0, UIntPtr.Zero);
+        SendMouseEvent(0, 0, 0, downFlag);
         try
         {
             Thread.Sleep(20);
@@ -591,13 +903,13 @@ public static class HubWin32Desktop
                 double t = (double)i / (double)nSteps;
                 int cx = (int)Math.Round(sx0 + (sx1 - sx0) * t);
                 int cy = (int)Math.Round(sy0 + (sy1 - sy0) * t);
-                SetCursorPos(cx, cy);
+                MoveCursorAbsolute(cx, cy);
                 Thread.Sleep(sleepPerStep);
             }
         }
         finally
         {
-            mouse_event(upFlag, 0, 0, 0, UIntPtr.Zero);
+            try { SendMouseEvent(0, 0, 0, upFlag); } catch { }
         }
         return new int[] { sx0, sy0, sx1, sy1 };
     }
@@ -829,7 +1141,7 @@ public static class HubWin32Desktop
 
         if (moveCursor)
         {
-            SetCursorPos(screenX, screenY);
+            MoveCursorAbsolute(screenX, screenY);
             Thread.Sleep(25);
         }
 
@@ -841,7 +1153,7 @@ public static class HubWin32Desktop
 
         for (int i = 0; i < steps; i++)
         {
-            mouse_event(flag, 0, 0, unchecked((uint)delta), UIntPtr.Zero);
+            SendMouseEvent(0, 0, unchecked((uint)delta), flag);
             if (i + 1 < steps) Thread.Sleep(12);
         }
 
@@ -868,17 +1180,40 @@ public static class HubWin32Desktop
         return result;
     }
 
+    private static T WithClipboardRetry<T>(Func<T> fn)
+    {
+        int[] delays = new int[] { 30, 60, 120, 200, 300 };
+        Exception last = null;
+        for (int attempt = 0; attempt < delays.Length; attempt++)
+        {
+            try
+            {
+                return fn();
+            }
+            catch (ExternalException ex)
+            {
+                last = ex;
+                Thread.Sleep(delays[attempt]);
+            }
+        }
+        return fn();
+    }
+
     public static Dictionary<string, object> ClipboardRead(bool includeText)
     {
-        return RunSta(() =>
+        bool hasText = IsClipboardFormatAvailable(CF_UNICODETEXT) || IsClipboardFormatAvailable(CF_TEXT);
+        bool hasImage = IsClipboardFormatAvailable(CF_BITMAP) || IsClipboardFormatAvailable(CF_DIB);
+        bool hasFiles = IsClipboardFormatAvailable(CF_HDROP);
+        var res = new Dictionary<string, object>();
+        res["has_text"] = hasText;
+        res["has_image"] = hasImage;
+        res["has_files"] = hasFiles;
+        if ((!includeText || !hasText) && !hasFiles)
         {
-            var res = new Dictionary<string, object>();
-            bool hasText = Clipboard.ContainsText();
-            bool hasImage = Clipboard.ContainsImage();
-            bool hasFiles = Clipboard.ContainsFileDropList();
-            res["has_text"] = hasText;
-            res["has_image"] = hasImage;
-            res["has_files"] = hasFiles;
+            return res;
+        }
+        return RunSta(() => WithClipboardRetry(() =>
+        {
             if (includeText && hasText)
             {
                 res["text"] = Clipboard.GetText(TextDataFormat.UnicodeText);
@@ -894,12 +1229,12 @@ public static class HubWin32Desktop
                 res["files"] = files;
             }
             return res;
-        });
+        }));
     }
 
     public static string ClipboardWrite(string text, string imagePath, string filePath)
     {
-        return RunSta(() =>
+        return RunSta(() => WithClipboardRetry(() =>
         {
             if (!string.IsNullOrEmpty(imagePath))
             {
@@ -928,12 +1263,539 @@ public static class HubWin32Desktop
             }
             Clipboard.SetText(text, TextDataFormat.UnicodeText);
             return "text";
-        });
+        }));
+    }
+
+    // ---- Built-in Parallel Coarse-to-Fine NCC Template Matcher (compiled once in worker!) ----
+    private static byte[] ToGray(Bitmap bmp, out int w, out int h)
+    {
+        w = bmp.Width;
+        h = bmp.Height;
+        var rect = new Rectangle(0, 0, w, h);
+        var data = bmp.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+        int stride = data.Stride;
+        byte[] raw = new byte[stride * h];
+        Marshal.Copy(data.Scan0, raw, 0, raw.Length);
+        bmp.UnlockBits(data);
+        byte[] gray = new byte[w * h];
+        for (int y = 0; y < h; y++)
+        {
+            int rowOff = y * stride;
+            int gOff = y * w;
+            for (int x = 0; x < w; x++)
+            {
+                int p = rowOff + x * 3;
+                gray[gOff + x] = (byte)((raw[p + 2] * 77 + raw[p + 1] * 150 + raw[p] * 29) >> 8);
+            }
+        }
+        return gray;
+    }
+
+    private static double EvalNcc(byte[] s, int sw, byte[] t, int tw, int th, int ox, int oy, int step, double tMean, double tNorm)
+    {
+        double sSum = 0, sSq = 0, dot = 0;
+        int n = 0;
+        for (int y = 0; y < th; y += step)
+        {
+            int sRow = (oy + y) * sw + ox;
+            int tRow = y * tw;
+            for (int x = 0; x < tw; x += step)
+            {
+                double sv = s[sRow + x];
+                double tv = t[tRow + x];
+                sSum += sv;
+                sSq += sv * sv;
+                dot += sv * (tv - tMean);
+                n++;
+            }
+        }
+        double sVar = sSq - (sSum * sSum) / n;
+        if (sVar < 1e-6) return 0.0;
+        double denom = Math.Sqrt(sVar) * tNorm;
+        return denom > 1e-6 ? dot / denom : 0.0;
+    }
+
+    private static void ComputeTemplateStats(byte[] t, int tw, int th, int step, out double mean, out double norm)
+    {
+        double sum = 0;
+        int n = 0;
+        for (int y = 0; y < th; y += step)
+        {
+            int row = y * tw;
+            for (int x = 0; x < tw; x += step) { sum += t[row + x]; n++; }
+        }
+        mean = sum / Math.Max(1, n);
+        double sq = 0;
+        for (int y = 0; y < th; y += step)
+        {
+            int row = y * tw;
+            for (int x = 0; x < tw; x += step)
+            {
+                double d = t[row + x] - mean;
+                sq += d * d;
+            }
+        }
+        norm = Math.Sqrt(sq);
+    }
+
+    private static void InsertCandidate(double[] topS, int[] topX, int[] topY, int maxC, int nmsDistX, int nmsDistY, double scVal, int x, int y)
+    {
+        int nearIdx = -1;
+        for (int k = 0; k < maxC; k++)
+        {
+            if (topS[k] < -1.5) break;
+            if (Math.Abs(x - topX[k]) < nmsDistX && Math.Abs(y - topY[k]) < nmsDistY)
+            {
+                nearIdx = k;
+                break;
+            }
+        }
+        if (nearIdx >= 0)
+        {
+            if (scVal > topS[nearIdx])
+            {
+                topS[nearIdx] = scVal;
+                topX[nearIdx] = x;
+                topY[nearIdx] = y;
+                int pos = nearIdx;
+                while (pos > 0 && topS[pos] > topS[pos - 1])
+                {
+                    double tmpS = topS[pos - 1]; topS[pos - 1] = topS[pos]; topS[pos] = tmpS;
+                    int tmpX = topX[pos - 1]; topX[pos - 1] = topX[pos]; topX[pos] = tmpX;
+                    int tmpY = topY[pos - 1]; topY[pos - 1] = topY[pos]; topY[pos] = tmpY;
+                    pos--;
+                }
+            }
+        }
+        else if (scVal > topS[maxC - 1])
+        {
+            int pos = maxC - 1;
+            while (pos > 0 && scVal > topS[pos - 1])
+            {
+                topS[pos] = topS[pos - 1];
+                topX[pos] = topX[pos - 1];
+                topY[pos] = topY[pos - 1];
+                pos--;
+            }
+            topS[pos] = scVal;
+            topX[pos] = x;
+            topY[pos] = y;
+        }
+    }
+
+    public sealed class TemplateMatchResult
+    {
+        public bool found;
+        public double score;
+        public double threshold;
+        public int x;
+        public int y;
+        public int width;
+        public int height;
+        public int cx;
+        public int cy;
+        public double scale;
+        public int screenWidth;
+        public int screenHeight;
+        public int originX;
+        public int originY;
+    }
+
+    public static TemplateMatchResult MatchTemplate(int pid, long windowId, string screenPath, string templatePath, double threshold, double[] scales)
+    {
+        int originX = 0, originY = 0;
+        Bitmap sBmp = null;
+        try
+        {
+            if (!string.IsNullOrEmpty(screenPath))
+            {
+                sBmp = new Bitmap(screenPath);
+            }
+            else
+            {
+                sBmp = CaptureRawBitmap(pid, windowId, out originX, out originY);
+            }
+            using (var tOrig = new Bitmap(templatePath))
+            {
+                int sw, sh;
+                byte[] sGray = ToGray(sBmp, out sw, out sh);
+
+                double bestScore = -1.0;
+                int bestX = 0, bestY = 0, bestW = 0, bestH = 0;
+                double bestScale = 1.0;
+
+                foreach (double sc in scales)
+                {
+                    int tw = Math.Max(4, (int)Math.Round(tOrig.Width * sc));
+                    int th = Math.Max(4, (int)Math.Round(tOrig.Height * sc));
+                    if (tw > sw || th > sh) continue;
+
+                    Bitmap tBmp = (tw == tOrig.Width && th == tOrig.Height) ? tOrig : new Bitmap(tOrig, new Size(tw, th));
+                    try
+                    {
+                        int dummyW, dummyH;
+                        byte[] tGray = ToGray(tBmp, out dummyW, out dummyH);
+
+                        int coarseStep = (tw >= 24 && th >= 24) ? 4 : 2;
+                        int scanStride = coarseStep;
+                        double cMean, cNorm;
+                        ComputeTemplateStats(tGray, tw, th, coarseStep, out cMean, out cNorm);
+                        if (cNorm < 1e-6) continue;
+
+                        int maxC = 5;
+                        int nmsDistX = Math.Max(scanStride * 2, tw / 2);
+                        int nmsDistY = Math.Max(scanStride * 2, th / 2);
+                        double[] topS = new double[maxC];
+                        int[] topX = new int[maxC];
+                        int[] topY = new int[maxC];
+                        for (int i = 0; i < maxC; i++) topS[i] = -2.0;
+
+                        int maxX = sw - tw;
+                        int maxY = sh - th;
+                        int rowCount = (maxY / scanStride) + 1;
+                        object mergeLock = new object();
+
+                        Parallel.For(0, rowCount,
+                            () =>
+                            {
+                                double[] ls = new double[maxC];
+                                for (int i = 0; i < maxC; i++) ls[i] = -2.0;
+                                return new Tuple<double[], int[], int[]>(ls, new int[maxC], new int[maxC]);
+                            },
+                            (rowIdx, state, local) =>
+                            {
+                                int y = rowIdx * scanStride;
+                                for (int x = 0; x <= maxX; x += scanStride)
+                                {
+                                    double scVal = EvalNcc(sGray, sw, tGray, tw, th, x, y, coarseStep, cMean, cNorm);
+                                    if (scVal > local.Item1[maxC - 1])
+                                    {
+                                        InsertCandidate(local.Item1, local.Item2, local.Item3, maxC, nmsDistX, nmsDistY, scVal, x, y);
+                                    }
+                                }
+                                return local;
+                            },
+                            (local) =>
+                            {
+                                lock (mergeLock)
+                                {
+                                    for (int i = 0; i < maxC; i++)
+                                    {
+                                        if (local.Item1[i] < -1.5) break;
+                                        InsertCandidate(topS, topX, topY, maxC, nmsDistX, nmsDistY, local.Item1[i], local.Item2[i], local.Item3[i]);
+                                    }
+                                }
+                            });
+
+                        double fMean, fNorm;
+                        ComputeTemplateStats(tGray, tw, th, 1, out fMean, out fNorm);
+                        if (fNorm < 1e-6) continue;
+
+                        for (int i = 0; i < maxC; i++)
+                        {
+                            if (topS[i] < -1.5) break;
+                            int y0 = Math.Max(0, topY[i] - scanStride);
+                            int y1 = Math.Min(maxY, topY[i] + scanStride);
+                            int x0 = Math.Max(0, topX[i] - scanStride);
+                            int x1 = Math.Min(maxX, topX[i] + scanStride);
+                            for (int y = y0; y <= y1; y++)
+                            {
+                                for (int x = x0; x <= x1; x++)
+                                {
+                                    double scVal = EvalNcc(sGray, sw, tGray, tw, th, x, y, 1, fMean, fNorm);
+                                    if (scVal > bestScore)
+                                    {
+                                        bestScore = scVal;
+                                        bestX = x;
+                                        bestY = y;
+                                        bestW = tw;
+                                        bestH = th;
+                                        bestScale = sc;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        if (!ReferenceEquals(tBmp, tOrig)) tBmp.Dispose();
+                    }
+                }
+
+                bool found = bestScore >= threshold;
+                return new TemplateMatchResult
+                {
+                    found = found,
+                    score = Math.Round(bestScore, 4),
+                    threshold = Math.Round(threshold, 4),
+                    x = bestX,
+                    y = bestY,
+                    width = bestW,
+                    height = bestH,
+                    cx = bestX + bestW / 2,
+                    cy = bestY + bestH / 2,
+                    scale = Math.Round(bestScale, 2),
+                    screenWidth = sw,
+                    screenHeight = sh,
+                    originX = originX,
+                    originY = originY
+                };
+            }
+        }
+        finally
+        {
+            if (sBmp != null) sBmp.Dispose();
+        }
     }
 }
 "@
 
 Add-Type -TypeDefinition $cs -ReferencedAssemblies @("System.Drawing", "System.Windows.Forms")
+
+# ---- Lazy-loaded & cached WinRT OcrEngine inside persistent worker (zero PS cold start, zero disk PNG) ----
+$script:HubOcrReady = $false
+$script:HubOcrAsTask = $null
+$script:HubOcrEngine = $null
+
+function Ensure-WinRtOcr {
+  if ($script:HubOcrReady -and $null -ne $script:HubOcrEngine) { return }
+  Add-Type -AssemblyName System.Runtime.WindowsRuntime
+  [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime] | Out-Null
+  [Windows.Storage.Streams.InMemoryRandomAccessStream, Windows.Storage.Streams, ContentType=WindowsRuntime] | Out-Null
+  [Windows.Storage.Streams.DataWriter, Windows.Storage.Streams, ContentType=WindowsRuntime] | Out-Null
+  [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime] | Out-Null
+  [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
+  [Windows.Globalization.Language, Windows.Globalization, ContentType=WindowsRuntime] | Out-Null
+
+  $script:HubOcrAsTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+  })[0]
+
+  $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+  # On English Windows systems, supplement/prefer zh-Hans-CN if installed so both Chinese + English text are recognized
+  $userTag = if ($engine -and $engine.RecognizerLanguage) { [string]$engine.RecognizerLanguage.LanguageTag } else { "" }
+  if (-not $engine -or ($userTag -notlike "zh*")) {
+    try {
+      $zhLang = [Windows.Globalization.Language]::new("zh-Hans-CN")
+      $zhEngine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($zhLang)
+      if ($zhEngine) { $engine = $zhEngine }
+    } catch {}
+  }
+  if (-not $engine) {
+    foreach ($tag in @("zh-Hans-CN", "en-US")) {
+      try {
+        $lang = [Windows.Globalization.Language]::new($tag)
+        $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($lang)
+        if ($engine) { break }
+      } catch {}
+    }
+  }
+  if (-not $engine) {
+    throw "No Windows WinRT OCR language pack available on this machine."
+  }
+  $script:HubOcrEngine = $engine
+  $script:HubOcrReady = $true
+}
+
+function Await-WinRtTask($WinRtTask, $ResultType) {
+  $netTask = $script:HubOcrAsTask.MakeGenericMethod($ResultType).Invoke($null, @($WinRtTask))
+  $netTask.Wait(-1) | Out-Null
+  return $netTask.Result
+}
+
+function Invoke-WinRtOcrAction {
+  param(
+    [int]$PidArg = 0,
+    [long]$WinIdArg = 0,
+    [string]$ImgPathArg = "",
+    [string]$QueryArg = ""
+  )
+  Ensure-WinRtOcr
+  $stream = $null
+  $writer = $null
+  $bitmap = $null
+  $imgWidth = 0
+  $imgHeight = 0
+  $originX = 0
+  $originY = 0
+  $invScaleX = 1.0
+  $invScaleY = 1.0
+  $ocrResult = $null
+
+  try {
+    if ($ImgPathArg) {
+      $fullPath = [System.IO.Path]::GetFullPath($ImgPathArg)
+      $file = Await-WinRtTask ([Windows.Storage.StorageFile]::GetFileFromPathAsync($fullPath)) ([Windows.Storage.StorageFile])
+      $stream = Await-WinRtTask ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+    } else {
+      $capW = 0; $capH = 0; $capOx = 0; $capOy = 0
+      $pngBytes = [HubWin32Desktop]::CaptureToMemoryPngBytes($PidArg, $WinIdArg, [ref]$capW, [ref]$capH, [ref]$capOx, [ref]$capOy)
+      $originX = $capOx
+      $originY = $capOy
+      $stream = [Windows.Storage.Streams.InMemoryRandomAccessStream]::new()
+      $writer = [Windows.Storage.Streams.DataWriter]::new($stream.GetOutputStreamAt(0))
+      $writer.WriteBytes($pngBytes)
+      $null = Await-WinRtTask ($writer.StoreAsync()) ([uint32])
+      $stream.Seek(0)
+    }
+
+    $decoder = Await-WinRtTask ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+    $imgWidth = [int]$decoder.PixelWidth
+    $imgHeight = [int]$decoder.PixelHeight
+    $maxDim = 4096
+    try {
+      $engineMax = [int][Windows.Media.Ocr.OcrEngine]::MaxImageDimension
+      if ($engineMax -gt 0) { $maxDim = $engineMax }
+    } catch {}
+    if ($imgWidth -gt $maxDim -or $imgHeight -gt $maxDim) {
+      $scale = [Math]::Min([double]$maxDim / [double]$imgWidth, [double]$maxDim / [double]$imgHeight)
+      $scaledW = [uint32][Math]::Max(1, [Math]::Floor($imgWidth * $scale))
+      $scaledH = [uint32][Math]::Max(1, [Math]::Floor($imgHeight * $scale))
+      $transform = [Windows.Graphics.Imaging.BitmapTransform]::new()
+      $transform.ScaledWidth = $scaledW
+      $transform.ScaledHeight = $scaledH
+      $transform.InterpolationMode = [Windows.Graphics.Imaging.BitmapInterpolationMode]::Fant
+      $bitmap = Await-WinRtTask ($decoder.GetSoftwareBitmapAsync(
+        $decoder.BitmapPixelFormat,
+        $decoder.BitmapAlphaMode,
+        $transform,
+        [Windows.Graphics.Imaging.ExifOrientationMode]::IgnoreExifOrientation,
+        [Windows.Graphics.Imaging.ColorManagementMode]::DoNotColorManage
+      )) ([Windows.Graphics.Imaging.SoftwareBitmap])
+      $invScaleX = [double]$imgWidth / [double]$scaledW
+      $invScaleY = [double]$imgHeight / [double]$scaledH
+    } else {
+      $bitmap = Await-WinRtTask ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+    }
+    $ocrResult = Await-WinRtTask ($script:HubOcrEngine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+  } finally {
+    if ($bitmap) { try { $bitmap.Dispose() } catch {} }
+    if ($writer) { try { $writer.DetachStream() | Out-Null; $writer.Dispose() } catch {} }
+    if ($stream) { try { $stream.Dispose() } catch {} }
+  }
+
+  $linesOut = @()
+  $matchesOut = @()
+  $terms = @()
+  if ($QueryArg) {
+    $terms = ($QueryArg -split '\|') | ForEach-Object { $_.Trim() } | Where-Object { $_.Length -gt 0 }
+  }
+
+  foreach ($line in $ocrResult.Lines) {
+    $minX = [double]::PositiveInfinity
+    $minY = [double]::PositiveInfinity
+    $maxX = 0.0
+    $maxY = 0.0
+    $wordSpans = @()
+    $sb = [System.Text.StringBuilder]::new()
+    $prevWordText = ""
+    foreach ($w in $line.Words) {
+      $r = $w.BoundingRect
+      $rx = $r.X * $invScaleX
+      $ry = $r.Y * $invScaleY
+      $rw = $r.Width * $invScaleX
+      $rh = $r.Height * $invScaleY
+      if ($rx -lt $minX) { $minX = $rx }
+      if ($ry -lt $minY) { $minY = $ry }
+      if (($rx + $rw) -gt $maxX) { $maxX = $rx + $rw }
+      if (($ry + $rh) -gt $maxY) { $maxY = $ry + $rh }
+      $wt = [string]$w.Text
+      if ($sb.Length -gt 0) {
+        $prevIsCjk = $prevWordText -match '[\u4e00-\u9fff]$'
+        $currIsCjk = $wt -match '^[\u4e00-\u9fff]'
+        if (-not ($prevIsCjk -and $currIsCjk)) {
+          [void]$sb.Append(' ')
+        }
+      }
+      $sIdx = $sb.Length
+      [void]$sb.Append($wt)
+      $eIdx = $sb.Length
+      $wordSpans += [pscustomobject]@{ start = $sIdx; end = $eIdx; x = $rx; y = $ry; w = $rw; h = $rh }
+      $prevWordText = $wt
+    }
+    if ([double]::IsInfinity($minX)) { continue }
+    $wVal = [Math]::Round($maxX - $minX)
+    $hVal = [Math]::Round($maxY - $minY)
+    $xVal = [Math]::Round($minX)
+    $yVal = [Math]::Round($minY)
+    $cx = [Math]::Round($minX + ($maxX - $minX) / 2.0)
+    $cy = [Math]::Round($minY + ($maxY - $minY) / 2.0)
+    $compactText = if ($sb.Length -gt 0) { $sb.ToString() } else { ($line.Text -replace '(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])', '') }
+    $item = [ordered]@{
+      text = $compactText
+      x = $xVal
+      y = $yVal
+      width = $wVal
+      height = $hVal
+      cx = $cx
+      cy = $cy
+    }
+    $linesOut += $item
+
+    if ($terms.Count -gt 0) {
+      $matchedItem = $null
+      foreach ($t in $terms) {
+        $hitIdx = $compactText.IndexOf($t, [System.StringComparison]::OrdinalIgnoreCase)
+        if ($hitIdx -ge 0) {
+          $hitEnd = $hitIdx + $t.Length
+          $mMinX = [double]::PositiveInfinity
+          $mMinY = [double]::PositiveInfinity
+          $mMaxX = 0.0
+          $mMaxY = 0.0
+          foreach ($sp in $wordSpans) {
+            if ($sp.end -gt $hitIdx -and $sp.start -lt $hitEnd) {
+              if ($sp.x -lt $mMinX) { $mMinX = $sp.x }
+              if ($sp.y -lt $mMinY) { $mMinY = $sp.y }
+              if (($sp.x + $sp.w) -gt $mMaxX) { $mMaxX = $sp.x + $sp.w }
+              if (($sp.y + $sp.h) -gt $mMaxY) { $mMaxY = $sp.y + $sp.h }
+            }
+          }
+          if (-not [double]::IsInfinity($mMinX)) {
+            $matchedItem = [ordered]@{
+              text = $compactText
+              matchedTerm = $t
+              x = [Math]::Round($mMinX)
+              y = [Math]::Round($mMinY)
+              width = [Math]::Round($mMaxX - $mMinX)
+              height = [Math]::Round($mMaxY - $mMinY)
+              cx = [Math]::Round($mMinX + ($mMaxX - $mMinX) / 2.0)
+              cy = [Math]::Round($mMinY + ($mMaxY - $mMinY) / 2.0)
+            }
+          } else {
+            $matchedItem = $item
+          }
+          break
+        }
+        if ($line.Text.IndexOf($t, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+          $matchedItem = $item
+          break
+        }
+      }
+      if ($null -ne $matchedItem) {
+        $matchesOut += $matchedItem
+      }
+    }
+  }
+
+  $maxLines = if ($terms.Count -gt 0 -and $matchesOut.Count -gt 0) { 40 } else { 80 }
+  $selectedLines = @()
+  for ($i = 0; $i -lt $linesOut.Count -and $i -lt $maxLines; $i++) {
+    $selectedLines += $linesOut[$i]
+  }
+
+  return [ordered]@{
+    ok = $true
+    backend = "win32-worker-ocr"
+    width = $imgWidth
+    height = $imgHeight
+    originX = $originX
+    originY = $originY
+    lineCount = $linesOut.Count
+    query = $QueryArg
+    matches = $matchesOut
+    lines = $selectedLines
+  }
+}
 
 function Invoke-DesktopAction {
   param(
@@ -944,6 +1806,13 @@ function Invoke-DesktopAction {
     [int]$OnScreenArg = 1,
     [string]$OutPathArg = "",
     [int]$MaxDimArg = 0,
+    [string]$FmtArg = "png",
+    [int]$QualArg = 78,
+    [int]$CropXArg = 0,
+    [int]$CropYArg = 0,
+    [int]$CropWArg = 0,
+    [int]$CropHArg = 0,
+    [string]$DiffHashArg = "",
     [double]$XArg = 0,
     [double]$YArg = 0,
     [double]$ToXArg = 0,
@@ -961,7 +1830,12 @@ function Invoke-DesktopAction {
     [string]$ByArg = "line",
     [int]$IncTxtArg = 1,
     [string]$ImgPathArg = "",
-    [string]$FilePathArg = ""
+    [string]$FilePathArg = "",
+    [string]$QueryArg = "",
+    [string]$TplPathArg = "",
+    [double]$ThreshArg = 0.80,
+    [string]$ScalesArg = "1.0",
+    [int]$EnableArg = 1
   )
 
   switch ($Act) {
@@ -1002,21 +1876,112 @@ function Invoke-DesktopAction {
       if ($parentDir -and -not (Test-Path $parentDir)) {
         New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
       }
-      $dims = [HubWin32Desktop]::CaptureToPng($PidArg, $WinIdArg, $fullOut, $MaxDimArg)
-      $sx = if ($dims[0] -gt 0) { [Math]::Round([double]$dims[2] / [double]$dims[0], 4) } else { 1.0 }
-      $sy = if ($dims[1] -gt 0) { [Math]::Round([double]$dims[3] / [double]$dims[1], 4) } else { 1.0 }
+      $cap = [HubWin32Desktop]::CaptureSmart($PidArg, $WinIdArg, $fullOut, $MaxDimArg, $FmtArg, $QualArg, $CropXArg, $CropYArg, $CropWArg, $CropHArg, $DiffHashArg)
+      $sx = if ($cap.width -gt 0) { [Math]::Round([double]$cap.originalWidth / [double]$cap.width, 4) } else { 1.0 }
+      $sy = if ($cap.height -gt 0) { [Math]::Round([double]$cap.originalHeight / [double]$cap.height, 4) } else { 1.0 }
+      if ($cap.unchanged) {
+        return [ordered]@{
+          ok = $true
+          unchanged = $true
+          hash = $cap.hash
+          format = $cap.format
+          width = $cap.width
+          height = $cap.height
+          originalWidth = $cap.originalWidth
+          originalHeight = $cap.originalHeight
+          originX = $cap.originX
+          originY = $cap.originY
+          scaleX = $sx
+          scaleY = $sy
+        }
+      }
       return [ordered]@{
         ok = $true
         backend = "win32-native-fallback"
         outPath = $fullOut
-        width = $dims[0]
-        height = $dims[1]
-        originalWidth = $dims[2]
-        originalHeight = $dims[3]
-        originX = $dims[4]
-        originY = $dims[5]
+        format = $cap.format
+        hash = $cap.hash
+        bytes = $cap.bytes
+        width = $cap.width
+        height = $cap.height
+        originalWidth = $cap.originalWidth
+        originalHeight = $cap.originalHeight
+        originX = $cap.originX
+        originY = $cap.originY
         scaleX = $sx
         scaleY = $sy
+      }
+    }
+    "prepare-image" {
+      if (-not $ImgPathArg) { throw "Missing -ImagePath for prepare-image action" }
+      if (-not $OutPathArg) { throw "Missing -OutPath for prepare-image action" }
+      $fullIn = [System.IO.Path]::GetFullPath($ImgPathArg)
+      $fullOut = [System.IO.Path]::GetFullPath($OutPathArg)
+      $parentDir = [System.IO.Path]::GetDirectoryName($fullOut)
+      if ($parentDir -and -not (Test-Path $parentDir)) {
+        New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
+      }
+      $dims = [HubWin32Desktop]::PrepareImageForVision($fullIn, $fullOut, $MaxDimArg, $QualArg, $CropXArg, $CropYArg, $CropWArg, $CropHArg)
+      return [ordered]@{
+        ok = $true
+        outPath = $fullOut
+        origW = $dims[0]
+        origH = $dims[1]
+        sentW = $dims[2]
+        sentH = $dims[3]
+        cropX = $dims[4]
+        cropY = $dims[5]
+        fullW = $dims[6]
+        fullH = $dims[7]
+      }
+    }
+    "ocr" {
+      return (Invoke-WinRtOcrAction -PidArg $PidArg -WinIdArg $WinIdArg -ImgPathArg $ImgPathArg -QueryArg $QueryArg)
+    }
+    "template-match" {
+      if (-not $TplPathArg) { throw "Missing -TemplatePath for template-match action" }
+      $fullTpl = [System.IO.Path]::GetFullPath($TplPathArg)
+      $scaleVals = [double[]]@(
+        $ScalesArg -split ',' |
+          ForEach-Object { $_.Trim() } |
+          Where-Object { $_.Length -gt 0 } |
+          ForEach-Object {
+            $v = 0.0
+            if ([double]::TryParse($_, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$v) -and $v -gt 0.05 -and $v -le 5.0) {
+              $v
+            }
+          }
+      )
+      if ($scaleVals.Length -eq 0) {
+        throw "No valid scale factors (expected positive numbers in 0.05..5.0, e.g. '1.0' or '0.8,1.0,1.2')."
+      }
+      $res = [HubWin32Desktop]::MatchTemplate($PidArg, $WinIdArg, $ImgPathArg, $fullTpl, $ThreshArg, $scaleVals)
+      return [ordered]@{
+        ok = $true
+        backend = "win32-worker-template-match"
+        found = $res.found
+        score = $res.score
+        threshold = $res.threshold
+        x = $res.x
+        y = $res.y
+        width = $res.width
+        height = $res.height
+        cx = $res.cx
+        cy = $res.cy
+        scale = $res.scale
+        screenWidth = $res.screenWidth
+        screenHeight = $res.screenHeight
+        originX = $res.originX
+        originY = $res.originY
+      }
+    }
+    "wake-lock" {
+      $prev = [HubWin32Desktop]::SetWakeLock($EnableArg -ne 0)
+      return [ordered]@{
+        ok = $true
+        backend = "win32-native-fallback"
+        enabled = ($EnableArg -ne 0)
+        prevState = $prev
       }
     }
     "bring-to-front" {
@@ -1131,7 +2096,7 @@ function Invoke-DesktopAction {
 
 if ($Action -eq "worker") {
   [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
-  ([ordered]@{ ready = $true; backend = "win32-native-fallback"; pid = $PID } | ConvertTo-Json -Compress)
+  [Console]::Out.WriteLine(([ordered]@{ ready = $true; backend = "win32-native-fallback"; pid = $PID } | ConvertTo-Json -Compress))
   [Console]::Out.Flush()
   while ($true) {
     $line = [Console]::In.ReadLine()
@@ -1143,12 +2108,12 @@ if ($Action -eq "worker") {
       $reqId = $req.id
       $reqAct = [string]$req.Action
       if ($reqAct -eq "ping") {
-        ([ordered]@{ id = $reqId; ok = $true; result = [ordered]@{ pong = $true } } | ConvertTo-Json -Depth 4 -Compress)
+        [Console]::Out.WriteLine(([ordered]@{ id = $reqId; ok = $true; result = [ordered]@{ pong = $true } } | ConvertTo-Json -Depth 4 -Compress))
         [Console]::Out.Flush()
         continue
       }
       if ($reqAct -eq "quit") {
-        ([ordered]@{ id = $reqId; ok = $true; result = [ordered]@{ bye = $true } } | ConvertTo-Json -Depth 4 -Compress)
+        [Console]::Out.WriteLine(([ordered]@{ id = $reqId; ok = $true; result = [ordered]@{ bye = $true } } | ConvertTo-Json -Depth 4 -Compress))
         [Console]::Out.Flush()
         break
       }
@@ -1159,6 +2124,13 @@ if ($Action -eq "worker") {
       if ($null -ne $req.OnScreenOnly) { $invokeParams.OnScreenArg = [int]$req.OnScreenOnly }
       if ($null -ne $req.OutPath) { $invokeParams.OutPathArg = [string]$req.OutPath }
       if ($null -ne $req.MaxDimension) { $invokeParams.MaxDimArg = [int]$req.MaxDimension }
+      if ($null -ne $req.Format) { $invokeParams.FmtArg = [string]$req.Format }
+      if ($null -ne $req.Quality) { $invokeParams.QualArg = [int]$req.Quality }
+      if ($null -ne $req.CropX) { $invokeParams.CropXArg = [int]$req.CropX }
+      if ($null -ne $req.CropY) { $invokeParams.CropYArg = [int]$req.CropY }
+      if ($null -ne $req.CropW) { $invokeParams.CropWArg = [int]$req.CropW }
+      if ($null -ne $req.CropH) { $invokeParams.CropHArg = [int]$req.CropH }
+      if ($null -ne $req.DiffHash) { $invokeParams.DiffHashArg = [string]$req.DiffHash }
       if ($null -ne $req.X) { $invokeParams.XArg = [double]$req.X }
       if ($null -ne $req.Y) { $invokeParams.YArg = [double]$req.Y }
       if ($null -ne $req.ToX) { $invokeParams.ToXArg = [double]$req.ToX }
@@ -1177,11 +2149,21 @@ if ($Action -eq "worker") {
       if ($null -ne $req.IncludeText) { $invokeParams.IncTxtArg = [int]$req.IncludeText }
       if ($null -ne $req.ImagePath) { $invokeParams.ImgPathArg = [string]$req.ImagePath }
       if ($null -ne $req.FilePath) { $invokeParams.FilePathArg = [string]$req.FilePath }
+      if ($null -ne $req.Query) { $invokeParams.QueryArg = [string]$req.Query }
+      if ($null -ne $req.TemplatePath) { $invokeParams.TplPathArg = [string]$req.TemplatePath }
+      if ($null -ne $req.Threshold) {
+        $tv = 0.80
+        if ([double]::TryParse([string]$req.Threshold, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$tv)) {
+          $invokeParams.ThreshArg = $tv
+        }
+      }
+      if ($null -ne $req.Scales) { $invokeParams.ScalesArg = [string]$req.Scales }
+      if ($null -ne $req.Enable) { $invokeParams.EnableArg = [int]$req.Enable }
       $rawRes = @(Invoke-DesktopAction @invokeParams)
       $res = if ($rawRes.Count -gt 0) { $rawRes[-1] } else { $null }
-      ([ordered]@{ id = $reqId; ok = $true; result = $res } | ConvertTo-Json -Depth 6 -Compress)
+      [Console]::Out.WriteLine(([ordered]@{ id = $reqId; ok = $true; result = $res } | ConvertTo-Json -Depth 6 -Compress))
     } catch {
-      ([ordered]@{ id = $reqId; ok = $false; error = $_.Exception.Message } | ConvertTo-Json -Depth 4 -Compress)
+      [Console]::Out.WriteLine(([ordered]@{ id = $reqId; ok = $false; error = $_.Exception.Message } | ConvertTo-Json -Depth 4 -Compress))
     }
     [Console]::Out.Flush()
   }
@@ -1196,6 +2178,13 @@ $singleRaw = @(Invoke-DesktopAction `
   -OnScreenArg $OnScreenOnly `
   -OutPathArg $OutPath `
   -MaxDimArg $MaxDimension `
+  -FmtArg $Format `
+  -QualArg $Quality `
+  -CropXArg $CropX `
+  -CropYArg $CropY `
+  -CropWArg $CropW `
+  -CropHArg $CropH `
+  -DiffHashArg $DiffHash `
   -XArg $X `
   -YArg $Y `
   -ToXArg $ToX `
@@ -1213,6 +2202,11 @@ $singleRaw = @(Invoke-DesktopAction `
   -ByArg $By `
   -IncTxtArg $IncludeText `
   -ImgPathArg $ImagePath `
-  -FilePathArg $FilePath)
+  -FilePathArg $FilePath `
+  -QueryArg $Query `
+  -TplPathArg $TemplatePath `
+  -ThreshArg $Threshold `
+  -ScalesArg $Scales `
+  -EnableArg $Enable)
 $singleResult = if ($singleRaw.Count -gt 0) { $singleRaw[-1] } else { $null }
-$singleResult | ConvertTo-Json -Depth 5 -Compress
+[Console]::Out.WriteLine(($singleResult | ConvertTo-Json -Depth 5 -Compress))

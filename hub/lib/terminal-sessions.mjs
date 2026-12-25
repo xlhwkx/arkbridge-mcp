@@ -5,6 +5,8 @@ import { assertSafeRegex } from "../security-core.mjs";
 
 const MAX_SESSIONS = 8;
 const MAX_BUFFER_CHARS = 256 * 1024;
+const SENTINEL_PREFIX = "__HUB_DONE__:";
+const SENTINEL_RE = /^__HUB_DONE__:(\d+):(-?\d+)\r?$/;
 
 function killTree(pid, child) {
   if (pid && process.platform === "win32") {
@@ -20,6 +22,33 @@ function killTree(pid, child) {
   }
   try { child?.kill("SIGKILL"); } catch {}
   return Promise.resolve(true);
+}
+
+// Kill child processes spawned by a persistent shell without terminating the parent shell itself
+function killDirectChildrenWin32(parentPid) {
+  return new Promise((resolve) => {
+    const pid = Number(parentPid);
+    if (!Number.isInteger(pid) || pid <= 0) return resolve([]);
+    const ps = [
+      `$kids = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=${pid}" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty ProcessId);`,
+      "foreach ($k in $kids) { try { & taskkill.exe /PID $k /T /F 2>$null | Out-Null } catch {} };",
+      "ConvertTo-Json -InputObject $kids -Compress"
+    ].join(" ");
+    const enc = Buffer.from(ps, "utf16le").toString("base64");
+    execFile(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-EncodedCommand", enc],
+      { windowsHide: true, timeout: 5000 },
+      (_err, stdout) => {
+        try {
+          const parsed = JSON.parse(String(stdout || "[]").trim() || "[]");
+          resolve(Array.isArray(parsed) ? parsed : (Number.isFinite(Number(parsed)) ? [Number(parsed)] : []));
+        } catch {
+          resolve([]);
+        }
+      }
+    );
+  });
 }
 
 function resolveShellSpawn(shellType = "default", pythonPath = "") {
@@ -45,7 +74,8 @@ function resolveShellSpawn(shellType = "default", pythonPath = "") {
     const args = exe.endsWith("bash") ? ["--norc", "--noprofile"] : [];
     return { exe, args, kind: "bash", initLines: [] };
   }
-  // PowerShell (Windows powershell.exe or cross-platform pwsh): UTF-8 Base64-framed stdin loop + do{}while($false) guard so user 'break' never kills host loop
+  // PowerShell: UTF-8 Base64-framed stdin loop with deterministic completion sentinel __HUB_DONE__:<seq>:<exitCode>
+  // Eliminates 1.2s premature idle returns on silent commands and returns instantaneously once command completes.
   const psExe = isWin
     ? "powershell.exe"
     : (["/usr/local/bin/pwsh", "/opt/homebrew/bin/pwsh", "/usr/bin/pwsh"].find((p) => fs.existsSync(p)) || "pwsh");
@@ -53,9 +83,20 @@ function resolveShellSpawn(shellType = "default", pythonPath = "") {
     "[Console]::InputEncoding = [Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
     "$ProgressPreference = 'SilentlyContinue'",
     "while ($null -ne ($__line = [Console]::In.ReadLine())) {",
-    "  if ($__line.StartsWith('__HUB_B64__:')) { $__line = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($__line.Substring(12))) }",
-    "  if ([string]::IsNullOrWhiteSpace($__line)) { continue }",
+    "  $__seq = ''",
+    "  if ($__line -match '^__HUB_CMD__:(\\d+):(.*)$') {",
+    "    $__seq = $Matches[1]",
+    "    $__line = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Matches[2]))",
+    "  } elseif ($__line.StartsWith('__HUB_B64__:')) {",
+    "    $__line = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($__line.Substring(12)))",
+    "  }",
+    "  if ([string]::IsNullOrWhiteSpace($__line)) {",
+    "    if ($__seq) { [Console]::Out.WriteLine(\"__HUB_DONE__:${__seq}:0\"); [Console]::Out.Flush() }",
+    "    continue",
+    "  }",
     "  if ($__line.Trim() -match '^exit(?:\\s+(\\d+))?$') { if ($Matches[1]) { exit [int]$Matches[1] } else { break } }",
+    "  $global:LASTEXITCODE = 0",
+    "  $__hadErr = $false",
     "  try {",
     "    do {",
     "      . ([scriptblock]::Create($__line)) *>&1 | ForEach-Object {",
@@ -68,8 +109,13 @@ function resolveShellSpawn(shellType = "default", pythonPath = "") {
     "      }",
     "    } while ($false)",
     "  } catch {",
+    "    $__hadErr = $true",
     "    [Console]::Error.WriteLine($_.ToString())",
     "  }",
+    "  $__ec = 0",
+    "  if ($null -ne $global:LASTEXITCODE -and $global:LASTEXITCODE -ne 0) { $__ec = [int]$global:LASTEXITCODE }",
+    "  elseif ($__hadErr) { $__ec = 1 }",
+    "  if ($__seq) { [Console]::Out.WriteLine(\"__HUB_DONE__:${__seq}:${__ec}\"); [Console]::Out.Flush() }",
     "}"
   ].join("\n");
   const encodedLoop = Buffer.from(psLoop, "utf16le").toString("base64");
@@ -104,6 +150,12 @@ export function createTerminalSessionManager({
     }
   }
 
+  function notifyListeners(sess) {
+    for (const fn of [...sess.listeners]) {
+      try { fn(); } catch {}
+    }
+  }
+
   function appendBuf(sess, chunk) {
     const str = String(chunk || "");
     if (!str) return;
@@ -113,8 +165,56 @@ export function createTerminalSessionManager({
       sess.buffer = sess.buffer.slice(-MAX_BUFFER_CHARS);
     }
     sess.lastOutputAt = Date.now();
-    for (const fn of [...sess.listeners]) {
-      try { fn(); } catch {}
+    notifyListeners(sess);
+  }
+
+  // Filter out deterministic __HUB_DONE__:<seq>:<exitCode> sentinel lines from PowerShell stdout
+  function handleStdoutChunk(sess, chunk) {
+    if (!sess.b64Protocol) {
+      appendBuf(sess, chunk);
+      return;
+    }
+    const combined = sess.sentinelPending + String(chunk || "");
+    sess.sentinelPending = "";
+    const parts = combined.split("\n");
+    const trailing = parts.pop(); // incomplete last segment (no \n yet)
+    let visibleOut = "";
+    let sentinelHit = false;
+
+    for (const seg of parts) {
+      const m = SENTINEL_RE.exec(seg);
+      if (m) {
+        const seq = Number(m[1]);
+        const exitCode = Number(m[2]);
+        sess.completedSeq.set(seq, exitCode);
+        if (sess.completedSeq.size > 64) {
+          const oldest = sess.completedSeq.keys().next().value;
+          if (oldest !== undefined) sess.completedSeq.delete(oldest);
+        }
+        sess.lastCommandExitCode = exitCode;
+        sentinelHit = true;
+      } else {
+        visibleOut += seg + "\n";
+      }
+    }
+
+    if (trailing) {
+      // Only hold back trailing fragment if it could be an incomplete sentinel line
+      const maybeSentinel =
+        (SENTINEL_PREFIX.startsWith(trailing) || trailing.startsWith(SENTINEL_PREFIX)) &&
+        trailing.length < 48;
+      if (maybeSentinel) {
+        sess.sentinelPending = trailing;
+      } else {
+        visibleOut += trailing;
+      }
+    }
+
+    if (visibleOut) {
+      appendBuf(sess, visibleOut);
+    } else if (sentinelHit) {
+      sess.lastOutputAt = Date.now();
+      notifyListeners(sess);
     }
   }
 
@@ -126,17 +226,23 @@ export function createTerminalSessionManager({
     // Redact the full unread tail before paginating so secrets straddling maxChars never leak their second half
     const newlyRedacted = rawAvailable ? redactText(rawAvailable) : "";
     sess.readCursor = offset + rawAvailable.length;
-    const fullUnread = (sess.pendingRedacted || "") + newlyRedacted;
+    let fullUnread = (sess.pendingRedacted || "") + newlyRedacted;
+    let droppedOverflow = false;
+    // When total unread exceeds MAX_BUFFER_CHARS (256KB), drop OLDEST and keep NEWEST, marking droppedBeforeRead=true
+    if (fullUnread.length > MAX_BUFFER_CHARS) {
+      fullUnread = fullUnread.slice(-MAX_BUFFER_CHARS);
+      droppedOverflow = true;
+    }
     const truncated = fullUnread.length > maxChars;
     const out = truncated ? fullUnread.slice(0, maxChars) : fullUnread;
-    sess.pendingRedacted = truncated ? fullUnread.slice(maxChars, maxChars + MAX_BUFFER_CHARS) : "";
+    sess.pendingRedacted = truncated ? fullUnread.slice(maxChars) : "";
     const remainingChars = sess.pendingRedacted.length;
     return {
       output: out,
       truncated,
       hasMoreUnread: remainingChars > 0,
       remainingChars,
-      droppedBeforeRead: bufStart > prevCursor
+      droppedBeforeRead: (bufStart > prevCursor) || droppedOverflow
     };
   }
 
@@ -151,7 +257,6 @@ export function createTerminalSessionManager({
     env = process.env
   } = {}) {
     if (sessions.size >= MAX_SESSIONS) {
-      // Auto-reap exited sessions first
       for (const [sid, s] of sessions.entries()) {
         if (!s.alive) sessions.delete(sid);
       }
@@ -194,6 +299,10 @@ export function createTerminalSessionManager({
       child,
       alive: true,
       exitCode: null,
+      lastCommandExitCode: null,
+      cmdSeq: 0,
+      completedSeq: new Map(),
+      sentinelPending: "",
       startedAt: new Date().toISOString(),
       lastUsedAt: Date.now(),
       lastOutputAt: Date.now(),
@@ -202,6 +311,7 @@ export function createTerminalSessionManager({
       buffer: "",
       totalChars: 0,
       readCursor: 0,
+      pendingRedacted: "",
       listeners: new Set(),
       sendQueue: Promise.resolve()
     };
@@ -209,7 +319,7 @@ export function createTerminalSessionManager({
     if (child.stdin) {
       child.stdin.on("error", () => {});
     }
-    child.stdout.setEncoding("utf8").on("data", (d) => appendBuf(sess, d));
+    child.stdout.setEncoding("utf8").on("data", (d) => handleStdoutChunk(sess, d));
     child.stderr.setEncoding("utf8").on("data", (d) => appendBuf(sess, d));
     child.on("error", (err) => {
       appendBuf(sess, `\n[terminal spawn error: ${err?.message || err}]\n`);
@@ -218,20 +328,20 @@ export function createTerminalSessionManager({
         clearTimeout(sess.idleTimer);
         sess.idleTimer = null;
       }
-      for (const fn of [...sess.listeners]) {
-        try { fn(); } catch {}
-      }
+      notifyListeners(sess);
     });
     child.on("close", (code) => {
+      if (sess.sentinelPending) {
+        appendBuf(sess, sess.sentinelPending);
+        sess.sentinelPending = "";
+      }
       sess.alive = false;
       sess.exitCode = code;
       if (sess.idleTimer) {
         clearTimeout(sess.idleTimer);
         sess.idleTimer = null;
       }
-      for (const fn of [...sess.listeners]) {
-        try { fn(); } catch {}
-      }
+      notifyListeners(sess);
     });
 
     sessions.set(sessionId, sess);
@@ -241,7 +351,6 @@ export function createTerminalSessionManager({
       try { child.stdin.write(line + "\n"); } catch {}
     }
 
-    // Brief settle for initial banner/init lines
     await new Promise((r) => setTimeout(r, 250));
     let initialOutput = sliceUnread(sess, 8000).output;
     if (!sess.alive && !sess.pid) {
@@ -307,14 +416,19 @@ export function createTerminalSessionManager({
       const quietMs = Math.max(150, Math.min(5000, Number(idleReadyMs) || 600));
       const timeoutMs = Math.max(500, Math.min(45000, Number(maxWaitMs) || 15000));
       const rawStr = String(input ?? "");
-      // When addNewline===false on PowerShell b64Protocol, pass raw bytes so interactive child prompts receive stdin directly
-      const payload = (sess.b64Protocol && addNewline !== false)
-        ? `__HUB_B64__:${Buffer.from(rawStr, "utf8").toString("base64")}\n`
+      const useSentinel = Boolean(sess.b64Protocol && addNewline !== false);
+      const seq = useSentinel ? (++sess.cmdSeq) : 0;
+      const payload = useSentinel
+        ? `__HUB_CMD__:${seq}:${Buffer.from(rawStr, "utf8").toString("base64")}\n`
         : (rawStr + (addNewline ? "\n" : ""));
       sess.child.stdin.write(payload, "utf8");
 
       const startTime = Date.now();
       let waitOutcome = "idle";
+      let cmdExitCode = null;
+      // Streaming regex scanner offset eliminates the old 16KB blind spot on bursty output
+      let matchScanOffset = startCursor;
+
       await new Promise((resolve) => {
         let done = false;
         let quietTimer = null;
@@ -328,24 +442,48 @@ export function createTerminalSessionManager({
           sess.listeners.delete(onActivity);
           resolve();
         };
-        const checkOutput = () => {
+
+        const testStreamingRegex = () => {
           const bufStart = Math.max(0, sess.totalChars - sess.buffer.length);
-          const curDelta = sess.buffer.slice(Math.max(0, startCursor - bufStart));
+          const scanFrom = Math.max(bufStart, Math.max(startCursor, matchScanOffset - 2048));
+          const deltaStartIdx = Math.max(0, scanFrom - bufStart);
+          const windowText = sess.buffer.slice(deltaStartIdx);
+          matchScanOffset = sess.totalChars;
+          if (!windowText) return false;
+          // Scan in bounded 64KB windows with 2KB overlap so even massive bursts never create a blind spot
+          const CHUNK = 65536;
+          if (windowText.length <= CHUNK) {
+            return expectRe.test(redactText(windowText));
+          }
+          for (let pos = 0; pos < windowText.length; pos += (CHUNK - 2048)) {
+            const slice = windowText.slice(pos, pos + CHUNK);
+            if (expectRe.test(redactText(slice))) return true;
+          }
+          return false;
+        };
+
+        const checkOutput = () => {
           if (expectRe) {
-            if (expectRe.test(redactText(curDelta.slice(-16384)))) return finish("matched");
+            if (testStreamingRegex()) return finish("matched");
             if (!sess.alive) return finish("exited");
             return;
           }
+          if (useSentinel && sess.completedSeq.has(seq)) {
+            cmdExitCode = sess.completedSeq.get(seq);
+            return finish("completed");
+          }
           if (!sess.alive) return finish("exited");
-          if (sess.totalChars > startCursor) {
+          if (!useSentinel && sess.totalChars > startCursor) {
             if (quietTimer) clearTimeout(quietTimer);
             quietTimer = setTimeout(() => finish("idle"), quietMs);
           }
         };
+
         const onActivity = () => checkOutput();
         sess.listeners.add(onActivity);
         hardTimer = setTimeout(() => finish("timeout"), timeoutMs);
-        if (!expectRe) {
+        // Only apply heuristic 1.2s settle timer for non-sentinel interactive REPLs (node/python/bash)
+        if (!expectRe && !useSentinel) {
           const settleMs = Math.min(timeoutMs, Math.max(quietMs * 2, 1200));
           quietTimer = setTimeout(() => {
             if (sess.totalChars === startCursor) {
@@ -365,6 +503,7 @@ export function createTerminalSessionManager({
         id: sess.id,
         alive: sess.alive,
         exitCode: sess.exitCode,
+        ...(cmdExitCode !== null ? { commandExitCode: cmdExitCode } : {}),
         elapsedMs: Date.now() - startTime,
         ...(expectRe ? { matched } : {}),
         timedOut,
@@ -379,6 +518,34 @@ export function createTerminalSessionManager({
     const next = sess.sendQueue.then(runSerialized, runSerialized);
     sess.sendQueue = next.catch(() => {});
     return next;
+  }
+
+  async function interruptSession(id) {
+    const sess = sessions.get(id);
+    if (!sess) throw new Error(`Terminal session not found: "${id}"`);
+    touchIdle(sess);
+    if (!sess.alive) {
+      return { ok: false, id: sess.id, alive: false, interrupted: false, error: `Session "${id}" has already exited.` };
+    }
+    let killedChildPids = [];
+    try {
+      if (sess.child?.stdin && !sess.child.stdin.destroyed && sess.child.stdin.writable) {
+        sess.child.stdin.write("\x03");
+      }
+    } catch {}
+    if (process.platform === "win32" && sess.pid) {
+      killedChildPids = await killDirectChildrenWin32(sess.pid);
+    } else if (sess.pid && process.platform !== "win32") {
+      try { process.kill(-sess.pid, "SIGINT"); } catch {}
+    }
+    notifyListeners(sess);
+    return {
+      ok: true,
+      id: sess.id,
+      alive: sess.alive,
+      interrupted: true,
+      killedChildPids
+    };
   }
 
   function readOutput({ id, maxChars = 16000 } = {}) {
@@ -434,9 +601,7 @@ export function createTerminalSessionManager({
     }
     const wasAlive = sess.alive;
     sess.alive = false;
-    for (const fn of [...sess.listeners]) {
-      try { fn(); } catch {}
-    }
+    notifyListeners(sess);
     try { sess.child?.stdin?.end(); } catch {}
     if (wasAlive && sess.pid) {
       await killTree(sess.pid, sess.child);
@@ -449,5 +614,5 @@ export function createTerminalSessionManager({
     return Promise.allSettled([...sessions.keys()].map((id) => closeSession(id).catch(() => {})));
   }
 
-  return { startSession, sendInput, readOutput, getSessionMeta, listSessions, closeSession, closeAll };
+  return { startSession, sendInput, interruptSession, readOutput, getSessionMeta, listSessions, closeSession, closeAll };
 }

@@ -138,6 +138,8 @@ const VALID_ORIGIN_RE = /^(?:https?:\/\/(?:[a-z0-9.-]+|\[[0-9a-f:]+\])(?::\d+)?|
 const VALID_AUTH_MODES = new Set(["legacy", "oauth2", "dual"]);
 const VALID_TUNNEL_MODES = new Set(["", "none", "tailscale-funnel", "cloudflare-quick", "cloudflare-named", "ngrok"]);
 const VALID_SECURITY_PROFILES = new Set(["power", "standard", "readonly"]);
+const VALID_MCP_TRANSPORTS = new Set(["stdio", "streamable-http"]);
+const VALID_MCP_MODES = new Set(["direct", "catalog"]);
 const BOOLEAN_POLICY_KEYS = [
   "readOnlyMode",
   "disableShell",
@@ -164,6 +166,37 @@ function isValidCorsOriginString(raw) {
     return u.origin.toLowerCase() === s.toLowerCase();
   } catch {
     return false;
+  }
+}
+
+function isValidHttpUrlString(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return false;
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+    if (!u.hostname || u.hostname === "." || u.hostname.includes("..")) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function validateCaseInsensitiveUniqueRecord(obj, label, errors, { checkHeaderChars = false } = {}) {
+  const seenUpper = new Map();
+  for (const [k, v] of Object.entries(obj)) {
+    const upper = String(k).toUpperCase();
+    if (seenUpper.has(upper)) {
+      errors.push(`${label} contains case-insensitive duplicate keys: "${seenUpper.get(upper)}" and "${k}". Keep only one key.`);
+    } else {
+      seenUpper.set(upper, k);
+    }
+    if (checkHeaderChars) {
+      if (!k || /[\r\n:]/.test(k)) {
+        errors.push(`${label} contains invalid header name "${k}".`);
+      } else if (v !== undefined && v !== null && (typeof v === "object" || /[\r\n]/.test(String(v)))) {
+        errors.push(`${label}["${k}"] must be a single-line primitive header value.`);
+      }
+    }
   }
 }
 
@@ -243,25 +276,65 @@ export function validatePolicyPatch(patch = {}, currentConfig = {}) {
       errors.push("externalMcpServers must be an object mapping server IDs to configurations.");
     } else {
       for (const [id, srv] of Object.entries(patch.externalMcpServers)) {
-        if (!srv || typeof srv !== "object" || Array.isArray(srv) || typeof srv.command !== "string" || !srv.command.trim()) {
-          errors.push(`externalMcpServers["${id}"] must be an object with a non-empty string "command".`);
+        if (!srv || typeof srv !== "object" || Array.isArray(srv)) {
+          errors.push(`externalMcpServers["${id}"] must be an object with a non-empty string "command" (stdio) or valid http(s) "url" (streamable-http).`);
           continue;
         }
+        const rawTransport = srv.transport !== undefined
+          ? (typeof srv.transport === "string" ? srv.transport.trim().toLowerCase() : "__invalid__")
+          : "";
+        if (rawTransport && !VALID_MCP_TRANSPORTS.has(rawTransport)) {
+          errors.push(`externalMcpServers["${id}"].transport must be "stdio" or "streamable-http".`);
+          continue;
+        }
+
+        const hasCommand = typeof srv.command === "string" && srv.command.trim().length > 0;
+        const hasUrl = typeof srv.url === "string" && srv.url.trim().length > 0;
+        const effectiveTransport = rawTransport || (hasUrl && !hasCommand ? "streamable-http" : "stdio");
+
+        if (effectiveTransport === "streamable-http") {
+          if (!isValidHttpUrlString(srv.url)) {
+            errors.push(`externalMcpServers["${id}"].url must be a valid http:// or https:// URL for streamable-http transport.`);
+            continue;
+          }
+        } else if (!hasCommand) {
+          errors.push(`externalMcpServers["${id}"] must be an object with a non-empty string "command" (stdio) or valid http(s) "url" (streamable-http).`);
+          continue;
+        }
+
         if (srv.args !== undefined && (!Array.isArray(srv.args) || srv.args.some((a) => typeof a !== "string"))) {
           errors.push(`externalMcpServers["${id}"].args must be an array of strings.`);
         }
         if (srv.env !== undefined && (!srv.env || typeof srv.env !== "object" || Array.isArray(srv.env))) {
           errors.push(`externalMcpServers["${id}"].env must be a plain key-value object.`);
         } else if (srv.env && typeof srv.env === "object") {
-          const seenUpper = new Map();
-          for (const envKey of Object.keys(srv.env)) {
-            const upper = String(envKey).toUpperCase();
-            if (seenUpper.has(upper)) {
-              errors.push(`externalMcpServers["${id}"].env contains case-insensitive duplicate keys: "${seenUpper.get(upper)}" and "${envKey}". Keep only one key.`);
-            } else {
-              seenUpper.set(upper, envKey);
-            }
-          }
+          validateCaseInsensitiveUniqueRecord(srv.env, `externalMcpServers["${id}"].env`, errors);
+        }
+        if (srv.headers !== undefined && (!srv.headers || typeof srv.headers !== "object" || Array.isArray(srv.headers))) {
+          errors.push(`externalMcpServers["${id}"].headers must be a plain key-value object.`);
+        } else if (srv.headers && typeof srv.headers === "object") {
+          validateCaseInsensitiveUniqueRecord(srv.headers, `externalMcpServers["${id}"].headers`, errors, { checkHeaderChars: true });
+        }
+        if (srv.toolPrefix !== undefined && typeof srv.toolPrefix !== "string") {
+          errors.push(`externalMcpServers["${id}"].toolPrefix must be a string.`);
+        }
+        if (srv.stripPrefix !== undefined && typeof srv.stripPrefix !== "boolean") {
+          errors.push(`externalMcpServers["${id}"].stripPrefix must be a boolean.`);
+        }
+        if (srv.toolAllowlist !== undefined && (!Array.isArray(srv.toolAllowlist) || srv.toolAllowlist.some((x) => typeof x !== "string" || !x.trim()))) {
+          errors.push(`externalMcpServers["${id}"].toolAllowlist must be an array of non-empty strings.`);
+        }
+        if (srv.diskCachePath !== undefined && typeof srv.diskCachePath !== "string") {
+          errors.push(`externalMcpServers["${id}"].diskCachePath must be a string.`);
+        }
+        if (srv.mode !== undefined && (typeof srv.mode !== "string" || !VALID_MCP_MODES.has(srv.mode))) {
+          errors.push(`externalMcpServers["${id}"].mode must be "direct" or "catalog".`);
+        }
+        if (srv.enabled !== undefined && typeof srv.enabled !== "boolean") {
+          errors.push(`externalMcpServers["${id}"].enabled must be a boolean.`);
+        }
+        if (srv.keepAlive !== undefined && typeof srv.keepAlive !== "boolean") {
+          errors.push(`externalMcpServers["${id}"].keepAlive must be a boolean.`);
         }
       }
     }
@@ -330,7 +403,7 @@ export function applyCorsHeaders(req, res, allowedOrigins = []) {
 export function buildOpenApiSpec({
   tools = [],
   serverUrl = "http://127.0.0.1:28790/mcp/rest",
-  version = "2.12.0",
+  version = "3.0.0",
   title = "Gemini Local Master Hub (OpenAPI Bridge)",
   maxOps = 30,
   authMode = "legacy",

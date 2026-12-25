@@ -478,15 +478,16 @@ export function registerAgentTaskTools(server, ctx) {
   // 9. Check async task status & output (supports incremental stdoutOffset/stderrOffset)
   server.tool(
     "get_task_status",
-    "Get live status and output of any async task. Supports incremental stdoutOffset/stderrOffset to avoid repeating prior logs.",
+    "Get live status and output of any async task. Supports incremental stdoutOffset/stderrOffset to avoid repeating prior logs. Set includeGitChanges=true to optionally attach 'git status --short' on finished tasks.",
     {
       taskId: z.string().describe("Task ID returned by dispatch_* / run_shell(asyncMode=true) / run_script(asyncMode=true)"),
       raw: z.boolean().optional().default(false).describe("If true, return uncompacted stdout/stderr"),
       stdoutOffset: z.number().int().min(0).optional().default(0).describe("Pass previous nextStdoutOffset to read only new output"),
-      stderrOffset: z.number().int().min(0).optional().default(0).describe("Pass previous nextStderrOffset to read only new errors")
+      stderrOffset: z.number().int().min(0).optional().default(0).describe("Pass previous nextStderrOffset to read only new errors"),
+      includeGitChanges: z.boolean().optional().default(false).describe("If true and task finished in a git repo, attach up to 20 lines of 'git status --short' (default false for fast polling)")
     },
-    async ({ taskId, raw, stdoutOffset, stderrOffset }) => {
-      audit("get_task_status", { taskId, raw, stdoutOffset, stderrOffset });
+    async ({ taskId, raw = false, stdoutOffset = 0, stderrOffset = 0, includeGitChanges = false }) => {
+      audit("get_task_status", { taskId, raw, stdoutOffset, stderrOffset, includeGitChanges });
       const task = loadTask(taskId);
       if (!task || !canAccessTask(task)) return { content: [{ type: "text", text: `Task not found: ${taskId}` }], isError: true };
       const outSlice = sliceIncremental(task.stdoutTail, task.stdoutTotalChars, stdoutOffset);
@@ -497,7 +498,7 @@ export function registerAgentTaskTools(server, ctx) {
       const errCompact = raw || stderrOffset > 0 ? { compacted: false, text: errRaw } : compactLogSafe(errRaw, { maxChars: 3000 });
 
       let gitChanges = null;
-      if (task.status !== "running" && task.cwd && fs.existsSync(path.join(task.cwd, ".git"))) {
+      if (includeGitChanges && task.status !== "running" && task.cwd && fs.existsSync(path.join(task.cwd, ".git"))) {
         try {
           const { stdout } = await execFileAsync("git", ["-C", task.cwd, "status", "--short"], { timeout: 5000 });
           const lines = stdout.trim().split(/\r?\n/).filter(Boolean);
@@ -684,15 +685,31 @@ export function registerAgentTaskTools(server, ctx) {
     }
   );
 
-  // 38. Blocking wait for single or multiple async tasks (supports incremental offsets, sendInput, and taskIds[] any/all)
+  function sleepWithAbort(ms, signal) {
+    if (signal?.aborted) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve(true);
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener?.("abort", onAbort);
+        resolve(false);
+      }, ms);
+      if (typeof timer.unref === "function") timer.unref();
+      signal?.addEventListener?.("abort", onAbort, { once: true });
+    });
+  }
+
+  // 38. Blocking wait for single or multiple async tasks (supports incremental offsets, sendInput, AbortSignal early exit, and taskIds[] any/all)
   server.tool(
     "wait_task",
-    "Wait up to maxWaitSec (default 45s) for one async task (taskId) OR multiple async tasks (taskIds[], waitMode='any'|'all') to finish. Supports optional sendInput (single-task stdin) and incremental stdoutOffset/stderrOffset.",
+    "Wait up to maxWaitSec (default 15s) for one async task (taskId) OR multiple async tasks (taskIds[], waitMode='any'|'all') to finish. Exits early on client disconnect. Supports optional sendInput (single-task stdin), incremental stdoutOffset/stderrOffset, and includeGitChanges (default false).",
     {
       taskId: z.string().optional().describe("Single Task ID returned by dispatch_* / run_shell(asyncMode=true) / run_script(asyncMode=true)"),
       taskIds: z.array(z.string()).min(1).max(10).optional().describe("Multiple Task IDs to wait on in a single call"),
       waitMode: z.enum(["any", "all"]).optional().default("any").describe("For taskIds[]: 'any' returns as soon as any task completes; 'all' waits until all tasks finish or maxWaitSec elapses"),
-      maxWaitSec: z.number().int().min(1).max(55).optional().default(45).describe("Max seconds to wait before returning progress"),
+      maxWaitSec: z.number().int().min(1).max(55).optional().default(15).describe("Max seconds to wait before returning progress (default 15s)"),
       pollMs: z.number().int().min(200).max(5000).optional().default(1000),
       raw: z.boolean().optional().default(false),
       stdoutOffset: z.number().int().min(0).optional().default(0),
@@ -701,21 +718,35 @@ export function registerAgentTaskTools(server, ctx) {
         stdoutOffset: z.number().int().min(0).optional(),
         stderrOffset: z.number().int().min(0).optional()
       })).optional().describe("Optional per-task incremental offsets keyed by taskId for taskIds[] batch polling"),
-      sendInput: z.string().optional().describe("Optional text to write to a single running task's stdin before waiting (include \\n if needed)")
+      sendInput: z.string().optional().describe("Optional text to write to a single running task's stdin before waiting (include \\n if needed)"),
+      includeGitChanges: z.boolean().optional().default(false).describe("If true and task finished in a git repo, attach up to 20 lines of 'git status --short' (default false for fast polling)")
     },
-    async ({ taskId, taskIds, waitMode, maxWaitSec, pollMs, raw, stdoutOffset, stderrOffset, offsets, sendInput }, extra) => {
+    async ({
+      taskId,
+      taskIds,
+      waitMode = "any",
+      maxWaitSec = 15,
+      pollMs = 1000,
+      raw = false,
+      stdoutOffset = 0,
+      stderrOffset = 0,
+      offsets,
+      sendInput,
+      includeGitChanges = false
+    }, extra) => {
       const hasMulti = Array.isArray(taskIds) && taskIds.length > 0;
       if (!taskId && !hasMulti) {
         return { content: [{ type: "text", text: "Either taskId or taskIds[] is required." }], isError: true };
       }
 
+      const signal = extra?.signal;
       const started = Date.now();
       const deadline = started + maxWaitSec * 1000;
 
       // Multi-task batch wait path
       if (hasMulti) {
         const mergedIds = [...new Set([...(taskId ? [taskId] : []), ...taskIds])];
-        audit("wait_task", { taskIds: mergedIds, waitMode, maxWaitSec });
+        audit("wait_task", { taskIds: mergedIds, waitMode, maxWaitSec, includeGitChanges });
 
         const readAll = () => mergedIds.map((id) => {
           const t = loadTask(id);
@@ -729,7 +760,8 @@ export function registerAgentTaskTools(server, ctx) {
           return existing.some((x) => x.task.status !== "running");
         };
 
-        while (!isDone(snapshots) && Date.now() < deadline) {
+        let aborted = Boolean(signal?.aborted);
+        while (!aborted && !isDone(snapshots) && Date.now() < deadline) {
           if (extra?._meta?.progressToken !== undefined && typeof extra?.sendNotification === "function") {
             const elapsed = Math.round((Date.now() - started) / 1000);
             try {
@@ -739,7 +771,11 @@ export function registerAgentTaskTools(server, ctx) {
               });
             } catch {}
           }
-          await new Promise((r) => setTimeout(r, Math.min(pollMs, Math.max(50, deadline - Date.now()))));
+          const wasAborted = await sleepWithAbort(Math.min(pollMs, Math.max(50, deadline - Date.now())), signal);
+          if (wasAborted || signal?.aborted) {
+            aborted = true;
+            break;
+          }
           snapshots = readAll();
         }
 
@@ -768,6 +804,16 @@ export function registerAgentTaskTools(server, ctx) {
           const errRaw = errSlice.text || "";
           const outCompact = raw || reqOutOffset > 0 ? { compacted: false, text: outRaw } : compactLogSafe(outRaw, { maxChars: perOutChars });
           const errCompact = raw || reqErrOffset > 0 ? { compacted: false, text: errRaw } : compactLogSafe(errRaw, { maxChars: perErrChars });
+
+          let gitChanges = null;
+          if (includeGitChanges && !aborted && task.status !== "running" && task.cwd && fs.existsSync(path.join(task.cwd, ".git"))) {
+            try {
+              const { stdout } = await execFileAsync("git", ["-C", task.cwd, "status", "--short"], { timeout: 5000 });
+              const lines = stdout.trim().split(/\r?\n/).filter(Boolean);
+              gitChanges = lines.length ? lines.slice(0, 20) : [];
+            } catch {}
+          }
+
           taskSummaries.push({
             id: task.id,
             status: task.status,
@@ -782,11 +828,13 @@ export function registerAgentTaskTools(server, ctx) {
             stdoutDroppedBeforeOffset: outSlice.droppedBeforeTail,
             stderrDroppedBeforeOffset: errSlice.droppedBeforeTail,
             compacted: Boolean(outCompact.compacted || errCompact.compacted),
+            ...(gitChanges !== null ? { gitChanges } : {}),
             output: outCompact.text,
             errors: errCompact.text
           });
         }
 
+        const allMissing = missingIds.length === mergedIds.length && mergedIds.length > 0;
         return {
           content: [{
             type: "text",
@@ -794,18 +842,20 @@ export function registerAgentTaskTools(server, ctx) {
               waitMode,
               waitedSec: Math.round((Date.now() - started) / 1000),
               allFinished: runningIds.length === 0 && missingIds.length === 0,
+              ...(aborted ? { aborted: true } : {}),
               completedIds,
               runningIds,
               ...(missingIds.length ? { missingIds } : {}),
               ...(typeof sendInput === "string" && sendInput.length > 0 ? { sendInputIgnored: "sendInput is only supported when waiting on a single taskId (ignored in taskIds[] batch mode)." } : {}),
               tasks: taskSummaries
             }, null, 2)
-          }]
+          }],
+          ...(allMissing ? { isError: true } : {})
         };
       }
 
       // Single-task backward-compatible wait path
-      audit("wait_task", { taskId, maxWaitSec, hasInput: Boolean(sendInput) });
+      audit("wait_task", { taskId, maxWaitSec, hasInput: Boolean(sendInput), includeGitChanges });
       let task = loadTask(taskId);
       if (!task || !canAccessTask(task)) {
         return { content: [{ type: "text", text: `Task not found: ${taskId}` }], isError: true };
@@ -820,7 +870,8 @@ export function registerAgentTaskTools(server, ctx) {
           } catch {}
         }
       }
-      while (task && task.status === "running" && Date.now() < deadline) {
+      let aborted = Boolean(signal?.aborted);
+      while (!aborted && task && task.status === "running" && Date.now() < deadline) {
         if (extra?._meta?.progressToken !== undefined && typeof extra?.sendNotification === "function") {
           const elapsed = Math.round((Date.now() - started) / 1000);
           try {
@@ -830,7 +881,11 @@ export function registerAgentTaskTools(server, ctx) {
             });
           } catch {}
         }
-        await new Promise((r) => setTimeout(r, Math.min(pollMs, Math.max(50, deadline - Date.now()))));
+        const wasAborted = await sleepWithAbort(Math.min(pollMs, Math.max(50, deadline - Date.now())), signal);
+        if (wasAborted || signal?.aborted) {
+          aborted = true;
+          break;
+        }
         task = loadTask(taskId);
       }
       if (!task) {
@@ -844,7 +899,7 @@ export function registerAgentTaskTools(server, ctx) {
       const errCompact = raw || stderrOffset > 0 ? { compacted: false, text: errRaw } : compactLogSafe(errRaw, { maxChars: 3000 });
 
       let gitChanges = null;
-      if (task.status !== "running" && task.cwd && fs.existsSync(path.join(task.cwd, ".git"))) {
+      if (includeGitChanges && !aborted && task.status !== "running" && task.cwd && fs.existsSync(path.join(task.cwd, ".git"))) {
         try {
           const { stdout } = await execFileAsync("git", ["-C", task.cwd, "status", "--short"], { timeout: 5000 });
           const lines = stdout.trim().split(/\r?\n/).filter(Boolean);
@@ -859,6 +914,7 @@ export function registerAgentTaskTools(server, ctx) {
             id: task.id,
             status: task.status,
             waitedSec: Math.round((Date.now() - started) / 1000),
+            ...(aborted ? { aborted: true } : {}),
             ...(typeof sendInput === "string" ? { inputSent } : {}),
             cwd: task.cwd,
             startedAt: task.startedAt,

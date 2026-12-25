@@ -6,8 +6,9 @@ import { validateToolPathArgs } from "../security-core.mjs";
 
 const lastWin32DesktopScales = new Map();
 const lastWin32WindowScales = new Map();
+const lastWin32CaptureHashes = new Map();
 
-function setBoundedScale(map, key, val, limit = 128) {
+function setBoundedMap(map, key, val, limit = 128) {
   if (map.has(key)) map.delete(key);
   while (map.size >= limit) {
     const oldest = map.keys().next().value;
@@ -33,7 +34,7 @@ function pruneClientDesktopCaptures(dir, clientTag, keep = 20) {
   try {
     const prefix = `desktop_${clientTag}_`;
     const entries = fs.readdirSync(dir)
-      .filter((f) => f.startsWith(prefix) && f.endsWith(".png"))
+      .filter((f) => f.startsWith(prefix) && /\.(?:png|jpe?g)$/i.test(f))
       .map((f) => {
         const full = path.join(dir, f);
         try { return { full, mtime: fs.statSync(full).mtimeMs }; } catch { return null; }
@@ -80,6 +81,25 @@ function extractNormalizedCoords(text) {
   return out;
 }
 
+function normalizeCropObj(crop) {
+  if (!crop || typeof crop !== "object") return null;
+  const w = Number(crop.w ?? crop.width);
+  const h = Number(crop.h ?? crop.height);
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w < 1 || h < 1) return null;
+  const x = Number.isFinite(Number(crop.x)) ? Math.max(0, Math.round(Number(crop.x))) : 0;
+  const y = Number.isFinite(Number(crop.y)) ? Math.max(0, Math.round(Number(crop.y))) : 0;
+  return { x, y, w: Math.round(w), h: Math.round(h) };
+}
+
+const cropSchema = z.object({
+  x: z.number().min(0),
+  y: z.number().min(0),
+  w: z.number().min(1).optional(),
+  h: z.number().min(1).optional(),
+  width: z.number().min(1).optional(),
+  height: z.number().min(1).optional()
+}).optional().describe("Optional ROI crop region {x, y, w, h} in source pixels before encoding");
+
 export function registerDesktopTools(server, ctx) {
   const {
     IS_WIN,
@@ -95,6 +115,7 @@ export function registerDesktopTools(server, ctx) {
     getCuaStatus,
     canUseWin32DesktopFallback,
     runWin32DesktopFallback,
+    runWin32WorkerAction,
     captureToTempPng,
     clickWithFallback,
     visionInspectGemini
@@ -104,20 +125,22 @@ export function registerDesktopTools(server, ctx) {
   const clientTag = sanitizeClientTag(clientKey);
   const isPrivilegedClient = !requestClientId || requestClientId === "local" || requestClientId === "stdio";
 
-  const recordWindowScale = (pid, window_id, scaleX = 1, scaleY = 1) => {
+  const recordWindowScale = (pid, window_id, scaleX = 1, scaleY = 1, offsetX = 0, offsetY = 0) => {
     const entry = {
       scaleX: Number(scaleX) > 0 ? Number(scaleX) : 1,
       scaleY: Number(scaleY) > 0 ? Number(scaleY) : 1,
+      offsetX: Number.isFinite(Number(offsetX)) ? Number(offsetX) : 0,
+      offsetY: Number.isFinite(Number(offsetY)) ? Number(offsetY) : 0,
       sourceWindowId: window_id ? String(window_id) : null,
       ts: Date.now()
     };
-    if (window_id) setBoundedScale(lastWin32WindowScales, `${clientKey}:hwnd:${window_id}`, entry);
-    if (pid) setBoundedScale(lastWin32WindowScales, `${clientKey}:pid:${pid}`, entry);
+    if (window_id) setBoundedMap(lastWin32WindowScales, `${clientKey}:hwnd:${window_id}`, entry);
+    if (pid) setBoundedMap(lastWin32WindowScales, `${clientKey}:pid:${pid}`, entry);
   };
 
   const recordFullResCaptureScale = (pid, window_id, originX = 0, originY = 0) => {
     if (!pid && !window_id) {
-      setBoundedScale(lastWin32DesktopScales, clientKey, {
+      setBoundedMap(lastWin32DesktopScales, clientKey, {
         scaleX: 1,
         scaleY: 1,
         originX: Number.isFinite(Number(originX)) ? Number(originX) : 0,
@@ -125,7 +148,7 @@ export function registerDesktopTools(server, ctx) {
         ts: Date.now()
       }, 64);
     } else {
-      recordWindowScale(pid, window_id, 1, 1);
+      recordWindowScale(pid, window_id, 1, 1, 0, 0);
     }
   };
 
@@ -143,8 +166,6 @@ export function registerDesktopTools(server, ctx) {
     }
     const hwndState = window_id ? lastWin32WindowScales.get(`${clientKey}:hwnd:${window_id}`) : null;
     const pidState = pid ? lastWin32WindowScales.get(`${clientKey}:pid:${pid}`) : null;
-    // Never let a different window under the same PID override an explicit window_id's scale;
-    // only allow a fresher pid-only capture (sourceWindowId == null) or same-window entry to supersede hwndState.
     const pidAppliesToHwnd = Boolean(
       pidState && (!window_id || !pidState.sourceWindowId || String(pidState.sourceWindowId) === String(window_id))
     );
@@ -153,8 +174,8 @@ export function registerDesktopTools(server, ctx) {
       : (hwndState || (pidAppliesToHwnd ? pidState : null));
     if (winState && (Date.now() - winState.ts) < 10 * 60 * 1000) {
       return {
-        x: Math.round(Number(x) * winState.scaleX),
-        y: Math.round(Number(y) * winState.scaleY)
+        x: Math.round(Number(x) * winState.scaleX + (winState.offsetX || 0)),
+        y: Math.round(Number(y) * winState.scaleY + (winState.offsetY || 0))
       };
     }
     return { x: Math.round(Number(x)), y: Math.round(Number(y)) };
@@ -169,7 +190,7 @@ export function registerDesktopTools(server, ctx) {
       const capCmp = isCaseInsens ? capDir.toLowerCase() : capDir;
       if (parentCmp === capCmp && /\.(png|jpe?g|webp|bmp)$/i.test(resolved) && fs.existsSync(resolved)) {
         const base = path.basename(resolved);
-        const ownerMatch = base.match(/^desktop_([a-zA-Z0-9_-]+)_\d+_[0-9a-f]+\.png$/i);
+        const ownerMatch = base.match(/^desktop_([a-zA-Z0-9_-]+)_\d+_[0-9a-f]+\.(?:png|jpe?g)$/i);
         if (!isPrivilegedClient && ownerMatch && ownerMatch[1] !== clientTag) {
           throw new Error(`Screenshot "${base}" belongs to another client. Access denied.`);
         }
@@ -208,18 +229,22 @@ export function registerDesktopTools(server, ctx) {
     }
   );
 
-  // 12. Inspect a window's UIA accessibility tree + optional screenshot
+  // 12. Inspect a window's UIA accessibility tree + optional screenshot (JPEG/ROI/frame-diff optimized)
   server.tool(
     "desktop_get_window_state",
-    "Read a window's Windows UIA accessibility tree (returns element_tokens like s00000001:5 for reliable clicking/typing) and optional screenshot. Set include_screenshot=false for ultra-fast text-only UIA tree reads.",
+    "Read a window's Windows UIA accessibility tree and optional screenshot (default JPEG q=78 with optional ROI crop & skipIfUnchanged frame-diff dedup). Set include_screenshot=false for ultra-fast text-only reads.",
     {
       pid: z.number().int().describe("Process ID from desktop_list_windows"),
       window_id: z.number().int().describe("HWND window_id from desktop_list_windows"),
-      include_screenshot: z.boolean().optional().default(false).describe("Include window screenshot PNG (default false for fast UIA-only reads; set true only if your MCP client renders image blocks)"),
+      include_screenshot: z.boolean().optional().default(false).describe("Include window screenshot (default false; set true only if your client renders image blocks)"),
       include_accessibility_tree: z.boolean().optional().default(true).describe("Include UIA element tree (default true)"),
       query: z.string().optional().describe("Optional case-insensitive substring filter (a|b for either)"),
       max_elements: z.number().int().min(1).max(1000).optional().default(150).describe("Max UIA nodes to walk (default 150)"),
-      max_image_dimension: z.number().int().min(0).max(2560).optional().default(1280).describe("Max screenshot long edge in px (default 1280 for fast transfer)"),
+      max_image_dimension: z.number().int().min(0).max(2560).optional().default(1280).describe("Max screenshot long edge in px (default 1280)"),
+      format: z.enum(["jpeg", "png"]).optional().default("jpeg").describe("Screenshot encoding format: 'jpeg' (default, 5x-10x smaller) or 'png'"),
+      quality: z.number().int().min(20).max(98).optional().default(78).describe("JPEG quality 20..98 (default 78)"),
+      crop: cropSchema,
+      skipIfUnchanged: z.boolean().optional().default(false).describe("Skip image encoding/transfer when 8x8 frame hash matches previous capture of this window"),
       since: z.string().optional().describe("Pass 'latest' or prior snapshot_id to get only UIA tree diffs")
     },
     async (args) => {
@@ -232,12 +257,46 @@ export function registerDesktopTools(server, ctx) {
       ) {
         try {
           if (args.include_screenshot) {
-            const outFile = path.join(TMP_CAPTURES_DIR, `desktop_${clientTag}_${Date.now()}_${crypto.randomBytes(3).toString("hex")}.png`);
-            const psArgs = ["-Action", "capture", "-TargetPid", String(args.pid), "-WindowId", String(args.window_id), "-OutPath", outFile];
+            const fmt = args.format === "png" ? "png" : "jpeg";
+            const ext = fmt === "png" ? "png" : "jpg";
+            const mimeType = fmt === "png" ? "image/png" : "image/jpeg";
+            const quality = Math.max(20, Math.min(98, Number(args.quality) || 78));
+            const roi = normalizeCropObj(args.crop);
+            const hashKey = `${clientKey}:win:${args.pid}:${args.window_id}:${roi ? `${roi.x},${roi.y},${roi.w},${roi.h}` : "full"}`;
+            const prevHash = args.skipIfUnchanged ? (lastWin32CaptureHashes.get(hashKey) || "") : "";
+            const outFile = path.join(TMP_CAPTURES_DIR, `desktop_${clientTag}_${Date.now()}_${crypto.randomBytes(3).toString("hex")}.${ext}`);
+            const psArgs = [
+              "-Action", "capture",
+              "-TargetPid", String(args.pid),
+              "-WindowId", String(args.window_id),
+              "-OutPath", outFile,
+              "-Format", fmt,
+              "-Quality", String(quality)
+            ];
             if (args.max_image_dimension > 0) psArgs.push("-MaxDimension", String(args.max_image_dimension));
+            if (roi) {
+              psArgs.push("-CropX", String(roi.x), "-CropY", String(roi.y), "-CropW", String(roi.w), "-CropH", String(roi.h));
+            }
+            if (prevHash) psArgs.push("-DiffHash", prevHash);
             const info = await runWin32DesktopFallback(psArgs, 20000);
+            if (info?.hash) setBoundedMap(lastWin32CaptureHashes, hashKey, String(info.hash), 128);
+            recordWindowScale(args.pid, args.window_id, info?.scaleX, info?.scaleY, roi ? roi.x : 0, roi ? roi.y : 0);
+
+            if (info?.unchanged) {
+              return {
+                content: [{
+                  type: "text",
+                  text: JSON.stringify({
+                    ...info,
+                    unchanged: true,
+                    backend: "win32-fallback",
+                    note: "Frame unchanged since previous capture (skipped image encoding & transfer)."
+                  }, null, 2)
+                }]
+              };
+            }
+
             pruneClientDesktopCaptures(TMP_CAPTURES_DIR, clientTag, 20);
-            recordWindowScale(args.pid, args.window_id, info?.scaleX, info?.scaleY);
             const content = [
               {
                 type: "text",
@@ -251,7 +310,7 @@ export function registerDesktopTools(server, ctx) {
             ];
             try {
               if (fs.existsSync(outFile)) {
-                content.push({ type: "image", data: fs.readFileSync(outFile).toString("base64"), mimeType: "image/png" });
+                content.push({ type: "image", data: fs.readFileSync(outFile).toString("base64"), mimeType });
               }
             } catch {}
             return { content };
@@ -296,39 +355,76 @@ export function registerDesktopTools(server, ctx) {
           return { content: [{ type: "text", text: `[desktop_get_window_state win32 fallback error] ${err?.message || err}` }], isError: true };
         }
       }
-      return await callCuaTool("get_window_state", args);
+      const { format: _f, quality: _q, crop: _c, skipIfUnchanged: _s, ...cuaArgs } = args;
+      return await callCuaTool("get_window_state", cuaArgs);
     }
   );
 
-  // 13. Full-desktop screenshot (vision-only)
+  // 13. Full-desktop screenshot (vision-only, JPEG/ROI/frame-diff optimized)
   server.tool(
     "desktop_get_desktop_state",
-    "Capture the full primary desktop screenshot (vision-only, no UIA tree). Use coordinates from this image with scope='desktop'.",
+    "Capture the full desktop screenshot (default JPEG q=78 with optional ROI crop & skipIfUnchanged frame-diff dedup). Use coordinates from this image with scope='desktop'.",
     {
-      max_image_dimension: z.number().int().min(0).max(2560).optional().default(1280).describe("Max screenshot long edge in px (default 1280)")
+      max_image_dimension: z.number().int().min(0).max(2560).optional().default(1280).describe("Max screenshot long edge in px (default 1280)"),
+      format: z.enum(["jpeg", "png"]).optional().default("jpeg").describe("Screenshot encoding format: 'jpeg' (default, 5x-10x smaller) or 'png'"),
+      quality: z.number().int().min(20).max(98).optional().default(78).describe("JPEG quality 20..98 (default 78)"),
+      crop: cropSchema,
+      skipIfUnchanged: z.boolean().optional().default(false).describe("Skip image encoding/transfer when 8x8 frame hash matches previous desktop capture")
     },
-    async ({ max_image_dimension }) => {
-      audit("desktop_get_desktop_state", { max_image_dimension });
+    async ({ max_image_dimension, format, quality, crop, skipIfUnchanged }) => {
+      audit("desktop_get_desktop_state", { max_image_dimension, format, skipIfUnchanged, hasCrop: Boolean(crop) });
       if (typeof getCuaStatus === "function" && !getCuaStatus().binaryExists && typeof canUseWin32DesktopFallback === "function" && canUseWin32DesktopFallback()) {
         try {
-          const outFile = path.join(TMP_CAPTURES_DIR, `desktop_${clientTag}_${Date.now()}_${crypto.randomBytes(3).toString("hex")}.png`);
-          const psArgs = ["-Action", "capture", "-OutPath", outFile];
+          const fmt = format === "png" ? "png" : "jpeg";
+          const ext = fmt === "png" ? "png" : "jpg";
+          const mimeType = fmt === "png" ? "image/png" : "image/jpeg";
+          const q = Math.max(20, Math.min(98, Number(quality) || 78));
+          const roi = normalizeCropObj(crop);
+          const hashKey = `${clientKey}:desktop:${roi ? `${roi.x},${roi.y},${roi.w},${roi.h}` : "full"}`;
+          const prevHash = skipIfUnchanged ? (lastWin32CaptureHashes.get(hashKey) || "") : "";
+          const outFile = path.join(TMP_CAPTURES_DIR, `desktop_${clientTag}_${Date.now()}_${crypto.randomBytes(3).toString("hex")}.${ext}`);
+          const psArgs = [
+            "-Action", "capture",
+            "-OutPath", outFile,
+            "-Format", fmt,
+            "-Quality", String(q)
+          ];
           if (max_image_dimension > 0) psArgs.push("-MaxDimension", String(max_image_dimension));
+          if (roi) {
+            psArgs.push("-CropX", String(roi.x), "-CropY", String(roi.y), "-CropW", String(roi.w), "-CropH", String(roi.h));
+          }
+          if (prevHash) psArgs.push("-DiffHash", prevHash);
           const info = await runWin32DesktopFallback(psArgs, 20000);
-          pruneClientDesktopCaptures(TMP_CAPTURES_DIR, clientTag, 20);
-          setBoundedScale(lastWin32DesktopScales, clientKey, {
+          if (info?.hash) setBoundedMap(lastWin32CaptureHashes, hashKey, String(info.hash), 128);
+          setBoundedMap(lastWin32DesktopScales, clientKey, {
             scaleX: Number(info?.scaleX) > 0 ? Number(info.scaleX) : 1,
             scaleY: Number(info?.scaleY) > 0 ? Number(info.scaleY) : 1,
             originX: Number.isFinite(Number(info?.originX)) ? Number(info.originX) : 0,
             originY: Number.isFinite(Number(info?.originY)) ? Number(info.originY) : 0,
             ts: Date.now()
           }, 64);
+
+          if (info?.unchanged) {
+            return {
+              content: [{
+                type: "text",
+                text: JSON.stringify({
+                  ...info,
+                  unchanged: true,
+                  backend: "win32-fallback",
+                  note: "Desktop frame unchanged since previous capture (skipped image encoding & transfer)."
+                }, null, 2)
+              }]
+            };
+          }
+
+          pruneClientDesktopCaptures(TMP_CAPTURES_DIR, clientTag, 20);
           const content = [
             { type: "text", text: JSON.stringify({ ...info, imagePath: outFile, backend: "win32-fallback" }, null, 2) }
           ];
           try {
             if (fs.existsSync(outFile)) {
-              content.push({ type: "image", data: fs.readFileSync(outFile).toString("base64"), mimeType: "image/png" });
+              content.push({ type: "image", data: fs.readFileSync(outFile).toString("base64"), mimeType });
             }
           } catch {}
           return { content };
@@ -634,10 +730,10 @@ export function registerDesktopTools(server, ctx) {
     }
   );
 
-  // 21. Drag-and-drop gesture (cua-driver 0.71.1 drag)
+  // 21. Drag-and-drop gesture
   server.tool(
     "desktop_drag",
-    "Press-drag-release mouse gesture from (from_x, from_y) to (to_x, to_y). Ideal for Canvas/game aiming, dragging heroes in formation, or dragging UI nodes in Cocos Creator.",
+    "Press-drag-release mouse gesture from (from_x, from_y) to (to_x, to_y). Ideal for Canvas/game aiming, dragging heroes in formation, or dragging UI nodes.",
     {
       from_x: z.number().describe("Start X in window-local (or desktop) screenshot pixels"),
       from_y: z.number().describe("Start Y in window-local (or desktop) screenshot pixels"),
@@ -681,7 +777,7 @@ export function registerDesktopTools(server, ctx) {
     }
   );
 
-  // 22. Local WinRT OCR text-to-coordinate locator (zero public PNG upload, ideal for Canvas/WeChat games)
+  // 22. Local WinRT OCR text-to-coordinate locator (persistent Worker fast path + legacy fallback)
   server.tool(
     "desktop_ocr_find",
     "Run fast local Windows OCR (Chinese + English) on a window or full desktop without uploading any screenshot over the network. Returns exact (cx, cy) pixel coordinates of matched text (supports 'a|b' OR queries), and can immediately click the match when click=true.",
@@ -729,27 +825,70 @@ export function registerDesktopTools(server, ctx) {
           return { content: [{ type: "text", text: `[desktop_ocr_find offline OCR error] ${err?.message || err}` }], isError: true };
         }
       }
+
       let tmpPng = null;
       let captureOrigin = { originX: 0, originY: 0 };
       try {
-        if (imagePath) {
-          tmpPng = resolveScreenshotOrPathSafe(imagePath);
-        } else {
-          const cap = normalizeCaptureResult(await captureToTempPng({ pid, window_id }));
-          tmpPng = cap.file;
-          captureOrigin = { originX: cap.originX, originY: cap.originY };
-          recordFullResCaptureScale(pid, window_id, cap.originX, cap.originY);
+        const resolvedImgPath = imagePath ? resolveScreenshotOrPathSafe(imagePath) : "";
+        let parsed = null;
+
+        // Fast path: persistent Win32 Worker OCR (zero PS cold start, zero disk PNG for live capture)
+        if (typeof runWin32WorkerAction === "function" || (typeof canUseWin32DesktopFallback === "function" && canUseWin32DesktopFallback() && typeof runWin32DesktopFallback === "function")) {
+          try {
+            let workerRes = null;
+            if (typeof runWin32WorkerAction === "function") {
+              workerRes = await runWin32WorkerAction({
+                Action: "ocr",
+                ...(pid ? { TargetPid: Number(pid) } : {}),
+                ...(window_id ? { WindowId: Number(window_id) } : {}),
+                ...(resolvedImgPath ? { ImagePath: resolvedImgPath } : {}),
+                Query: query || ""
+              }, 20000);
+            } else {
+              const psArgs = ["-Action", "ocr", "-Query", query || ""];
+              if (resolvedImgPath) {
+                psArgs.push("-ImagePath", resolvedImgPath);
+              } else {
+                if (pid) psArgs.push("-TargetPid", String(pid));
+                if (window_id) psArgs.push("-WindowId", String(window_id));
+              }
+              workerRes = await runWin32DesktopFallback(psArgs, 20000);
+            }
+            if (workerRes && Array.isArray(workerRes.lines) && Array.isArray(workerRes.matches)) {
+              parsed = workerRes;
+              if (!resolvedImgPath) {
+                captureOrigin = {
+                  originX: Number.isFinite(Number(workerRes.originX)) ? Number(workerRes.originX) : 0,
+                  originY: Number.isFinite(Number(workerRes.originY)) ? Number(workerRes.originY) : 0
+                };
+                recordFullResCaptureScale(pid, window_id, captureOrigin.originX, captureOrigin.originY);
+              }
+            }
+          } catch {}
         }
-        const scriptPath = path.join(ROOT_DIR, "winrt-ocr.ps1");
-        const ocrPs = "& $env:HUB_PS_SCRIPT -ImagePath $env:HUB_OCR_IMG -Query $env:HUB_OCR_QUERY";
-        const { stdout } = await execPowershellAsync(
-          ["-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(ocrPs, "utf16le").toString("base64")],
-          {
-            timeout: 20000,
-            env: { ...process.env, HUB_PS_SCRIPT: scriptPath, HUB_OCR_IMG: tmpPng, HUB_OCR_QUERY: query || "" }
+
+        // Safe fallback to legacy winrt-ocr.ps1 (also preserves unit test mocks)
+        if (!parsed) {
+          if (resolvedImgPath) {
+            tmpPng = resolvedImgPath;
+          } else {
+            const cap = normalizeCaptureResult(await captureToTempPng({ pid, window_id }));
+            tmpPng = cap.file;
+            captureOrigin = { originX: cap.originX, originY: cap.originY };
+            recordFullResCaptureScale(pid, window_id, cap.originX, cap.originY);
           }
-        );
-        const parsed = JSON.parse(stdout.trim());
+          const scriptPath = path.join(ROOT_DIR, "winrt-ocr.ps1");
+          const ocrPs = "& $env:HUB_PS_SCRIPT -ImagePath $env:HUB_OCR_IMG -Query $env:HUB_OCR_QUERY";
+          const { stdout } = await execPowershellAsync(
+            ["-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(ocrPs, "utf16le").toString("base64")],
+            {
+              timeout: 20000,
+              env: { ...process.env, HUB_PS_SCRIPT: scriptPath, HUB_OCR_IMG: tmpPng, HUB_OCR_QUERY: query || "" }
+            }
+          );
+          parsed = JSON.parse(stdout.trim());
+        }
+
         let clicked = null;
         let clickSkippedReason = null;
         if (click && imagePath) {
@@ -781,10 +920,10 @@ export function registerDesktopTools(server, ctx) {
     }
   );
 
-  // 23. Local pixel template matching (C# coarse-to-fine NCC via template-match.ps1, zero public PNG upload)
+  // 23. Local pixel template matching (persistent Worker Parallel.For C# fast path + legacy fallback)
   server.tool(
     "desktop_find_image",
-    "Locate a local template PNG (e.g. red dot, icon, game button) inside a window or full desktop using fast local C# coarse-to-fine normalized cross-correlation (template-match.ps1). Optionally clicks the center (cx, cy) immediately when click=true.",
+    "Locate a local template PNG (e.g. red dot, icon, game button) inside a window or full desktop using fast local C# coarse-to-fine normalized cross-correlation. Optionally clicks the center (cx, cy) immediately when click=true.",
     {
       templatePath: z.string().describe("Absolute path to the template PNG/JPG image on this machine"),
       pid: z.number().int().optional().describe("Target window PID (pair with window_id; omit both to search full desktop)"),
@@ -810,27 +949,68 @@ export function registerDesktopTools(server, ctx) {
       let tmpPng = null;
       let captureOrigin = { originX: 0, originY: 0 };
       try {
-        const cap = normalizeCaptureResult(await captureToTempPng({ pid, window_id }));
-        tmpPng = cap.file;
-        captureOrigin = { originX: cap.originX, originY: cap.originY };
-        recordFullResCaptureScale(pid, window_id, cap.originX, cap.originY);
-        const scriptPath = path.join(ROOT_DIR, "template-match.ps1");
-        const tplPs = "& $env:HUB_PS_SCRIPT -ScreenPath $env:HUB_TPL_SCREEN -TemplatePath $env:HUB_TPL_IMG -Threshold ([double]$env:HUB_TPL_THRESH) -Scales $env:HUB_TPL_SCALES";
-        const { stdout } = await execPowershellAsync(
-          ["-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(tplPs, "utf16le").toString("base64")],
-          {
-            timeout: 25000,
-            env: {
-              ...process.env,
-              HUB_PS_SCRIPT: scriptPath,
-              HUB_TPL_SCREEN: tmpPng,
-              HUB_TPL_IMG: resolvedTemplate,
-              HUB_TPL_THRESH: String(threshold),
-              HUB_TPL_SCALES: String(scales)
+        let parsed = null;
+
+        // Fast path: persistent Win32 Worker template-match (zero csc.exe compile tax, zero disk PNG)
+        if (typeof runWin32WorkerAction === "function" || (typeof canUseWin32DesktopFallback === "function" && canUseWin32DesktopFallback() && typeof runWin32DesktopFallback === "function")) {
+          try {
+            let workerRes = null;
+            if (typeof runWin32WorkerAction === "function") {
+              workerRes = await runWin32WorkerAction({
+                Action: "template-match",
+                ...(pid ? { TargetPid: Number(pid) } : {}),
+                ...(window_id ? { WindowId: Number(window_id) } : {}),
+                TemplatePath: resolvedTemplate,
+                Threshold: Number(threshold),
+                Scales: String(scales)
+              }, 25000);
+            } else {
+              const psArgs = [
+                "-Action", "template-match",
+                "-TemplatePath", resolvedTemplate,
+                "-Threshold", String(threshold),
+                "-Scales", String(scales)
+              ];
+              if (pid) psArgs.push("-TargetPid", String(pid));
+              if (window_id) psArgs.push("-WindowId", String(window_id));
+              workerRes = await runWin32DesktopFallback(psArgs, 25000);
             }
-          }
-        );
-        const parsed = JSON.parse(stdout.trim());
+            if (workerRes && typeof workerRes.found === "boolean") {
+              parsed = workerRes;
+              captureOrigin = {
+                originX: Number.isFinite(Number(workerRes.originX)) ? Number(workerRes.originX) : 0,
+                originY: Number.isFinite(Number(workerRes.originY)) ? Number(workerRes.originY) : 0
+              };
+              recordFullResCaptureScale(pid, window_id, captureOrigin.originX, captureOrigin.originY);
+            }
+          } catch {}
+        }
+
+        // Safe fallback to legacy template-match.ps1
+        if (!parsed) {
+          const cap = normalizeCaptureResult(await captureToTempPng({ pid, window_id }));
+          tmpPng = cap.file;
+          captureOrigin = { originX: cap.originX, originY: cap.originY };
+          recordFullResCaptureScale(pid, window_id, cap.originX, cap.originY);
+          const scriptPath = path.join(ROOT_DIR, "template-match.ps1");
+          const tplPs = "& $env:HUB_PS_SCRIPT -ScreenPath $env:HUB_TPL_SCREEN -TemplatePath $env:HUB_TPL_IMG -Threshold ([double]$env:HUB_TPL_THRESH) -Scales $env:HUB_TPL_SCALES";
+          const { stdout } = await execPowershellAsync(
+            ["-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(tplPs, "utf16le").toString("base64")],
+            {
+              timeout: 25000,
+              env: {
+                ...process.env,
+                HUB_PS_SCRIPT: scriptPath,
+                HUB_TPL_SCREEN: tmpPng,
+                HUB_TPL_IMG: resolvedTemplate,
+                HUB_TPL_THRESH: String(threshold),
+                HUB_TPL_SCALES: String(scales)
+              }
+            }
+          );
+          parsed = JSON.parse(stdout.trim());
+        }
+
         let clicked = null;
         if (click && parsed.found) {
           const clickX = (!pid && !window_id) ? (parsed.cx + captureOrigin.originX) : parsed.cx;
@@ -859,7 +1039,7 @@ export function registerDesktopTools(server, ctx) {
     }
   );
 
-  // 30. Local Vision Inspect via free-tier Gemini Flash API (bypasses MCP image stripping & handles stylized game UI)
+  // 30. Local Vision Inspect via free-tier Gemini Flash API
   server.tool(
     "vision_inspect",
     "Inspect a local image file (imagePath) OR a live window/desktop screenshot locally using free-tier Gemini Flash Vision API, returning pure-text analysis and real window pixel coordinates (pixelCoords, converted from 0~1000 normalized model coordinates). Bypasses MCP clients that strip image blocks and recognizes stylized game fonts/icons that WinRT OCR misses. Set click=true to auto-click the converted pixelCoords.",
@@ -904,7 +1084,11 @@ export function registerDesktopTools(server, ctx) {
           apiKey: config.visionGeminiApiKey || process.env.VISION_GEMINI_API_KEY || config.geminiApiKey || process.env.GEMINI_API_KEY,
           proxyUrl: config.visionProxyUrl || "",
           fallbackUrl: config.visionFallbackUrl || "",
-          fallbackModels: config.visionFallbackModels
+          fallbackModels: config.visionFallbackModels,
+          runWin32WorkerAction: typeof runWin32WorkerAction === "function" ? runWin32WorkerAction : null,
+          runWin32DesktopFallback: (typeof canUseWin32DesktopFallback === "function" && canUseWin32DesktopFallback() && typeof runWin32DesktopFallback === "function")
+            ? runWin32DesktopFallback
+            : null
         });
         const allMatches = extractNormalizedCoords(res.answer);
         let pixelCoords = null;

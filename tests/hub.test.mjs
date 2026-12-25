@@ -2147,7 +2147,7 @@ test("win32-desktop fallback parity: actions and parameter flags match win32-des
   const validActions = new Set([...actionSetMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]));
 
   const callerFiles = [
-    path.join(repoDir, "hub", "server.mjs"),
+    path.join(repoDir, "hub", "core", "win32-worker-client.mjs"),
     path.join(repoDir, "hub", "tools", "desktop-tools.mjs")
   ];
   for (const file of callerFiles) {

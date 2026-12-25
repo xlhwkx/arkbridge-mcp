@@ -466,9 +466,9 @@ test("v2.11.3 #7, #9, #10: win32 worker guard, ask-gemini fail-closed empty allo
   const psSrc = fs.readFileSync(path.join(HUB_DIR, "win32-desktop.ps1"), "utf8");
   assert.match(psSrc, /\$rawRes = @\(Invoke-DesktopAction @invokeParams\)/);
   assert.match(psSrc, /\$res = if \(\$rawRes\.Count -gt 0\) \{ \$rawRes\[-1\] \} else \{ \$null \}/);
-  const srvSrc = fs.readFileSync(path.join(HUB_DIR, "server.mjs"), "utf8");
-  assert.match(srvSrc, /win32-desktop worker emitted malformed JSON frame/);
-  assert.match(srvSrc, /msg && msg\.ok === false && w\.pending\.size === 1/);
+  const win32Src = fs.readFileSync(path.join(HUB_DIR, "core", "win32-worker-client.mjs"), "utf8");
+  assert.match(win32Src, /win32-desktop worker emitted malformed JSON frame/);
+  assert.match(win32Src, /msg && msg\.ok === false && w\.pending\.size === 1/);
 
   // #9: ask-gemini-mcp isDirAllowedByHubConfig fails closed when allowAllPaths=false and allowedRoots=[]
   const rootSample = path.join(os.tmpdir(), "gmh-projects-sample");

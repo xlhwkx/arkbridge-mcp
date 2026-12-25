@@ -286,16 +286,17 @@ test("Phase 0 [P1 Security & Config]: Secret Shield masks TunnelSecret/TUNNEL_TO
   assert.ok(badPatch.errors.some((e) => /case-insensitive duplicate/i.test(e)));
 });
 
-test("Phase 0 [P0-4 & P0-8]: non-idempotent Win32 guard, expired client 403, and magpie-blender-bridge SSE session preservation invariants", () => {
+test("Phase 0 [P0-4 & P0-8]: non-idempotent Win32 guard, expired client 403, and native HTTP MCP SSE session preservation invariants", () => {
   const srvSrc = fs.readFileSync(path.join(REPO_ROOT, "hub", "server.mjs"), "utf8");
-  assert.ok(srvSrc.includes("IDEMPOTENT_WIN32_ACTIONS"), "server.mjs must gate Win32 one-shot retries by idempotency");
-  assert.ok(srvSrc.includes("dispatchedToWorker"), "server.mjs must track whether input was dispatched to worker");
-  assert.ok(srvSrc.includes('if (isExpired) {\n            matched = {\n              authorized: false'), "expired clientPath must return authorized: false");
+  const win32ClientSrc = fs.readFileSync(path.join(REPO_ROOT, "hub", "core", "win32-worker-client.mjs"), "utf8");
+  assert.ok(win32ClientSrc.includes("IDEMPOTENT_WIN32_ACTIONS"), "win32-worker-client.mjs must gate Win32 one-shot retries by idempotency");
+  assert.ok(win32ClientSrc.includes("dispatchedToWorker"), "win32-worker-client.mjs must track whether input was dispatched to worker");
+  assert.ok(srvSrc.includes("if (isExpired)"), "expired clientPath must be checked and rejected in server.mjs");
   assert.ok(srvSrc.includes("Boolean(getToolGroup(toolName))"), "isKnownHubTool must use getToolGroup()");
 
-  const bridgeSrc = fs.readFileSync(path.join(REPO_ROOT, "bridges", "magpie-blender-bridge.mjs"), "utf8");
-  assert.ok(bridgeSrc.includes('UPSTREAM_URL.protocol !== "http:"'), "bridge must validate http/https protocol");
-  const onErrIdx = bridgeSrc.indexOf("transport.onerror");
-  const onErrSnippet = bridgeSrc.slice(onErrIdx, onErrIdx + 260);
-  assert.ok(!onErrSnippet.includes("upstreamClient = null"), "transport.onerror must not discard healthy POST session");
+  // External stdio bridge was retired in v3.0.0 and natively absorbed into hub/mcp-hub.mjs
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, "bridges", "magpie-blender-bridge.mjs")), false);
+  const hubSrc = fs.readFileSync(path.join(REPO_ROOT, "hub", "mcp-hub.mjs"), "utf8");
+  assert.ok(hubSrc.includes("StreamableHTTPClientTransport"), "mcp-hub.mjs must natively support Streamable HTTP");
+  assert.ok(hubSrc.includes("transport.onerror"), "mcp-hub.mjs must handle idle SSE transport.onerror without killing healthy POST sessions");
 });

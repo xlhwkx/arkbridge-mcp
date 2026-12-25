@@ -2,8 +2,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { execFileAsync, execPowershellAsync, buildPowershellInvocation, formatLocalTimestamp, stripPowershellClixml } from "./exec-utils.mjs";
+import { execFileAsync, execPowershellAsync, stripPowershellClixml } from "./exec-utils.mjs";
 import { compileSensitivePathMatcher } from "../security-core.mjs";
+
+const TOOLCHAIN_CACHE_TTL_MS = 60_000;
+const toolchainProbeCache = new Map();
+let winExtrasCache = { ts: 0, webview2: undefined, visualStudio: undefined, browsers: undefined };
 
 export function formatBytesHuman(bytes) {
   const n = Number(bytes);
@@ -46,7 +50,6 @@ export function detectFileEncoding(filePath, maxSampleBytes = 8192) {
       return "binary";
     }
 
-    // Trim any incomplete trailing UTF-8 multibyte sequence at the sample cut boundary
     let end = n;
     if (n === maxSampleBytes) {
       let back = 0;
@@ -114,114 +117,92 @@ async function statfsWithTimeout(targetPath, timeoutMs = 1500) {
 
 async function getDiskSpaceList() {
   const disks = [];
-  if (process.platform === "win32") {
-    const letters = Array.from({ length: 24 }, (_, idx) => String.fromCharCode(67 + idx));
-    const settled = await Promise.allSettled(
-      letters.map(async (letter) => {
-        const st = await statfsWithTimeout(`${letter}:\\`, 1500);
-        const totalBytes = Number(st.bsize) * Number(st.blocks);
-        const freeBytes = Number(st.bsize) * Number(st.bavail);
-        if (!Number.isFinite(totalBytes) || totalBytes <= 0) return null;
-        const usedBytes = Math.max(0, totalBytes - freeBytes);
-        const gib = 1073741824;
-        const mib = 1048576;
-        return {
-          drive: `${letter}:`,
-          freeGB: Number((freeBytes / gib).toFixed(2)),
-          usedGB: Number((usedBytes / gib).toFixed(2)),
-          totalGB: Number((totalBytes / gib).toFixed(2)),
-          freeMB: Number((freeBytes / mib).toFixed(2)),
-          usedMB: Number((usedBytes / mib).toFixed(2)),
-          totalMB: Number((totalBytes / mib).toFixed(2)),
-          humanFree: formatBytesHuman(freeBytes),
-          humanTotal: formatBytesHuman(totalBytes),
-          freePercent: Number(((freeBytes / totalBytes) * 100).toFixed(1)),
-          usedPercent: Number(((usedBytes / totalBytes) * 100).toFixed(1)),
-          freeBytes,
-          totalBytes
-        };
-      })
-    );
-    for (const r of settled) {
-      if (r.status === "fulfilled" && r.value) disks.push(r.value);
-    }
-    return disks;
-  }
-
-  try {
-    const { stdout } = await execFileAsync("df", ["-Pk"], { timeout: 6000 });
-    const lines = stdout.trim().split(/\r?\n/).slice(1);
-    const gib = 1073741824;
-    for (const ln of lines) {
-      const m = ln.trim().match(/^(\S+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/);
-      if (!m) continue;
-      const totalBytes = Number(m[2]) * 1024;
-      const usedBytes = Number(m[3]) * 1024;
-      const freeBytes = Number(m[4]) * 1024;
-      if (totalBytes <= 0) continue;
-      disks.push({
-        filesystem: m[1],
-        mount: m[6],
+  const letters = Array.from({ length: 24 }, (_, idx) => String.fromCharCode(67 + idx));
+  const settled = await Promise.allSettled(
+    letters.map(async (letter) => {
+      const st = await statfsWithTimeout(`${letter}:\\`, 1500);
+      const totalBytes = Number(st.bsize) * Number(st.blocks);
+      const freeBytes = Number(st.bsize) * Number(st.bavail);
+      if (!Number.isFinite(totalBytes) || totalBytes <= 0) return null;
+      const usedBytes = Math.max(0, totalBytes - freeBytes);
+      const gib = 1073741824;
+      return {
+        drive: `${letter}:`,
         freeGB: Number((freeBytes / gib).toFixed(2)),
         usedGB: Number((usedBytes / gib).toFixed(2)),
         totalGB: Number((totalBytes / gib).toFixed(2)),
-        freePercent: Number(((freeBytes / totalBytes) * 100).toFixed(1)),
-        usedPercent: Number(((usedBytes / totalBytes) * 100).toFixed(1)),
-        freeBytes,
-        totalBytes
-      });
-    }
-    if (disks.length > 0) return disks;
-  } catch {}
-
-  try {
-    const st = fs.statfsSync("/");
-    const totalBytes = Number(st.bsize) * Number(st.blocks);
-    const freeBytes = Number(st.bsize) * Number(st.bavail);
-    const usedBytes = Math.max(0, totalBytes - freeBytes);
-    const gib = 1073741824;
-    disks.push({
-      mount: "/",
-      freeGB: Number((freeBytes / gib).toFixed(2)),
-      usedGB: Number((usedBytes / gib).toFixed(2)),
-      totalGB: Number((totalBytes / gib).toFixed(2)),
-      freePercent: Number(((freeBytes / totalBytes) * 100).toFixed(1)),
-      usedPercent: Number(((usedBytes / totalBytes) * 100).toFixed(1)),
-      freeBytes,
-      totalBytes
-    });
-  } catch {}
+        usedPercent: Number(((usedBytes / totalBytes) * 100).toFixed(1))
+      };
+    })
+  );
+  for (const r of settled) {
+    if (r.status === "fulfilled" && r.value) disks.push(r.value);
+  }
   return disks;
 }
 
-async function probeSingleToolchain(name, versionArgs, { explicitPath = "", extraPaths = [] } = {}) {
-  const isWin = process.platform === "win32";
-  let resolvedPath = explicitPath && fs.existsSync(explicitPath) ? explicitPath : "";
-  if (!resolvedPath && Array.isArray(extraPaths)) {
+// Pure-Node PATH + PATHEXT resolver (eliminates 20+ where.exe child process spawns)
+function resolveExecutableOnPath(name, { explicitPath = "", extraPaths = [] } = {}) {
+  const isRegularFile = (p) => {
+    try { return Boolean(p && fs.statSync(p).isFile()); } catch { return false; }
+  };
+  if (isRegularFile(explicitPath)) return explicitPath;
+  if (Array.isArray(extraPaths)) {
     for (const p of extraPaths) {
-      if (p && fs.existsSync(p)) { resolvedPath = p; break; }
+      if (isRegularFile(p)) return p;
     }
   }
-
-  if (!resolvedPath) {
-    try {
-      const locator = isWin ? "where.exe" : "which";
-      const { stdout } = await execFileAsync(locator, [name], { timeout: 2500 });
-      const candidates = stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-      if (isWin) {
-        resolvedPath =
-          candidates.find((c) => /\.(exe|cmd|bat)$/i.test(c)) ||
-          candidates[0] ||
-          "";
-      } else {
-        resolvedPath = candidates[0] || "";
-      }
-    } catch {
-      return { name, installed: false };
-    }
+  const pathEnv = process.env.PATH || process.env.Path || "";
+  const dirs = pathEnv.split(path.delimiter).map((d) => d.trim().replace(/^"|"$/g, "")).filter(Boolean);
+  const rawPathExt = (process.env.PATHEXT || ".EXE;.CMD;.BAT;.COM")
+    .split(";")
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  // Prioritize .exe over .cmd/.bat shims for faster direct invocation
+  const exts = [];
+  for (const preferred of [".exe", ".cmd", ".bat", ".com"]) {
+    if (rawPathExt.includes(preferred)) exts.push(preferred);
+  }
+  for (const ext of rawPathExt) {
+    if (!exts.includes(ext)) exts.push(ext);
   }
 
-  if (!resolvedPath) return { name, installed: false };
+  const hasExt = /\.[a-z0-9]+$/i.test(name);
+  for (const dir of dirs) {
+    if (hasExt) {
+      const full = path.join(dir, name);
+      if (isRegularFile(full)) return full;
+      continue;
+    }
+    for (const ext of exts) {
+      const full = path.join(dir, `${name}${ext}`);
+      if (isRegularFile(full)) return full;
+    }
+  }
+  return "";
+}
+
+async function probeSingleToolchain(name, versionArgs, { explicitPath = "", extraPaths = [] } = {}) {
+  const pathEnv = process.env.PATH || process.env.Path || "";
+  const cacheKey = `${name}|${explicitPath}|${(extraPaths || []).join(",")}|${pathEnv.length}`;
+  const cached = toolchainProbeCache.get(cacheKey);
+  if (cached && (Date.now() - cached.ts) < TOOLCHAIN_CACHE_TTL_MS) {
+    return cached.result;
+  }
+
+  const store = (result) => {
+    if (toolchainProbeCache.size >= 64) toolchainProbeCache.clear();
+    toolchainProbeCache.set(cacheKey, { ts: Date.now(), result });
+    return result;
+  };
+
+  const resolvedPath = resolveExecutableOnPath(name, { explicitPath, extraPaths });
+  if (!resolvedPath) return store({ name, installed: false });
+
+  // Zero-spawn fast path for current Node binary
+  if (name === "node" && resolvedPath.toLowerCase() === process.execPath.toLowerCase()) {
+    return store({ name, installed: true, healthy: true, path: resolvedPath, version: process.version });
+  }
 
   // Special fast path for flutter: read SDK version file directly instead of invoking slow flutter CLI
   if (name === "flutter") {
@@ -230,46 +211,36 @@ async function probeSingleToolchain(name, versionArgs, { explicitPath = "", extr
       try { realFlutter = fs.realpathSync(resolvedPath); } catch {}
       const verFile = path.resolve(path.dirname(realFlutter), "..", "version");
       if (fs.existsSync(verFile)) {
-        return {
+        return store({
           name,
           installed: true,
+          healthy: true,
           path: resolvedPath,
           version: fs.readFileSync(verFile, "utf8").trim().split(/\r?\n/)[0]
-        };
+        });
       }
     } catch {}
-    return { name, installed: true, path: resolvedPath, version: "(installed; version file not found)" };
+    return store({ name, installed: true, healthy: true, path: resolvedPath, version: "(installed; version file not found)" });
   }
 
   try {
     let stdout = "";
     let stderr = "";
-    if (isWin && /\.(cmd|bat)$/i.test(resolvedPath)) {
-      const psScript = "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $ProgressPreference = 'SilentlyContinue'; $a = @(); if ($env:HUB_TOOL_ARGS_JSON) { $a = @(ConvertFrom-Json $env:HUB_TOOL_ARGS_JSON) }; $out = (& $env:HUB_TOOL_BIN @a 2>&1 | ForEach-Object { $_.ToString() }) -join \"`n\"; $code = $LASTEXITCODE; Write-Output $out; if ($null -ne $code -and $code -ne 0) { exit $code }";
-      const enc = Buffer.from(psScript, "utf16le").toString("base64");
-      ({ stdout, stderr } = await execPowershellAsync(
-        ["-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", enc],
-        {
-          timeout: 5000,
-          env: {
-            ...process.env,
-            HUB_TOOL_BIN: resolvedPath,
-            HUB_TOOL_ARGS_JSON: JSON.stringify(versionArgs || [])
-          }
-        }
-      ));
+    if (/\.(cmd|bat)$/i.test(resolvedPath)) {
+      const comspec = process.env.ComSpec || "cmd.exe";
+      ({ stdout, stderr } = await execFileAsync(comspec, ["/d", "/s", "/c", resolvedPath, ...(versionArgs || [])], { timeout: 5000 }));
     } else {
       ({ stdout, stderr } = await execFileAsync(resolvedPath, versionArgs, { timeout: 5000 }));
     }
     const raw = stripPowershellClixml(stdout).trim() || stripPowershellClixml(stderr).trim();
     const firstLine = raw.split(/\r?\n/).map((s) => s.trim()).find(Boolean) || "";
-    return { name, installed: true, healthy: Boolean(firstLine), path: resolvedPath, version: firstLine ? firstLine.slice(0, 140) : null };
+    return store({ name, installed: true, healthy: Boolean(firstLine), path: resolvedPath, version: firstLine ? firstLine.slice(0, 140) : null });
   } catch (err) {
     const cleanErr = stripPowershellClixml(err?.stdout || err?.stderr || "").trim();
     const errLines = cleanErr.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
     const summary = errLines.slice(0, 2).join(" | ");
     const reason = summary ? summary.slice(0, 220) : (err?.killed ? "version check timed out" : `exit code ${err?.code ?? "unknown"}`);
-    return { name, installed: true, healthy: false, path: resolvedPath, version: null, error: reason };
+    return store({ name, installed: true, healthy: false, path: resolvedPath, version: null, error: reason });
   }
 }
 
@@ -304,6 +275,7 @@ export async function systemInspectSafe({
 
     const maxFiles = 50000;
     const maxMs = 8000;
+    const CONCURRENCY = 16;
     const started = Date.now();
     let totalFiles = 0;
     let totalDirs = 0;
@@ -329,72 +301,99 @@ export async function systemInspectSafe({
       ? isSensitivePath
       : (p) => compiledSens(p).blocked;
 
-    const stack = [{ dir: resolved, bucket: null }];
-    let checkedInDir = 0;
-    while (stack.length > 0) {
-      if (Date.now() - started > maxMs) {
-        truncated = true;
-        truncateReason = `time limit (${maxMs}ms)`;
-        break;
-      }
-      const { dir, bucket } = stack.pop();
-      let entries;
-      try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
-      } catch {
-        skippedEntries++;
-        continue;
-      }
-      for (const e of entries) {
-        if (++checkedInDir % 250 === 0 && Date.now() - started > maxMs) {
-          truncated = true;
-          truncateReason = `time limit (${maxMs}ms)`;
-          break;
-        }
-        if (totalFiles >= maxFiles) {
-          truncated = true;
-          truncateReason = `file limit (${maxFiles})`;
-          break;
-        }
-        if (e.isSymbolicLink()) continue;
-        const full = path.join(dir, e.name);
-        if (sensitiveCheck(full)) {
-          skippedEntries++;
-          continue;
-        }
-        const topBucket = bucket || e.name;
-        if (!childStats.has(topBucket)) {
-          childStats.set(topBucket, { name: topBucket, isDirectory: e.isDirectory(), bytes: 0, files: 0 });
-        }
-        const rec = childStats.get(topBucket);
+    // Async concurrent directory queue (concurrency = 16, zero main-thread blocking)
+    const queue = [{ dir: resolved, bucket: null }];
+    let activeWorkers = 0;
 
-        if (e.isDirectory()) {
-          totalDirs++;
-          stack.push({ dir: full, bucket: topBucket });
-        } else {
-          let st;
-          try {
-            st = fs.lstatSync(full);
-          } catch {
-            skippedEntries++;
-            continue;
-          }
-          if (!st.isFile()) continue;
-          const sz = Number(st.size) || 0;
-          totalFiles++;
-          totalBytes += sz;
-          rec.bytes += sz;
-          rec.files += 1;
-          pushTopFile({
-            relPath: path.relative(resolved, full),
-            bytes: sz,
-            humanSize: formatBytesHuman(sz),
-            mtimeIso: st.mtime.toISOString()
-          });
+    await new Promise((resolveDone) => {
+      const checkDone = () => {
+        if (activeWorkers === 0 && (queue.length === 0 || truncated)) {
+          resolveDone();
         }
-      }
-      if (truncated) break;
-    }
+      };
+
+      const pump = () => {
+        while (!truncated && activeWorkers < CONCURRENCY && queue.length > 0) {
+          if (Date.now() - started > maxMs) {
+            truncated = true;
+            truncateReason = `time limit (${maxMs}ms)`;
+            break;
+          }
+          const job = queue.pop();
+          activeWorkers++;
+          (async () => {
+            try {
+              let entries;
+              try {
+                entries = await fs.promises.readdir(job.dir, { withFileTypes: true });
+              } catch {
+                skippedEntries++;
+                return;
+              }
+              for (const e of entries) {
+                if (truncated) break;
+                if (Date.now() - started > maxMs) {
+                  truncated = true;
+                  truncateReason = `time limit (${maxMs}ms)`;
+                  break;
+                }
+                if (totalFiles >= maxFiles) {
+                  truncated = true;
+                  truncateReason = `file limit (${maxFiles})`;
+                  break;
+                }
+                if (e.isSymbolicLink()) continue;
+                const full = path.join(job.dir, e.name);
+                if (sensitiveCheck(full)) {
+                  skippedEntries++;
+                  continue;
+                }
+                const topBucket = job.bucket || e.name;
+                if (!childStats.has(topBucket)) {
+                  childStats.set(topBucket, { name: topBucket, isDirectory: e.isDirectory(), bytes: 0, files: 0 });
+                }
+                const rec = childStats.get(topBucket);
+
+                if (e.isDirectory()) {
+                  totalDirs++;
+                  queue.push({ dir: full, bucket: topBucket });
+                } else {
+                  let st;
+                  try {
+                    st = await fs.promises.lstat(full);
+                  } catch {
+                    skippedEntries++;
+                    continue;
+                  }
+                  if (!st.isFile()) continue;
+                  const sz = Number(st.size) || 0;
+                  totalFiles++;
+                  totalBytes += sz;
+                  rec.bytes += sz;
+                  rec.files += 1;
+                  pushTopFile({
+                    relPath: path.relative(resolved, full),
+                    bytes: sz,
+                    humanSize: formatBytesHuman(sz),
+                    mtimeIso: st.mtime.toISOString()
+                  });
+                }
+              }
+            } finally {
+              activeWorkers--;
+              if (truncated || (queue.length === 0 && activeWorkers === 0)) {
+                checkDone();
+              } else {
+                pump();
+              }
+            }
+          })();
+        }
+        checkDone();
+      };
+
+      pump();
+    });
 
     const topChildren = [...childStats.values()]
       .sort((a, b) => b.bytes - a.bytes)
@@ -434,8 +433,6 @@ export async function systemInspectSafe({
     }
     if (rawList.length === 0) throw new Error("filePath or filePaths[] is required for action='file_stat'");
 
-    // Normalize & deduplicate paths before enforcing the 30-file cap (case-insensitive on Windows & macOS APFS)
-    const isCaseInsensitive = process.platform === "win32" || process.platform === "darwin";
     const seenKeys = new Set();
     const dedupEntries = [];
     for (const raw of rawList) {
@@ -452,9 +449,10 @@ export async function systemInspectSafe({
         continue;
       }
       let realKey = resolved;
-      if (isCaseInsensitive) {
-        try { realKey = (fs.realpathSync?.native ? fs.realpathSync.native(resolved) : fs.realpathSync(resolved)).toLowerCase(); }
-        catch { realKey = resolved.toLowerCase(); }
+      try {
+        realKey = (fs.realpathSync?.native ? fs.realpathSync.native(resolved) : fs.realpathSync(resolved)).toLowerCase();
+      } catch {
+        realKey = resolved.toLowerCase();
       }
       if (seenKeys.has(realKey)) continue;
       seenKeys.add(realKey);
@@ -489,9 +487,7 @@ export async function systemInspectSafe({
           isSymlink,
           bytes: st.size,
           humanSize: formatBytesHuman(st.size),
-          mtimeIso: st.mtime.toISOString(),
-          mtimeLocal: formatLocalTimestamp(st.mtime),
-          ctimeIso: st.ctime.toISOString()
+          mtimeIso: st.mtime.toISOString()
         };
         if (st.isFile()) {
           const enc = detectFileEncoding(resolved);
@@ -555,7 +551,7 @@ export async function systemInspectSafe({
       ["java", ["-version"]],
       ["adb", ["version"]],
       ["ffmpeg", ["-version"]],
-      ["cloudflared", ["--version"], "", hubDir ? [path.join(hubDir, "bin", process.platform === "win32" ? "cloudflared.exe" : "cloudflared")] : []],
+      ["cloudflared", ["--version"], "", hubDir ? [path.join(hubDir, "bin", "cloudflared.exe")] : []],
       ["tailscale", ["version"]],
       ["gh", ["--version"]],
       ["rg", ["--version"], rgPath]
@@ -571,8 +567,14 @@ export async function systemInspectSafe({
 
     const extras = {};
     let browsersTotalInstalledCount;
-    if (process.platform === "win32") {
-      if (!query || matchesOrQuery("webview2 edge", query)) {
+    const now = Date.now();
+    const extrasFresh = (now - winExtrasCache.ts) < TOOLCHAIN_CACHE_TTL_MS;
+    if (!extrasFresh) {
+      winExtrasCache = { ts: now, webview2: undefined, visualStudio: undefined, browsers: undefined };
+    }
+
+    if (!query || matchesOrQuery("webview2 edge", query)) {
+      if (winExtrasCache.webview2 === undefined) {
         const regKeys = [
           "HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
           "HKCU\\Software\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
@@ -588,40 +590,46 @@ export async function systemInspectSafe({
             }
           } catch {}
         }
-        extras.webview2Runtime = wv2 || { installed: false };
+        winExtrasCache.webview2 = wv2 || { installed: false };
       }
+      extras.webview2Runtime = winExtrasCache.webview2;
+    }
 
-      if (!query || matchesOrQuery("msvc vs visual studio build tools", query)) {
+    if (!query || matchesOrQuery("msvc vs visual studio build tools", query)) {
+      if (winExtrasCache.visualStudio === undefined) {
         const pf86 = process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)";
         const vswhere = path.join(pf86, "Microsoft Visual Studio", "Installer", "vswhere.exe");
         if (fs.existsSync(vswhere)) {
           try {
             const { stdout } = await execFileAsync(vswhere, ["-latest", "-products", "*", "-format", "json"], { timeout: 4000 });
             const arr = JSON.parse(stdout.trim() || "[]");
-            extras.visualStudio = arr.map((v) => ({
+            winExtrasCache.visualStudio = arr.map((v) => ({
               displayName: v.displayName,
               version: v.installationVersion,
               installationPath: v.installationPath
             }));
           } catch {
-            extras.visualStudio = [{ vswhereFound: true, error: "failed to parse vswhere output" }];
+            winExtrasCache.visualStudio = [{ vswhereFound: true, error: "failed to parse vswhere output" }];
           }
         } else {
-          extras.visualStudio = [];
+          winExtrasCache.visualStudio = [];
         }
       }
+      extras.visualStudio = winExtrasCache.visualStudio;
+    }
 
-      const browserQueryTokens = String(query || "").toLowerCase().split(/[\s,|]+/).filter(Boolean);
-      const browserKeywords = ["browser", "browsers", "chrome", "edge", "firefox"];
-      const matchesBrowserToken = (token, keyword) => token === keyword || (token.length >= 3 && (keyword.includes(token) || token.includes(keyword)));
-      const wantsBrowserProbe = !query ||
-        browserQueryTokens.some((t) => browserKeywords.some((k) => matchesBrowserToken(t, k)));
-      if (wantsBrowserProbe) {
+    const browserQueryTokens = String(query || "").toLowerCase().split(/[\s,|]+/).filter(Boolean);
+    const browserKeywords = ["browser", "browsers", "chrome", "edge", "firefox"];
+    const matchesBrowserToken = (token, keyword) => token === keyword || (token.length >= 3 && (keyword.includes(token) || token.includes(keyword)));
+    const wantsBrowserProbe = !query ||
+      browserQueryTokens.some((t) => browserKeywords.some((k) => matchesBrowserToken(t, k)));
+    if (wantsBrowserProbe) {
+      if (winExtrasCache.browsers === undefined) {
         const localApp = process.env.LOCALAPPDATA || "";
         const prog = process.env.ProgramFiles || "C:\\Program Files";
         const prog86 = process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)";
         const findFirst = (paths) => paths.find((p) => p && fs.existsSync(p)) || null;
-        const allBrowsers = {
+        winExtrasCache.browsers = {
           chrome: findFirst([
             path.join(prog, "Google", "Chrome", "Application", "chrome.exe"),
             path.join(prog86, "Google", "Chrome", "Application", "chrome.exe"),
@@ -636,18 +644,19 @@ export async function systemInspectSafe({
             path.join(prog86, "Mozilla Firefox", "firefox.exe")
           ])
         };
-        browsersTotalInstalledCount = Object.values(allBrowsers).filter(Boolean).length;
-        if (!query || browserQueryTokens.some((t) => t === "browser" || t === "browsers")) {
-          extras.browsers = allBrowsers;
-        } else {
-          const matchedBrowsers = {};
-          for (const [bName, bPath] of Object.entries(allBrowsers)) {
-            if (browserQueryTokens.some((t) => matchesBrowserToken(t, bName))) {
-              matchedBrowsers[bName] = bPath;
-            }
+      }
+      const allBrowsers = winExtrasCache.browsers;
+      browsersTotalInstalledCount = Object.values(allBrowsers).filter(Boolean).length;
+      if (!query || browserQueryTokens.some((t) => t === "browser" || t === "browsers")) {
+        extras.browsers = allBrowsers;
+      } else {
+        const matchedBrowsers = {};
+        for (const [bName, bPath] of Object.entries(allBrowsers)) {
+          if (browserQueryTokens.some((t) => matchesBrowserToken(t, bName))) {
+            matchedBrowsers[bName] = bPath;
           }
-          extras.browsers = matchedBrowsers;
         }
+        extras.browsers = matchedBrowsers;
       }
     }
 
@@ -671,42 +680,22 @@ export async function systemInspectSafe({
   }
 
   if (act === "processes") {
-    let list = [];
-    if (process.platform === "win32") {
-      const ps = `
-        $arr = @(Get-CimInstance Win32_Process | ForEach-Object {
-          [ordered]@{
-            pid = [int]$_.ProcessId
-            ppid = [int]$_.ParentProcessId
-            name = [string]$_.Name
-            workingSetMB = [math]::Round(($_.WorkingSetSize / 1MB), 1)
-            startedAt = if ($_.CreationDate) { $_.CreationDate.ToString('o') } else { $null }
-            commandLine = if ($_.CommandLine) { [string]$_.CommandLine } else { '' }
-          }
-        })
-        ConvertTo-Json -InputObject $arr -Compress
-      `;
-      const { stdout } = await runPsEncoded(ps, 12000);
-      const parsed = JSON.parse(stdout.trim() || "[]");
-      list = Array.isArray(parsed) ? parsed : (parsed ? [parsed] : []);
-    } else {
-      const { stdout } = await execFileAsync("ps", ["-eo", "pid=,ppid=,rss=,args="], { timeout: 8000 });
-      for (const ln of stdout.split(/\r?\n/)) {
-        const m = ln.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/);
-        if (!m) continue;
-        const cmdLine = (m[4] || "").trim();
-        const appMatch = cmdLine.match(/\/([^/]+\.app)\/Contents\/MacOS\/([^\s]+)/);
-        const firstTok = cmdLine.split(/\s+/)[0] || "";
-        const procName = appMatch ? appMatch[2] : (path.basename(firstTok) || firstTok);
-        list.push({
-          pid: Number(m[1]),
-          ppid: Number(m[2]),
-          workingSetMB: Number((Number(m[3]) / 1024).toFixed(1)),
-          name: procName,
-          commandLine: cmdLine
-        });
-      }
-    }
+    const ps = `
+      $arr = @(Get-CimInstance Win32_Process | ForEach-Object {
+        [ordered]@{
+          pid = [int]$_.ProcessId
+          ppid = [int]$_.ParentProcessId
+          name = [string]$_.Name
+          workingSetMB = [math]::Round(($_.WorkingSetSize / 1MB), 1)
+          startedAt = if ($_.CreationDate) { $_.CreationDate.ToString('o') } else { $null }
+          commandLine = if ($_.CommandLine) { [string]$_.CommandLine } else { '' }
+        }
+      })
+      ConvertTo-Json -InputObject $arr -Compress
+    `;
+    const { stdout } = await runPsEncoded(ps, 12000);
+    const parsed = JSON.parse(stdout.trim() || "[]");
+    const list = Array.isArray(parsed) ? parsed : (parsed ? [parsed] : []);
 
     // Redact commandLine BEFORE query filtering so Secret Shield cannot be bypassed via query oracle
     const sanitizedList = list.map((p) => ({
@@ -730,161 +719,115 @@ export async function systemInspectSafe({
   }
 
   if (act === "listening_ports") {
-    if (process.platform === "win32") {
-      const ps = `
-        $procMap = @{}
-        Get-Process -ErrorAction SilentlyContinue | ForEach-Object { $procMap[$_.Id] = $_.ProcessName }
-        $ports = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Sort-Object LocalPort | ForEach-Object {
-          [ordered]@{
-            localAddress = [string]$_.LocalAddress
-            port = [int]$_.LocalPort
-            pid = [int]$_.OwningProcess
-            processName = [string]($procMap[[int]$_.OwningProcess])
-          }
-        })
-        ConvertTo-Json -InputObject $ports -Depth 3 -Compress
-      `;
-      const { stdout } = await runPsEncoded(ps, 10000);
-      const parsed = JSON.parse(stdout.trim() || "[]");
-      const rawPorts = Array.isArray(parsed) ? parsed : (parsed ? [parsed] : []);
-      const seenPort = new Set();
-      const ports = rawPorts.filter((p) => {
-        const k = `${p.port}:${p.pid}:${p.localAddress}`;
-        if (seenPort.has(k)) return false;
-        seenPort.add(k);
-        return matchesOrQuery(`${p.port} ${p.processName} ${p.pid} ${p.localAddress}`, query);
-      });
-      return {
-        ok: true,
-        action: "listening_ports",
-        listeningPortsTotal: ports.length,
-        listeningPorts: ports.slice(0, limit)
-      };
-    }
-    let portLines = [];
-    try {
-      let stdout = "";
-      if (process.platform === "darwin") {
-        ({ stdout } = await execFileAsync("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN"], { timeout: 8000 }));
-      } else {
-        try {
-          ({ stdout } = await execFileAsync("ss", ["-tlpnH"], { timeout: 8000 }));
-        } catch {
-          ({ stdout } = await execFileAsync("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN"], { timeout: 8000 }));
+    const ps = `
+      $procMap = @{}
+      Get-Process -ErrorAction SilentlyContinue | ForEach-Object { $procMap[$_.Id] = $_.ProcessName }
+      $ports = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Sort-Object LocalPort | ForEach-Object {
+        [ordered]@{
+          localAddress = [string]$_.LocalAddress
+          port = [int]$_.LocalPort
+          pid = [int]$_.OwningProcess
+          processName = [string]($procMap[[int]$_.OwningProcess])
         }
-      }
-      portLines = stdout.split(/\r?\n/).filter((l) => l.trim() && matchesOrQuery(l, query)).slice(0, limit);
-    } catch {}
-    return { ok: true, action: "listening_ports", platform: process.platform, listeningPortsRaw: portLines };
+      })
+      ConvertTo-Json -InputObject $ports -Depth 3 -Compress
+    `;
+    const { stdout } = await runPsEncoded(ps, 10000);
+    const parsed = JSON.parse(stdout.trim() || "[]");
+    const rawPorts = Array.isArray(parsed) ? parsed : (parsed ? [parsed] : []);
+    const seenPort = new Set();
+    const ports = rawPorts.filter((p) => {
+      const k = `${p.port}:${p.pid}:${p.localAddress}`;
+      if (seenPort.has(k)) return false;
+      seenPort.add(k);
+      return matchesOrQuery(`${p.port} ${p.processName} ${p.pid} ${p.localAddress}`, query);
+    });
+    return {
+      ok: true,
+      action: "listening_ports",
+      listeningPortsTotal: ports.length,
+      listeningPorts: ports.slice(0, limit)
+    };
   }
 
   if (act === "scheduled_tasks") {
-    if (process.platform === "win32") {
-      const ps = `
-        $tasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskPath -notlike '\\Microsoft\\*' } | ForEach-Object {
-          $a = $_.Actions | Select-Object -First 1
-          [ordered]@{
-            taskName = [string]$_.TaskName
-            taskPath = [string]$_.TaskPath
-            state = [string]$_.State
-            execute = if ($a -and $a.Execute) { [string]$a.Execute } else { '' }
-            arguments = if ($a -and $a.Arguments) { [string]$a.Arguments } else { '' }
-          }
-        })
-        ConvertTo-Json -InputObject $tasks -Depth 3 -Compress
-      `;
-      const { stdout } = await runPsEncoded(ps, 12000);
-      const parsed = JSON.parse(stdout.trim() || "[]");
-      const rawTasks = Array.isArray(parsed) ? parsed : (parsed ? [parsed] : []);
-      const tasks = rawTasks
-        .map((t) => ({ ...t, arguments: safeRedact(String(t.arguments || "")) }))
-        .filter((t) => matchesOrQuery(`${t.taskName} ${t.taskPath} ${t.execute} ${t.arguments}`, query))
-        .map((t) => ({ ...t, arguments: t.arguments.slice(0, 180) }));
-      return {
-        ok: true,
-        action: "scheduled_tasks",
-        scheduledTasksTotal: tasks.length,
-        scheduledTasks: tasks.slice(0, limit)
-      };
-    }
+    const ps = `
+      $tasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskPath -notlike '\\Microsoft\\*' } | ForEach-Object {
+        $a = $_.Actions | Select-Object -First 1
+        [ordered]@{
+          taskName = [string]$_.TaskName
+          taskPath = [string]$_.TaskPath
+          state = [string]$_.State
+          execute = if ($a -and $a.Execute) { [string]$a.Execute } else { '' }
+          arguments = if ($a -and $a.Arguments) { [string]$a.Arguments } else { '' }
+        }
+      })
+      ConvertTo-Json -InputObject $tasks -Depth 3 -Compress
+    `;
+    const { stdout } = await runPsEncoded(ps, 12000);
+    const parsed = JSON.parse(stdout.trim() || "[]");
+    const rawTasks = Array.isArray(parsed) ? parsed : (parsed ? [parsed] : []);
+    const tasks = rawTasks
+      .map((t) => ({ ...t, arguments: safeRedact(String(t.arguments || "")) }))
+      .filter((t) => matchesOrQuery(`${t.taskName} ${t.taskPath} ${t.execute} ${t.arguments}`, query))
+      .map((t) => ({ ...t, arguments: t.arguments.slice(0, 180) }));
     return {
       ok: true,
       action: "scheduled_tasks",
-      platform: process.platform,
-      scheduledTasksTotal: 0,
-      scheduledTasks: [],
-      note: "Scheduled Tasks enumeration is supported on Windows; use cron/launchd inspection on POSIX."
+      scheduledTasksTotal: tasks.length,
+      scheduledTasks: tasks.slice(0, limit)
     };
   }
 
   if (act === "services_and_tasks") {
-    if (process.platform === "win32") {
-      const ps = `
-        $procMap = @{}
-        Get-Process -ErrorAction SilentlyContinue | ForEach-Object { $procMap[$_.Id] = $_.ProcessName }
-        $ports = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Sort-Object LocalPort | ForEach-Object {
-          [ordered]@{
-            localAddress = [string]$_.LocalAddress
-            port = [int]$_.LocalPort
-            pid = [int]$_.OwningProcess
-            processName = [string]($procMap[[int]$_.OwningProcess])
-          }
-        })
-        $tasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskPath -notlike '\\Microsoft\\*' } | ForEach-Object {
-          $a = $_.Actions | Select-Object -First 1
-          [ordered]@{
-            taskName = [string]$_.TaskName
-            taskPath = [string]$_.TaskPath
-            state = [string]$_.State
-            execute = if ($a -and $a.Execute) { [string]$a.Execute } else { '' }
-            arguments = if ($a -and $a.Arguments) { [string]$a.Arguments } else { '' }
-          }
-        })
-        ConvertTo-Json -InputObject ([ordered]@{ listeningPorts = $ports; scheduledTasks = $tasks }) -Depth 4 -Compress
-      `;
-      const { stdout } = await runPsEncoded(ps, 12000);
-      const parsed = JSON.parse(stdout.trim() || "{}");
-      const rawPorts = Array.isArray(parsed.listeningPorts) ? parsed.listeningPorts : [];
-      const rawTasks = Array.isArray(parsed.scheduledTasks) ? parsed.scheduledTasks : [];
-
-      // Deduplicate identical (port, pid, localAddress) entries
-      const seenPort = new Set();
-      const ports = rawPorts.filter((p) => {
-        const k = `${p.port}:${p.pid}:${p.localAddress}`;
-        if (seenPort.has(k)) return false;
-        seenPort.add(k);
-        return matchesOrQuery(`${p.port} ${p.processName} ${p.pid} ${p.localAddress}`, query);
-      });
-      const tasks = rawTasks
-        .map((t) => ({ ...t, arguments: safeRedact(String(t.arguments || "")) }))
-        .filter((t) => matchesOrQuery(`${t.taskName} ${t.taskPath} ${t.execute} ${t.arguments}`, query))
-        .map((t) => ({ ...t, arguments: t.arguments.slice(0, 180) }));
-
-      return {
-        ok: true,
-        action: "services_and_tasks",
-        listeningPortsTotal: ports.length,
-        listeningPorts: ports.slice(0, limit),
-        scheduledTasksTotal: tasks.length,
-        scheduledTasks: tasks.slice(0, limit)
-      };
-    }
-
-    let portLines = [];
-    try {
-      let stdout = "";
-      if (process.platform === "darwin") {
-        ({ stdout } = await execFileAsync("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN"], { timeout: 8000 }));
-      } else {
-        try {
-          ({ stdout } = await execFileAsync("ss", ["-tlpnH"], { timeout: 8000 }));
-        } catch {
-          ({ stdout } = await execFileAsync("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN"], { timeout: 8000 }));
+    const ps = `
+      $procMap = @{}
+      Get-Process -ErrorAction SilentlyContinue | ForEach-Object { $procMap[$_.Id] = $_.ProcessName }
+      $ports = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Sort-Object LocalPort | ForEach-Object {
+        [ordered]@{
+          localAddress = [string]$_.LocalAddress
+          port = [int]$_.LocalPort
+          pid = [int]$_.OwningProcess
+          processName = [string]($procMap[[int]$_.OwningProcess])
         }
-      }
-      portLines = stdout.split(/\r?\n/).filter((l) => l.trim() && matchesOrQuery(l, query)).slice(0, limit);
-    } catch {}
-    return { ok: true, action: "services_and_tasks", platform: process.platform, listeningPortsRaw: portLines };
+      })
+      $tasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskPath -notlike '\\Microsoft\\*' } | ForEach-Object {
+        $a = $_.Actions | Select-Object -First 1
+        [ordered]@{
+          taskName = [string]$_.TaskName
+          taskPath = [string]$_.TaskPath
+          state = [string]$_.State
+          execute = if ($a -and $a.Execute) { [string]$a.Execute } else { '' }
+          arguments = if ($a -and $a.Arguments) { [string]$a.Arguments } else { '' }
+        }
+      })
+      ConvertTo-Json -InputObject ([ordered]@{ listeningPorts = $ports; scheduledTasks = $tasks }) -Depth 4 -Compress
+    `;
+    const { stdout } = await runPsEncoded(ps, 12000);
+    const parsed = JSON.parse(stdout.trim() || "{}");
+    const rawPorts = Array.isArray(parsed.listeningPorts) ? parsed.listeningPorts : [];
+    const rawTasks = Array.isArray(parsed.scheduledTasks) ? parsed.scheduledTasks : [];
+
+    const seenPort = new Set();
+    const ports = rawPorts.filter((p) => {
+      const k = `${p.port}:${p.pid}:${p.localAddress}`;
+      if (seenPort.has(k)) return false;
+      seenPort.add(k);
+      return matchesOrQuery(`${p.port} ${p.processName} ${p.pid} ${p.localAddress}`, query);
+    });
+    const tasks = rawTasks
+      .map((t) => ({ ...t, arguments: safeRedact(String(t.arguments || "")) }))
+      .filter((t) => matchesOrQuery(`${t.taskName} ${t.taskPath} ${t.execute} ${t.arguments}`, query))
+      .map((t) => ({ ...t, arguments: t.arguments.slice(0, 180) }));
+
+    return {
+      ok: true,
+      action: "services_and_tasks",
+      listeningPortsTotal: ports.length,
+      listeningPorts: ports.slice(0, limit),
+      scheduledTasksTotal: tasks.length,
+      scheduledTasks: tasks.slice(0, limit)
+    };
   }
 
   if (act === "machine_overview") {
@@ -896,26 +839,24 @@ export async function systemInspectSafe({
 
     const [disks, winExtra] = await Promise.all([
       getDiskSpaceList(),
-      process.platform === "win32"
-        ? runPsEncoded(`
-            $gpus = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object {
-              [ordered]@{
-                name = [string]$_.Name
-                adapterRamGB = if ($_.AdapterRAM) { [math]::Round(($_.AdapterRAM / 1GB), 2) } else { $null }
-                driverVersion = [string]$_.DriverVersion
-                resolution = if ($_.CurrentHorizontalResolution) { "$($_.CurrentHorizontalResolution)x$($_.CurrentVerticalResolution)" } else { $null }
-              }
-            })
-            $inet = Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings' -ErrorAction SilentlyContinue
-            ConvertTo-Json -InputObject ([ordered]@{
-              gpus = $gpus
-              winProxyEnable = [bool]($inet.ProxyEnable -eq 1)
-              winProxyServer = if ($inet.ProxyServer) { [string]$inet.ProxyServer } else { '' }
-            }) -Depth 4 -Compress
-          `, 8000)
-          .then(({ stdout }) => JSON.parse(stdout.trim() || "{}"))
-          .catch(() => ({}))
-        : Promise.resolve({})
+      runPsEncoded(`
+        $gpus = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object {
+          [ordered]@{
+            name = [string]$_.Name
+            adapterRamGB = if ($_.AdapterRAM) { [math]::Round(($_.AdapterRAM / 1GB), 2) } else { $null }
+            driverVersion = [string]$_.DriverVersion
+            resolution = if ($_.CurrentHorizontalResolution) { "$($_.CurrentHorizontalResolution)x$($_.CurrentVerticalResolution)" } else { $null }
+          }
+        })
+        $inet = Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings' -ErrorAction SilentlyContinue
+        ConvertTo-Json -InputObject ([ordered]@{
+          gpus = $gpus
+          winProxyEnable = [bool]($inet.ProxyEnable -eq 1)
+          winProxyServer = if ($inet.ProxyServer) { [string]$inet.ProxyServer } else { '' }
+        }) -Depth 4 -Compress
+      `, 8000)
+        .then(({ stdout }) => JSON.parse(stdout.trim() || "{}"))
+        .catch(() => ({}))
     ]);
 
     const envProxy = {};
@@ -948,10 +889,8 @@ export async function systemInspectSafe({
       },
       ...(Array.isArray(winExtra.gpus) ? { gpus: winExtra.gpus } : {}),
       proxy: {
-        ...(process.platform === "win32" ? {
-          systemProxyEnabled: Boolean(winExtra.winProxyEnable),
-          systemProxyServer: stripProxyCredentials(winExtra.winProxyServer || "")
-        } : {}),
+        systemProxyEnabled: Boolean(winExtra.winProxyEnable),
+        systemProxyServer: stripProxyCredentials(winExtra.winProxyServer || ""),
         env: envProxy
       },
       disks
@@ -960,6 +899,3 @@ export async function systemInspectSafe({
 
   throw new Error(`Unsupported system_inspect action '${action}'. Supported: disk_space, dir_size, file_stat, toolchains, processes, listening_ports, scheduled_tasks, services_and_tasks, machine_overview.`);
 }
-
-
-
