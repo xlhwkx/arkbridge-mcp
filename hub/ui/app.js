@@ -52,9 +52,10 @@
     const mcp = primaryMcp(), label = mcp?.id ? mcp.id[0].toUpperCase() + mcp.id.slice(1) : "MCP";
     if (!mcp) { $("dotMcp").className = "dot off"; $("txtMcp").textContent = "MCP"; $("pillMcp").title = "未配置外部 MCP"; }
     else if (mcp.connected) { $("dotMcp").className = "dot ok"; $("txtMcp").textContent = `${label} ${mcp.toolCount || 0}`; $("pillMcp").title = `${mcp.id} 已连接 (${mcp.toolCount || 0} 工具，点击重连)`; }
+    else if (mcp.mode === "catalog" && mcp.enabled && !mcp.circuitOpen) { $("dotMcp").className = mcp.toolCount > 0 ? "dot ok" : "dot off"; $("txtMcp").textContent = mcp.toolCount > 0 ? `${label} ${mcp.toolCount}` : `${label} 按需`; $("pillMcp").title = `${mcp.id} 目录代理（${mcp.toolCount > 0 ? `缓存 ${mcp.toolCount} 工具` : "按需加载"}，点击预连）`; }
     else { $("dotMcp").className = "dot " + (mcp.circuitOpen ? "err" : (mcp.enabled ? "warn" : "off")); $("txtMcp").textContent = `${label} 离线`; $("pillMcp").title = `${mcp.id} 未连接，点击重连`; }
     $("drawerReconnectMcpBtn").textContent = `重连 ${label}`;
-    $("drawerMcpStatus").textContent = mcp ? `${mcp.id}: ${mcp.connected ? `已连 (${mcp.toolCount || 0} 工具)` : "未连接"}` : "未配置外部 MCP";
+    $("drawerMcpStatus").textContent = mcp ? `${mcp.id} (${mcp.mode === "catalog" ? "按需" : "直连"}): ${mcp.connected ? `已连 (${mcp.toolCount || 0} 工具)` : (mcp.mode === "catalog" && mcp.toolCount > 0 ? `缓存 ${mcp.toolCount} 工具` : "未连接")}` : "未配置外部 MCP";
   }
 
   function syncTicker() {

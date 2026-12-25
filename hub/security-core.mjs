@@ -704,7 +704,7 @@ const ALWAYS_SHELL_TOOLS = new Set([
 ]);
 
 const MUTATING_FS_ACTIONS = new Set(["mkdir", "move", "copy", "delete", "restore_backup", "restore_checkpoint"]);
-const SPAWNING_MCP_HUB_ACTIONS = new Set(["call", "search", "reconnect"]);
+const SPAWNING_MCP_HUB_ACTIONS = new Set(["call", "search", "list_namespaces", "reconnect"]);
 const MUTATING_TERMINAL_ACTIONS = new Set(["start", "send", "interrupt", "close"]);
 const MUTATING_MEMORY_ACTIONS = new Set(["append", "replace_section", "write"]);
 const MUTATING_DEVTOOLS_ACTIONS = new Set([

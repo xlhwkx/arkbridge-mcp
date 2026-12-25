@@ -3,6 +3,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { z } from "zod";
 import { sanitizeChildEnv } from "../mcp-hub.mjs";
+import { collectLocalSkills as collectLocalSkillsCore, searchLocalSkills, readLocalSkill } from "../lib/local-skills.mjs";
 
 function jsonSchemaToZod(propDef, depth = 0) {
   if (!propDef || typeof propDef !== "object" || depth > 4) return z.any();
@@ -109,12 +110,22 @@ const FS_MANAGE_SCHEMA = {
 };
 
 const MCP_HUB_SCHEMA = {
-  action: z.enum(["list_servers", "scan", "search", "call", "reconnect"]).default("list_servers"),
-  query: z.string().optional().describe("Search query for action='search'"),
+  action: z.enum(["list_servers", "list_namespaces", "scan", "search", "call", "reconnect"]).default("list_servers"),
+  query: z.string().optional().describe("Keywords to search tools for action='search'"),
   server: z.string().optional().describe("External MCP server ID"),
   tool: z.string().optional().describe("Tool name for action='call'"),
   arguments: z.record(z.string(), z.any()).optional().describe("Arguments for action='call'"),
+  includeSchema: z.boolean().optional().describe("Include full inputSchema in search results (auto-included when <=8 hits)"),
   limit: z.number().int().min(1).max(50).optional().default(20)
+};
+
+const LOCAL_SKILLS_SCHEMA = {
+  action: z.enum(["list", "search", "read"]).default("search"),
+  query: z.string().optional().describe("Keywords to search skill names & descriptions"),
+  name: z.string().optional().describe("Skill name or id (e.g. 'xg88' or 'magpie/BT-Go-Project-Deploy') for action='read'"),
+  file: z.string().optional().describe("Optional relative companion file inside the skill folder (e.g. 'references/guide.md')"),
+  source: z.string().optional().describe("Optional source filter (e.g. 'magpie', 'gemini-personal', 'agents')"),
+  limit: z.number().int().min(1).max(60).optional().default(20)
 };
 
 const SYSTEM_INSPECT_SCHEMA = {
@@ -395,13 +406,18 @@ export function registerSystemTools(server, ctx) {
   // 40. External MCP Hub Aggregator
   server.tool(
     "mcp_hub",
-    "Manage & invoke external MCP servers configured in config.json (list_servers, scan, search, call, reconnect).",
+    "Manage & invoke external MCP servers (e.g. Magpie 185+ tools) on demand via list_servers, list_namespaces, search, call, reconnect, scan.",
     MCP_HUB_SCHEMA,
-    async ({ action, query, server: srvId, tool, arguments: toolArgs, limit }) => {
+    async ({ action, query, server: srvId, tool, arguments: toolArgs, includeSchema, limit }) => {
       audit("mcp_hub", { action, server: srvId || null, tool: tool || null, query: query?.slice(0, 60) });
       try {
         if (action === "list_servers") {
           return { content: [{ type: "text", text: JSON.stringify({ servers: mcpHub.listServers() }, null, 2) }] };
+        }
+        if (action === "list_namespaces") {
+          const res = await mcpHub.listNamespaces({ server: srvId });
+          ctx.onMcpStatusChange?.();
+          return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
         }
         if (action === "scan") {
           if (ctx.hasRestrictedClientRoots?.({ sensitiveScan: true })) {
@@ -418,19 +434,80 @@ export function registerSystemTools(server, ctx) {
           return { content: [{ type: "text", text: JSON.stringify({ discovered }, null, 2) }] };
         }
         if (action === "search") {
-          const res = await mcpHub.searchTools({ query, server: srvId, limit });
+          const res = await mcpHub.searchTools({ query, server: srvId, limit, includeSchema });
+          ctx.onMcpStatusChange?.();
           return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
         }
         if (action === "call") {
-          return await mcpHub.callTool({ server: srvId, tool, arguments: toolArgs });
+          const res = await mcpHub.callTool({ server: srvId, tool, arguments: toolArgs });
+          ctx.onMcpStatusChange?.();
+          return res;
         }
         if (action === "reconnect") {
           const res = await mcpHub.reconnect(srvId);
+          ctx.onMcpStatusChange?.();
           return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
         }
         throw new Error(`Unsupported mcp_hub action: ${action}`);
       } catch (err) {
         return { content: [{ type: "text", text: `[mcp_hub error] ${err?.message || err}` }], isError: true };
+      }
+    }
+  );
+
+  // 40b. Whitelisted Read-Only Local Skills Discovery & Reader
+  server.tool(
+    "local_skills",
+    "Discover and read local SKILL.md SOPs (Magpie library, ~/.agents, ~/.gemini/config/skills, plugins) via read-only whitelist (list, search, read).",
+    LOCAL_SKILLS_SCHEMA,
+    async ({ action, query, name, file, source, limit }) => {
+      audit("local_skills", { action, query: query?.slice(0, 60) || null, name: name || null, file: file || null, source: source || null });
+      try {
+        const liveCfg = typeof ctx.readFreshConfigSafe === "function" ? ctx.readFreshConfigSafe() : getConfig();
+        if (liveCfg?.allowLocalSkillsRead === false) {
+          return {
+            content: [{ type: "text", text: "[local_skills] Disabled by config.json (allowLocalSkillsRead=false)." }],
+            isError: true
+          };
+        }
+        const skills = collectLocalSkillsCore({
+          liveCfg,
+          userHome: ctx.USER_HOME,
+          isSensitivePathSafe: ctx.isSensitivePathSafe
+        });
+        if (action === "list" || action === "search") {
+          const res = searchLocalSkills({
+            skills,
+            query: action === "list" ? "" : (query || ""),
+            source: source || "",
+            limit
+          });
+          return { content: [{ type: "text", text: JSON.stringify({ ok: true, ...res }, null, 2) }] };
+        }
+        if (action === "read") {
+          const wantedName = name || query || "";
+          const maxOut = Number(liveCfg?.maxOutputChars) > 0 ? Math.min(32000, Number(liveCfg.maxOutputChars)) : 16000;
+          const res = readLocalSkill({
+            skills,
+            name: wantedName,
+            file: file || "",
+            maxChars: maxOut,
+            isSensitivePathSafe: ctx.isSensitivePathSafe,
+            redactText: typeof ctx.redactText === "function" ? ctx.redactText : (s) => s
+          });
+          if (!res.ok) {
+            return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }], isError: true };
+          }
+          const headerLines = [
+            `Skill: ${res.id} (file: ${res.file})`,
+            ...(res.companionFiles?.length ? [`Companion files: ${res.companionFiles.join(", ")}`] : []),
+            ...(res.otherSources?.length ? [`Other copies: ${res.otherSources.join(", ")}`] : [])
+          ];
+          return { content: [{ type: "text", text: `${headerLines.join("\n")}\n\n${res.content}` }] };
+        }
+        throw new Error(`Unsupported local_skills action: ${action}`);
+      } catch (err) {
+        return { content: [{ type: "text", text: `[local_skills error] ${err?.message || err}` }], isError: true };
       }
     }
   );

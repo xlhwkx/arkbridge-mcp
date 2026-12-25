@@ -806,7 +806,7 @@ export function createMcpHubManager({
           rt.tools = filteredTools;
           rt.toolsSource = "live";
         }
-        if (cfg.mode === "direct" && filteredTools.length > 0) {
+        if (filteredTools.length > 0) {
           writeDiskCacheTools(id, cfg, filteredTools);
         }
         touchIdleTimer(id, cfg);
@@ -843,22 +843,46 @@ export function createMcpHubManager({
     }
   }
 
-  async function searchTools({ query = "", server = "", limit = 25 } = {}) {
+  function getCachedOrLiveTools(id, cfg) {
+    const rt = runtimes.get(id);
+    if (rt && Array.isArray(rt.tools) && rt.tools.length > 0) {
+      return { tools: rt.tools, toolsSource: rt.toolsSource || "live", connected: Boolean(rt.client) };
+    }
+    const cached = readDiskCacheTools(id, cfg);
+    if (cached.length > 0) {
+      const targetRt = getOrCreateRuntime(id);
+      targetRt.tools = cached;
+      targetRt.toolsSource = "disk-cache";
+      return { tools: cached, toolsSource: "disk-cache", connected: Boolean(targetRt.client) };
+    }
+    return { tools: [], toolsSource: rt?.toolsSource || "none", connected: Boolean(rt?.client) };
+  }
+
+  async function resolveToolsForRead(id, cfg) {
+    const cached = getCachedOrLiveTools(id, cfg);
+    if (cached.tools.length > 0) {
+      return cached;
+    }
+    const rt = await ensureConnected(id);
+    return { tools: rt.tools || [], toolsSource: rt.toolsSource || "live", connected: Boolean(rt.client) };
+  }
+
+  async function listNamespaces({ server = "" } = {}) {
     const all = getNormalizedConfig();
     const targetIds = server
       ? (all[server] ? [server] : [])
       : Object.values(all).filter((s) => s.enabled).map((s) => s.id);
 
-    const q = String(query || "").trim().toLowerCase();
-    const matches = [];
+    const servers = [];
     const errors = [];
 
     const perServer = await runWithConcurrency(targetIds, 4, async (id) => {
+      const cfg = all[id];
       try {
-        const rt = await ensureConnected(id);
-        return { id, ok: true, tools: rt.tools };
+        const res = await resolveToolsForRead(id, cfg);
+        return { id, cfg, ok: true, ...res };
       } catch (err) {
-        return { id, ok: false, error: err?.message || String(err) };
+        return { id, cfg, ok: false, error: err?.message || String(err) };
       }
     });
 
@@ -867,23 +891,105 @@ export function createMcpHubManager({
         errors.push({ server: item.id, error: item.error });
         continue;
       }
-      if (matches.length >= limit) continue;
+      const nsMap = new Map();
       for (const t of item.tools) {
-        const hay = `${item.id} ${t.name || ""} ${t.description || ""}`.toLowerCase();
-        if (!q || hay.includes(q)) {
-          matches.push({
-            server: item.id,
-            mode: all[item.id].mode,
-            tool: t.name,
-            description: String(t.description || "").slice(0, 300),
-            inputSchema: t.inputSchema || { type: "object", properties: {} }
-          });
-          if (matches.length >= limit) break;
+        const name = String(t?.name || "");
+        const sepIdx = name.indexOf("__");
+        const ns = sepIdx > 0 ? name.slice(0, sepIdx) : "(root)";
+        if (!nsMap.has(ns)) nsMap.set(ns, { namespace: ns, count: 0, sampleTools: [] });
+        const bucket = nsMap.get(ns);
+        bucket.count += 1;
+        if (bucket.sampleTools.length < 4) bucket.sampleTools.push(name);
+      }
+      const namespaces = [...nsMap.values()].sort((a, b) => b.count - a.count || a.namespace.localeCompare(b.namespace));
+      servers.push({
+        server: item.id,
+        mode: item.cfg.mode,
+        connected: item.connected,
+        toolsSource: item.toolsSource,
+        totalTools: item.tools.length,
+        namespaces
+      });
+    }
+
+    return { servers, ...(errors.length ? { errors } : {}) };
+  }
+
+  async function searchTools({ query = "", server = "", limit = 20, includeSchema } = {}) {
+    const all = getNormalizedConfig();
+    const targetIds = server
+      ? (all[server] ? [server] : [])
+      : Object.values(all).filter((s) => s.enabled).map((s) => s.id);
+
+    const cap = Math.max(1, Math.min(50, Number(limit) || 20));
+    const q = String(query || "").trim().toLowerCase();
+    const tokens = q ? q.split(/[\s/_-]+/).filter(Boolean) : [];
+    const scored = [];
+    const errors = [];
+
+    const perServer = await runWithConcurrency(targetIds, 4, async (id) => {
+      const cfg = all[id];
+      try {
+        const res = await resolveToolsForRead(id, cfg);
+        return { id, cfg, ok: true, tools: res.tools };
+      } catch (err) {
+        return { id, cfg, ok: false, error: err?.message || String(err) };
+      }
+    });
+
+    for (const item of perServer) {
+      if (!item.ok) {
+        errors.push({ server: item.id, error: item.error });
+        continue;
+      }
+      for (const t of item.tools) {
+        const nameLow = String(t.name || "").toLowerCase();
+        const descLow = String(t.description || "").toLowerCase();
+        const hay = `${item.id.toLowerCase()} ${nameLow} ${descLow}`;
+        if (tokens.length > 0 && !tokens.every((tok) => hay.includes(tok))) continue;
+        let score = 0;
+        if (tokens.length > 0) {
+          if (nameLow === q) score += 100;
+          else if (nameLow.includes(q)) score += 50;
+          for (const tok of tokens) {
+            if (nameLow.includes(tok)) score += 20;
+            if (descLow.includes(tok)) score += 5;
+          }
         }
+        scored.push({
+          score,
+          server: item.id,
+          mode: item.cfg.mode,
+          tool: t.name,
+          description: String(t.description || "").slice(0, 300),
+          inputSchema: t.inputSchema || { type: "object", properties: {} }
+        });
       }
     }
 
-    return { count: matches.length, matches, ...(errors.length ? { errors } : {}) };
+    scored.sort((a, b) => b.score - a.score || a.server.localeCompare(b.server) || a.tool.localeCompare(b.tool));
+    const totalMatched = scored.length;
+    const sliced = scored.slice(0, cap);
+    const wantSchema = typeof includeSchema === "boolean"
+      ? includeSchema
+      : (tokens.length > 0 && sliced.length <= 8);
+
+    const matches = sliced.map((m) => ({
+      server: m.server,
+      mode: m.mode,
+      tool: m.tool,
+      description: m.description,
+      ...(wantSchema ? { inputSchema: m.inputSchema } : {})
+    }));
+
+    return {
+      count: matches.length,
+      totalMatched,
+      schemasIncluded: wantSchema,
+      matches,
+      ...(wantSchema ? {} : { hint: "Refine query (<=8 matches) or pass includeSchema=true to inspect parameter schemas." }),
+      ...(errors.length ? { errors } : {})
+    };
   }
 
   function resolveUpstreamToolName(cfg, rt, requestedTool) {
@@ -1085,6 +1191,7 @@ export function createMcpHubManager({
   function listServers() {
     const all = getNormalizedConfig();
     return Object.values(all).map((cfg) => {
+      const cached = getCachedOrLiveTools(cfg.id, cfg);
       const rt = runtimes.get(cfg.id);
       const circuitOpen = Boolean(rt && rt.circuitState === "open" && rt.circuitUntil > Date.now());
       return {
@@ -1098,8 +1205,8 @@ export function createMcpHubManager({
         ...(cfg.toolPrefix ? { toolPrefix: cfg.toolPrefix, stripPrefix: cfg.stripPrefix } : {}),
         keepAlive: cfg.keepAlive,
         connected: Boolean(rt?.client),
-        toolCount: rt?.tools?.length || 0,
-        toolsSource: rt?.toolsSource || "none",
+        toolCount: cached.tools.length,
+        toolsSource: cached.toolsSource,
         circuitOpen,
         circuitState: rt?.circuitState || "closed"
       };
@@ -1196,6 +1303,28 @@ export function createMcpHubManager({
     });
   }
 
+  async function warmCatalogServers() {
+    const all = getNormalizedConfig();
+    const catalogHttpIds = Object.values(all)
+      .filter((s) => s.enabled && s.mode === "catalog" && s.transport === "streamable-http")
+      .map((s) => s.id);
+    return await runWithConcurrency(catalogHttpIds, 2, async (id) => {
+      const cfg = all[id];
+      try {
+        const rt = await ensureConnected(id);
+        return { id, ok: true, toolCount: rt.tools.length, source: rt.toolsSource };
+      } catch (err) {
+        const cached = getCachedOrLiveTools(id, cfg);
+        return {
+          id,
+          ok: false,
+          ...(cached.tools.length > 0 ? { cachedFallback: true, toolCount: cached.tools.length } : {}),
+          error: err?.message || String(err)
+        };
+      }
+    });
+  }
+
   function closeAll() {
     const p = Promise.allSettled(
       [...runtimes.keys()].map((id) => Promise.resolve(closeRuntime(id, { preserveWarmRetry: false })).catch(() => {}))
@@ -1207,6 +1336,7 @@ export function createMcpHubManager({
 
   return {
     listServers,
+    listNamespaces,
     searchTools,
     callTool,
     reconnect,
@@ -1214,6 +1344,7 @@ export function createMcpHubManager({
     closeAll,
     scanLocalMcpConfigs,
     getDirectTools,
-    warmDirectServers
+    warmDirectServers,
+    warmCatalogServers
   };
 }

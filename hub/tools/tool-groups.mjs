@@ -62,7 +62,8 @@ export const TOOL_GROUPS = {
     "browser_ask_user"
   ],
   mcp_hub: [
-    "mcp_hub"
+    "mcp_hub",
+    "local_skills"
   ]
 };
 

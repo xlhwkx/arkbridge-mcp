@@ -7,6 +7,7 @@ import { sanitizeChildEnv, redactSecrets } from "../security-core.mjs";
 import { stripPowershellClixml } from "../lib/exec-utils.mjs";
 import { atomicWriteJsonWithRetry, resolveEffectiveAuthMode } from "./config-store.mjs";
 import { ALL_TOOL_GROUP_NAMES, TOOL_GROUPS, normalizeToolGroups } from "../tools/tool-groups.mjs";
+import { collectLocalSkills as collectLocalSkillsCore } from "../lib/local-skills.mjs";
 
 const IS_WIN = process.platform === "win32";
 const MAX_CACHED_TASKS = 200;
@@ -1313,71 +1314,7 @@ export function createTaskEngine({
   }
 
   function collectLocalSkills(liveCfg = getConfig()) {
-    const dirs = new Set();
-    const custom = Array.isArray(liveCfg.skillDirs) ? liveCfg.skillDirs : [];
-    for (const d of custom) if (d) dirs.add(path.resolve(String(d)));
-    if (userHome) {
-      for (const rel of [
-        [".agents", "skills"],
-        [".claude", "skills"],
-        [".codex", "skills"],
-        [".dsh", "skills"],
-        [".gemini", "skills"],
-        [".gemini", "antigravity", "skills"]
-      ]) dirs.add(path.join(userHome, ...rel));
-      const pluginRoot = path.join(userHome, ".gemini", "config", "plugins");
-      try {
-        for (const p of fs.readdirSync(pluginRoot, { withFileTypes: true })) {
-          if (p.isDirectory()) dirs.add(path.join(pluginRoot, p.name, "skills"));
-        }
-      } catch {}
-    }
-    const skills = [];
-    const seen = new Set();
-    for (const dir of dirs) {
-      let entries = [];
-      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
-      for (const e of entries) {
-        if (e.name.startsWith(".") || (!e.isDirectory() && !e.isSymbolicLink())) continue;
-        const full = path.join(dir, e.name);
-        if (e.isSymbolicLink()) {
-          try { if (!fs.statSync(full).isDirectory()) continue; } catch { continue; }
-        }
-        const skillFile = path.join(full, "SKILL.md");
-        if (!fs.existsSync(skillFile)) continue;
-        try {
-          if (fs.lstatSync(skillFile).isSymbolicLink()) continue;
-          const realSkill = fs.realpathSync(skillFile);
-          if (path.basename(realSkill).toLowerCase() !== "skill.md") continue;
-          if (e.isSymbolicLink() && isSensitivePathSafe(realSkill)) continue;
-        } catch {
-          continue;
-        }
-        let name = e.name;
-        let description = "";
-        try {
-          const head = fs.readFileSync(skillFile, "utf8").replace(/^\uFEFF/, "").slice(0, 4000);
-          const fm = head.match(/^---\s*\r?\n([\s\S]*?)\r?\n---/);
-          if (fm) {
-            const nm = fm[1].match(/^name:\s*(.+)$/m);
-            if (nm) name = nm[1].trim().replace(/^["']|["']$/g, "");
-            const lines = fm[1].split(/\r?\n/);
-            const di = lines.findIndex((l) => /^description:/.test(l));
-            if (di >= 0) {
-              const buf = [lines[di].replace(/^description:\s*(>-?|\|-?)?\s*/, "")];
-              for (let j = di + 1; j < lines.length && /^\s+/.test(lines[j]); j++) buf.push(lines[j].trim());
-              description = buf.join(" ").replace(/\s+/g, " ").trim().replace(/^["']|["']$/g, "");
-            }
-          }
-        } catch {}
-        let key = skillFile.toLowerCase();
-        try { key = fs.realpathSync(skillFile).toLowerCase(); } catch {}
-        if (seen.has(key)) continue;
-        seen.add(key);
-        skills.push({ name, description: description.slice(0, 240), source: dir, path: skillFile });
-      }
-    }
-    return skills;
+    return collectLocalSkillsCore({ liveCfg, userHome, isSensitivePathSafe });
   }
 
   async function launchAntigravityTask({ prompt, workspaceDir, tier = "standard", model, mode, effort, fullPermissions = true, conversationId, timeoutSec = 600, liveCfg = readFreshConfigSafe(), agyBinOverride = "", envOverride = null }) {

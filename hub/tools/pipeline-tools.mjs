@@ -26,7 +26,8 @@ const ALWAYS_READ_ONLY_TOOLS = new Set([
   "desktop_get_desktop_state",
   "desktop_ocr_find",
   "desktop_find_image",
-  "vision_inspect"
+  "vision_inspect",
+  "local_skills"
 ]);
 
 const READ_CONCURRENCY = 4;
@@ -38,7 +39,7 @@ function isReadOnlyPipelineStep(step) {
     ? String(step.arguments.action || "").toLowerCase()
     : "";
   if (tool === "local_memory") return !action || action === "read" || action === "search";
-  if (tool === "mcp_hub") return !action || action === "list_servers" || action === "search";
+  if (tool === "mcp_hub") return !action || action === "list_servers" || action === "list_namespaces" || action === "search";
   if (tool === "dispatch_agent") return !action || action === "list" || action === "list_skills" || action === "read_skill";
   if (tool === "terminal_session") return action === "list";
   if (tool === "fs_manage") return action === "list_backups";

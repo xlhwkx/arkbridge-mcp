@@ -48,7 +48,7 @@ import { createTaskEngine, createLiveTelemetry, isPidAlive } from "./core/task-e
 import { createTunnelSupervisor } from "./core/tunnel-supervisor.mjs";
 
 const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
-let HUB_VERSION = "4.2.0";
+let HUB_VERSION = "4.3.0";
 try {
   const pkgJson = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8").replace(/^\uFEFF/, ""));
   if (pkgJson?.version) HUB_VERSION = String(pkgJson.version);
@@ -391,7 +391,8 @@ const READ_ONLY_ANNOTATION_TOOLS = new Set([
   "batch_read", "batch_outline", "batch_search", "project_bootstrap", "git_inspect",
   "system_inspect", "list_antigravity_conversations", "read_conversation_transcript",
   "get_task_status", "list_tasks",
-  "desktop_list_windows", "desktop_get_window_state", "desktop_get_desktop_state"
+  "desktop_list_windows", "desktop_get_window_state", "desktop_get_desktop_state",
+  "local_skills"
 ]);
 const NON_DESTRUCTIVE_MIXED_TOOLS = new Set([
   "run_checks", "project_diagnostics", "local_memory", "mcp_hub",
@@ -476,7 +477,7 @@ function createMcpServer(requestContext = {}) {
     { name: "gemini-local-master-hub", version: HUB_VERSION },
     {
       instructions:
-        "Prefer dedicated local tools (system_inspect, find_files, grep_search, batch_search, read_file(symbol), batch_read, code_outline, write_file, edit_file(verifyCommand), batch_edit, fs_manage, run_script, run_checks, git_inspect, git_action, mcp_hub, run_pipeline) over run_shell to save round-trips. Keep wait_task maxWaitSec within 10-15s over remote MCP."
+        "Prefer dedicated local tools (system_inspect, find_files, grep_search, batch_search, read_file(symbol), batch_read, code_outline, write_file, edit_file(verifyCommand), batch_edit, fs_manage, run_script, run_checks, git_inspect, git_action, local_skills, mcp_hub(list_namespaces/search/call), run_pipeline) over run_shell to save round-trips. Use local_skills to discover/read local Magpie & agent SKILL.md SOPs, and mcp_hub to access bridged external MCP servers (such as Magpie) on demand. Keep wait_task maxWaitSec within 10-15s over remote MCP."
     }
   );
   const _origRegisterTool = server.tool.bind(server);
@@ -491,6 +492,7 @@ function createMcpServer(requestContext = {}) {
     IS_WIN,
     IS_STDIO_MODE,
     ROOT_DIR,
+    USER_HOME,
     BRAIN_DIR,
     TASKS_DIR,
     TRASH_DIR,
@@ -538,6 +540,7 @@ function createMcpServer(requestContext = {}) {
     fileReceipts,
     checkpointStore,
     mcpHub,
+    onMcpStatusChange: () => telemetry?.emitLiveEvent("mcp_status", { externalMcp: mcpHub.listServers() }),
     terminalSessions,
     scanLocalMcpConfigs,
     systemInspectSafe,
@@ -1059,6 +1062,7 @@ if (IS_STDIO_MODE) {
         try { Promise.resolve(prewarmWin32Worker?.()).catch(() => {}); } catch {}
         try { Promise.resolve(shellPool.prewarm()).catch(() => {}); } catch {}
         try { Promise.resolve(pythonPool.prewarm()).catch(() => {}); } catch {}
+        try { Promise.resolve(mcpHub.warmCatalogServers?.()).then(() => telemetry?.emitLiveEvent("mcp_status", { externalMcp: mcpHub.listServers() })).catch(() => {}); } catch {}
       }, 150).unref();
     }
   });
