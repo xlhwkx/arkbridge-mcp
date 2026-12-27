@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://xlhwkx.github.io/arkbridge-mcp/sitemap.xml

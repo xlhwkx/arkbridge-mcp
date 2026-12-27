@@ -1,0 +1,22 @@
+# ArkBridge MCP
+
+> Clean-room Dual-Era (MCP 2026-07-28 + 2025-03-26) local AI execution microkernel and companion Studio workbench for Gemini Web, Claude, Cursor, Windsurf, Gemini CLI, and modern AI Agents.
+
+- Official Website: https://xlhwkx.github.io/arkbridge-mcp/
+- GitHub Repository: https://github.com/xlhwkx/arkbridge-mcp
+- Releases: https://github.com/xlhwkx/arkbridge-mcp/releases/tag/v1.0.0
+- License: Apache-2.0
+- Package Name: arkbridge-mcp (MCP Registry ID: io.github.xlhwkx/arkbridge-mcp)
+
+## Key Architecture Highlights
+- Dual-Era MCP Host: Supports MCP 2026-07-28 stateless discovery (`server/discover`), SEP-2243 header guards, SEP-2549 cache hints, SEP-414 W3C `traceparent`, plus classic 2025-03-26 Streamable HTTP and `--stdio`.
+- 22 CQRS Domain Facades: 12 pure read-only facades (`readOnlyHint: true`) and 10 controlled mutation facades, cutting schema token overhead by ~72%.
+- High-Fidelity Lossless ACI: Hashline anchored edits (`edit_hashline`), SQLite L0/L1 directory sidecars, instant post-edit syntax diagnostics, SHA-256 delta reads, Error-First distillation, and FTS5 BM25 spill search.
+- Zero-Knowledge Credential Vault (`vault_proxy`) & Reversible Privacy Masking (`{{ARK_MASK_*}}`).
+- Native Windows `.NET 10` Desktop Grounding (FlaUI UIA3, WinRT offline OCR, OmniParser/OpenCV) & Android/Root ADB real-device automation.
+- ArkBridge Studio desktop workbench with 3-tier Multi-Agent Switch and built-in GitHub Releases SHA-256 hot auto-updater.
+
+## Documentation
+- Chinese README: https://github.com/xlhwkx/arkbridge-mcp/blob/main/README.md
+- English README: https://github.com/xlhwkx/arkbridge-mcp/blob/main/README_EN.md
+- Security Policy: https://github.com/xlhwkx/arkbridge-mcp/blob/main/SECURITY.md

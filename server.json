@@ -1,32 +1,22 @@
 {
-  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-10-17/server.schema.json",
   "name": "io.github.xlhwkx/arkbridge-mcp",
-  "description": "Dual-Era MCP microkernel with Lossless ACI, 22 CQRS facades, zero-knowledge vault & Desktop Studio.",
+  "title": "ArkBridge MCP",
+  "description": "Clean-room Dual-Era (2026-07-28 + 2025-03-26) local AI execution microkernel with 22 CQRS facades, Lossless ACI, zero-knowledge vault, Desktop/Android grounding & Studio workbench.",
   "version": "1.0.0",
-  "license": "Apache-2.0",
+  "websiteUrl": "https://xlhwkx.github.io/arkbridge-mcp/",
   "repository": {
     "url": "https://github.com/xlhwkx/arkbridge-mcp",
-    "source": "github",
-    "subfolder": "hub"
+    "source": "github"
   },
   "packages": [
     {
       "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "arkbridge-mcp",
       "version": "1.0.0",
-      "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
-      }
-    },
-    {
-      "registryType": "npm",
-      "identifier": "arkbridge-mcp",
-      "version": "1.0.0",
-      "runtimeHint": "node",
-      "transport": {
-        "type": "streamable-http",
-        "url": "http://127.0.0.1:28790/mcp"
       }
     }
   ]
