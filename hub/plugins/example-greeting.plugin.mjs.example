@@ -1,0 +1,26 @@
+import { defineHubPlugin, z } from "../core/plugin-loader.mjs";
+
+// Rename to `example-greeting.plugin.mjs` to activate at startup!
+export default defineHubPlugin({
+  id: "example-greeting",
+  version: "1.0.0",
+  description: "Reference template demonstrating zero-core-edit Hub plugins.",
+  tools: [
+    {
+      name: "plugin_ping",
+      group: "mcp_hub",
+      readOnly: true,
+      exposeInCqrs: true,
+      description: "Verify custom plugin loading and inspect layered domain services.",
+      schema: {
+        echo: z.string().optional().default("hello-microkernel")
+      },
+      handler: async ({ echo }, { domains, pluginId }) => ({
+        ok: true,
+        pluginId,
+        echo,
+        isWin: domains.env.IS_WIN
+      })
+    }
+  ]
+});

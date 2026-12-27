@@ -1,0 +1,43 @@
+# Dependencies & lock caches
+node_modules/
+hub/node_modules/
+
+# Runtime state, databases & local secrets (NEVER commit)
+hub/config.json
+hub/tunnel-config.yml
+hub/current-public-url.txt
+hub/*.sqlite
+hub/*.sqlite-wal
+hub/*.sqlite-shm
+hub/audit.jsonl*
+hub/audit.log*
+hub/file-receipts.jsonl*
+hub/telemetry-metrics.json
+hub/local-schedules.json
+hub/island-state.json
+hub/mcp-cache-*.json
+hub/.vault-master.key
+hub/secret-vault.enc.json
+
+# Ephemeral runtime folders
+hub/tasks/
+hub/trash/
+hub/checkpoints/
+hub/edit_backups/
+hub/tmp_captures/
+hub/tmp_spill/
+
+# Compiled native artifacts & .NET build outputs
+hub/bin/
+hub/native/**/bin/
+hub/native/**/obj/
+hub/native/**/out/
+dist/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/

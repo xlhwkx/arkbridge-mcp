@@ -1,0 +1,14 @@
+# ArkBridge MCP — Named Cloudflare Tunnel Example Configuration
+# Copy to `hub/tunnel-config.yml` and update `tunnel`, `credentials-file`, and `hostname`.
+
+tunnel: your-tunnel-uuid-here
+credentials-file: C:\Users\YOUR_USER\.cloudflared\your-tunnel-uuid-here.json
+
+ingress:
+  - hostname: mcp.your-domain.example
+    service: localhost:28790
+    originRequest:
+      noTLSVerify: true
+      connectTimeout: 15s
+      keepAliveTimeout: 90s
+  - service: http_status:404

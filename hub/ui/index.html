@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ArkBridge Studio</title>
+<link rel="icon" href="/favicon.ico">
+<!--__STYLES__-->
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <div class="tb-left"><span class="brand-wrap" id="brandMark"></span><span class="brand-name">ArkBridge</span><span class="chip" id="pillTunnel" title="隧道状态"><i class="dot off" id="dotTunnel"></i><span id="txtTunnel">本地</span></span><button class="chip is-btn" id="pillMcp" type="button" title="点击重连外部 MCP" hidden><i class="dot off" id="dotMcp"></i><span id="txtMcp">MCP</span></button></div>
+    <div class="tb-actions"><button class="icon-btn" id="copyTopBtn" type="button" title="复制直连端点" aria-label="复制直连端点"></button><button class="icon-btn" id="pinBtn" type="button" title="窗口置顶" aria-label="窗口置顶" aria-pressed="false" hidden></button><button class="icon-btn" id="collapseBtn" type="button" title="缩回右侧边" aria-label="缩回右侧边" hidden></button></div>
+  </header>
+
+  <nav class="tabbar" id="mainTabs" role="tablist" aria-label="主视图">
+    <button class="tab-btn active" type="button" role="tab" data-tab="overview" aria-selected="true"><span id="icoTabOverview"></span><span>总览</span></button>
+    <button class="tab-btn" type="button" role="tab" data-tab="logs" aria-selected="false"><span id="icoTabLogs"></span><span>日志</span><i class="tab-dot" id="logErrDot" hidden></i></button>
+    <button class="tab-btn" type="button" role="tab" data-tab="settings" aria-selected="false"><span id="icoTabSettings"></span><span>设置</span></button>
+  </nav>
+
+  <section class="focus-wrap" id="focusCard" hidden><div class="focus-body" id="focusBody"></div><div class="locks-bar" id="locksBar" hidden></div></section>
+
+  <main class="pane-host">
+    <div class="tab-pane active" id="pane-overview" role="tabpanel">
+      <div class="range-bar"><span class="range-lbl">统计周期</span><div class="mini-seg" id="rangeTabs"><button class="seg-tab active" type="button" data-range="today">今日</button><button class="seg-tab" type="button" data-range="24h">24h</button><button class="seg-tab" type="button" data-range="30d">30天</button><button class="seg-tab" type="button" data-range="session">本次</button></div></div>
+      <section class="card kpi-strip" aria-label="核心指标">
+        <div class="kpi-cell"><span class="kpi-lbl">总调用</span><div class="kpi-val-row"><span class="kpi-val num" id="kpiTotal">0</span><span class="kpi-live num" id="kpiActive" hidden>0</span></div></div>
+        <div class="kpi-cell kpi-ring-cell"><span id="kpiRing"></span><div class="kpi-ring-txt"><span class="kpi-lbl">成功率</span><span class="kpi-val num" id="kpiRate">100%</span><span class="kpi-sub num" id="kpiErrSub">0 错误</span></div></div>
+        <div class="kpi-cell"><span class="kpi-lbl">Token 用量</span><span class="kpi-val num" id="kpiTok">0</span><span class="kpi-sub mono num" id="kpiTokSub">入 0 · 出 0</span></div>
+        <div class="kpi-cell"><span class="kpi-lbl">P50 延迟</span><span class="kpi-val num" id="kpiP50">—</span><span class="kpi-sub mono num" id="kpiP95Sub">P95 —</span></div>
+      </section>
+
+      <section class="card chart-card" aria-label="Token 用量趋势">
+        <div class="sec-head"><span class="sec-title"><span id="icoTok"></span>Token 消耗</span><div class="head-badges"><span class="tok-badge mono num" id="schemaBadge" hidden>Schema ~0</span><span class="tok-badge is-save mono num" id="rtkBadge" hidden>RTK 省 ~0</span></div></div>
+        <div class="chart-wrap" id="tokWrap"><svg class="trend-svg" id="tokSvg" viewBox="0 0 380 98" preserveAspectRatio="none"></svg><div class="chart-tip" id="tokTip" hidden></div></div>
+        <div class="tok-legend"><span class="lg-item"><i class="lg-dot in"></i>入参</span><span class="lg-item"><i class="lg-dot out"></i>返回</span><span class="lg-note" id="tokLegendNote">本地 MCP 上下文估算</span></div>
+      </section>
+
+      <section class="card chart-card" aria-label="延迟趋势">
+        <div class="sec-head"><span class="sec-title"><span id="icoTrend"></span>延迟趋势</span><span class="sec-meta mono num" id="trendMeta">近 0 次 · 末次 —</span></div>
+        <div class="chart-wrap is-lat" id="trendWrap"><svg class="trend-svg" id="trendSvg" viewBox="0 0 380 94" preserveAspectRatio="none"></svg><div class="chart-tip" id="chartTip" hidden></div></div>
+      </section>
+
+      <section class="card ana-card" aria-label="多维工具剖析">
+        <div class="sec-head"><span class="sec-title"><span id="icoAna"></span>工具剖析</span><div class="mini-seg" id="anaTabs"><button class="seg-tab active" type="button" data-ana="tokens">按 Token</button><button class="seg-tab" type="button" data-ana="tools">按耗时</button><button class="seg-tab" type="button" data-ana="buckets">延迟分布</button></div></div>
+        <div class="ana-body" id="anaBody"></div>
+      </section>
+
+      <section class="card heat-card" aria-label="调用热度">
+        <div class="sec-head"><span class="sec-title"><span id="icoHeat"></span>调用热度</span><span class="sec-meta mono num" id="heatMeta">近 24 次脉搏</span></div>
+        <div class="heat-body" id="heatBody"></div>
+      </section>
+    </div>
+
+    <div class="tab-pane" id="pane-logs" role="tabpanel" hidden>
+      <section class="card feed-card">
+        <div class="sec-head">
+          <span class="sec-title">最近执行</span>
+          <div class="feed-tools"><button class="sse-alert" id="sseStatusBtn" type="button" title="点击重连实时流" hidden><span id="icoSse"></span><span id="sseText">重连</span></button><div class="mini-seg" id="feedFilters"><button class="seg-tab active" type="button" data-filter="all">全部</button><button class="seg-tab" type="button" data-filter="err">错误</button></div><button class="icon-btn icon-xs" id="clearFeedBtn" type="button" title="清空当前列表" aria-label="清空"></button></div>
+        </div>
+        <div class="log-search-bar"><span id="icoSearch"></span><input class="log-search mono" id="logSearch" type="text" placeholder="搜索工具名、参数或结果..."></div>
+        <div class="feed-list" id="feedList"><div class="feed-empty">暂无执行记录</div></div>
+      </section>
+    </div>
+
+    <div class="tab-pane" id="pane-settings" role="tabpanel" hidden>
+      <div class="settings-scroll">
+        <section class="card s-card">
+          <div class="d-label">直连端点</div>
+          <div class="d-row"><span class="mono d-url" id="drawerDirectUrl">-</span><button class="btn btn-xs" id="copyDirectBtn" type="button">复制</button></div>
+          <div class="d-oauth" id="drawerOAuthBox" hidden>
+            <div class="d-row"><span class="mono d-url" id="drawerOAuthUrl">-</span><button class="btn btn-xs" id="copyOAuthBtn" type="button">复制 OAuth</button></div>
+            <div class="d-row"><span class="d-sub">PIN: <strong class="mono" id="drawerOAuthPin">----</strong></span><div class="d-actions"><button class="btn btn-xs" id="rotatePinBtn" type="button">换新 PIN</button><button class="btn btn-xs btn-danger-soft" id="revokeAllBtn" type="button" hidden>吊销 Token</button></div></div>
+          </div>
+        </section>
+        <section class="card s-card" id="drawerMcpGroup" hidden><div class="d-label">外部 MCP</div><div class="d-row"><span class="d-sub" id="drawerMcpStatus">检测中...</span><button class="btn btn-xs" id="drawerReconnectMcpBtn" type="button">重连</button></div></section>
+        <section class="card s-card">
+          <div class="d-label">按需工具组（关即省上下文 Token）</div>
+          <div class="d-row"><span class="d-sub">桌面视觉 (desktop · ~2.8k)</span><label class="switch"><input type="checkbox" id="swGrpDesktop"><span class="slider"></span></label></div>
+          <div class="d-row"><span class="d-sub">浏览器桥 (browser · ~530)</span><label class="switch"><input type="checkbox" id="swGrpBrowser"><span class="slider"></span></label></div>
+          <div class="d-row"><span class="d-sub">共享记忆 (memory · ~390)</span><label class="switch"><input type="checkbox" id="swGrpMemory"><span class="slider"></span></label></div>
+        </section>
+        <section class="card s-card">
+          <div class="d-row"><span class="d-label">路径权限 · 允许任意路径</span><label class="switch"><input type="checkbox" id="swAllowAll"><span class="slider"></span></label></div>
+          <div class="roots-list" id="drawerRootsList"></div>
+          <div class="d-row"><input class="d-input mono" id="newRootInput" type="text" placeholder="输入目录路径，如 C:\workspace\my-app"><button class="btn btn-xs" id="addRootBtn" type="button">添加</button></div>
+        </section>
+        <section class="card s-card"><div class="d-label">外观主题</div><div class="seg" id="themeSeg" role="radiogroup" aria-label="外观主题"><button class="seg-btn" type="button" data-theme-val="dark">深色</button><button class="seg-btn" type="button" data-theme-val="light">浅色</button><button class="seg-btn" type="button" data-theme-val="system">跟随系统</button></div></section>
+        <section class="card s-card">
+          <div class="d-label">窗口与停靠</div>
+          <div class="d-row" id="hoverOpenRow" hidden><span class="d-sub">鼠标移入右侧自动展开</span><label class="switch"><input type="checkbox" id="swHoverOpen" checked><span class="slider"></span></label></div>
+          <div class="d-row"><span class="d-sub">首次活动自动弹出</span><label class="switch"><input type="checkbox" id="swAutoOpen"><span class="slider"></span></label></div>
+          <div class="d-row" id="popoutRow"><span class="d-sub">右侧等高停靠抽屉</span><button class="btn btn-xs" id="popoutBtn" type="button">打开面板</button></div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="footer-bar"><button class="btn btn-pause" id="pauseWritesBtn" type="button"></button><button class="btn btn-danger-soft" id="cancelTaskBtn" type="button" hidden></button><span class="foot-meta mono num" id="footMeta">就绪</span></footer>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+</div>
+<!--__SCRIPT__-->
+</body>
+</html>

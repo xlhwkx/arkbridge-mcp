@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
+  <defs>
+    <linearGradient id="arkLeftLoop" x1="26" y1="212" x2="180" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7E6DF2"/>
+      <stop offset="28%" stop-color="#B56CE0"/>
+      <stop offset="52%" stop-color="#F26D76"/>
+      <stop offset="76%" stop-color="#F6A254"/>
+      <stop offset="100%" stop-color="#4EC88C"/>
+    </linearGradient>
+    <linearGradient id="arkRightLoop" x1="84" y1="212" x2="230" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5D84F6"/>
+      <stop offset="30%" stop-color="#DF6A8A"/>
+      <stop offset="54%" stop-color="#F69558"/>
+      <stop offset="76%" stop-color="#ECC94B"/>
+      <stop offset="100%" stop-color="#2EC1BC"/>
+    </linearGradient>
+    <linearGradient id="arkUpperBridge" x1="42" y1="184" x2="214" y2="184" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7B70EE"/>
+      <stop offset="30%" stop-color="#9E82E2"/>
+      <stop offset="54%" stop-color="#D2BC96"/>
+      <stop offset="78%" stop-color="#58C88E"/>
+      <stop offset="100%" stop-color="#2EC1BC"/>
+    </linearGradient>
+    <linearGradient id="arkLowerBridge" x1="80" y1="204" x2="176" y2="204" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5D84F6"/>
+      <stop offset="50%" stop-color="#41B0E6"/>
+      <stop offset="100%" stop-color="#2EC1BC"/>
+    </linearGradient>
+    <linearGradient id="arkCoreGlow" x1="26" y1="212" x2="230" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E4DCFF" stop-opacity="0.76"/>
+      <stop offset="36%" stop-color="#FFD8DF" stop-opacity="0.76"/>
+      <stop offset="68%" stop-color="#FFF2CC" stop-opacity="0.76"/>
+      <stop offset="100%" stop-color="#CCFBF4" stop-opacity="0.76"/>
+    </linearGradient>
+  </defs>
+
+  <!-- 1:1 Poster Stylized Double-Arch Bridge 'A' (Pure Transparent Background) -->
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <!-- Left-crown arch loop: left foot -> left rounded crown -> down-right inner leg -> right foot -->
+    <path d="M 86 210 L 30 210 C 48 164 74 92 96 54 C 104 40 122 40 130 54 C 146 84 162 148 170 210 L 226 210"
+          stroke="url(#arkLeftLoop)" stroke-width="19"/>
+    <!-- Right-crown arch loop: right foot -> right rounded crown -> down-left inner leg -->
+    <path d="M 226 210 C 208 164 182 92 160 54 C 152 40 134 40 126 54 C 110 84 94 148 86 210"
+          stroke="url(#arkRightLoop)" stroke-width="19"/>
+    <!-- Upper sweeping bridge arch -->
+    <path d="M 42 184 Q 128 110 214 184"
+          stroke="url(#arkUpperBridge)" stroke-width="16.5"/>
+    <!-- Lower inner underpass arch -->
+    <path d="M 82 204 Q 128 144 174 204"
+          stroke="url(#arkLowerBridge)" stroke-width="16.5"/>
+
+    <!-- Hollow luminous inner ribbon core -->
+    <path d="M 86 210 L 30 210 C 48 164 74 92 96 54 C 104 40 122 40 130 54 C 146 84 162 148 170 210 L 226 210"
+          stroke="url(#arkCoreGlow)" stroke-width="6.5"/>
+    <path d="M 226 210 C 208 164 182 92 160 54 C 152 40 134 40 126 54 C 110 84 94 148 86 210"
+          stroke="url(#arkCoreGlow)" stroke-width="6.5"/>
+    <path d="M 42 184 Q 128 110 214 184"
+          stroke="url(#arkCoreGlow)" stroke-width="5.2"/>
+    <path d="M 82 204 Q 128 144 174 204"
+          stroke="url(#arkCoreGlow)" stroke-width="5.2"/>
+  </g>
+</svg>

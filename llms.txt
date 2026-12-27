@@ -1,0 +1,19 @@
+# ArkBridge MCP
+
+> Clean-room Apache-2.0 Dual-Era (MCP 2026-07-28 + 2025-03-26) local execution microkernel and companion Studio workbench for Gemini Web, Claude, Cursor, and modern AI coding agents.
+
+## Entry Points
+- `hub/server.mjs`: Dual-Era Streamable HTTP (`/mcp`, `/health`), `--stdio`, and `--dump-tools` MCP server host (`npx -y arkbridge-mcp`).
+- `hub/run-all.mjs`: Blue-Green zero-downtime supervisor managing `server.mjs` workers and Cloudflare Tunnel (`cloudflared`).
+- `hub/kernel/`: 7-stage Onion Middleware, Providers, Transforms (22 CQRS read/write facades + OpenAPI/Gemini union sanitizer), reversible `{{ARK_MASK_*}}` privacy engine, SHA-256 audit evidence ledger, SQLite WAL OAuth 2.1, and CDP browser bridge.
+- `hub/lib/`: Lossless ACI v1.5 (`aci-enhancer.mjs`) and User-Controlled 3-Tier Multi-Agent Switch + Live Wave Telemetry (`swarm-orchestrator.mjs`).
+- `hub/tools/`: Atomic domain modules including `android_observe`/`android_act`, `desktop_observe`/`desktop_act`, `code_intel`, `code_mode` (QuickJS WASM), `data_query` (DuckDB), and `memory_recall`/`memory_write` (`sqlite-vec` + bi-temporal SQLite WAL).
+- `hub/plugins/`: Zero-restart hot-reloading `*.plugin.mjs` extensions (`vault_query`, `vault_proxy`, `devops_doctor`, `local_scheduler`).
+
+## Documentation
+- [README (中文)](./README.md)
+- [README (English)](./README_EN.md)
+- [Architecture](./ARCHITECTURE.md)
+- [Changelog](./CHANGELOG.md)
+- [Plugin SDK Guide](./hub/plugins/README.md)
+- [Security Policy](./SECURITY.md)

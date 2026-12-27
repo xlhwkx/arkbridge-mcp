@@ -1,0 +1,100 @@
+{
+  "externalMcpServers": {
+    "playwright": {
+      "enabled": false,
+      "mode": "catalog",
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "@playwright/mcp@latest"],
+      "keepAlive": false
+    },
+    "serena": {
+      "enabled": false,
+      "mode": "catalog",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": ["--from", "serena-agent", "serena", "start-mcp-server", "--context", "ide-assistant"],
+      "keepAlive": false
+    },
+    "context7": {
+      "enabled": false,
+      "mode": "catalog",
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "@upstash/context7-mcp@latest"],
+      "keepAlive": false
+    },
+    "everything": {
+      "enabled": false,
+      "mode": "catalog",
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "mcp-server-everything-search"],
+      "keepAlive": false
+    },
+    "omniparser": {
+      "enabled": false,
+      "mode": "catalog",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": ["omniparser-autogui-mcp"],
+      "keepAlive": false
+    },
+    "dbhub": {
+      "enabled": false,
+      "mode": "catalog",
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "@bytebase/dbhub@latest", "--transport", "stdio", "--readonly"],
+      "keepAlive": false
+    },
+    "redis": {
+      "enabled": false,
+      "mode": "catalog",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": ["--from", "redis-mcp-server", "redis-mcp-server"],
+      "keepAlive": false
+    },
+    "mitmproxy": {
+      "enabled": false,
+      "mode": "catalog",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": ["mitmproxy-mcp"],
+      "keepAlive": false
+    },
+    "ilspy": {
+      "enabled": false,
+      "mode": "catalog",
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "ilspy-mcp-server"],
+      "keepAlive": false
+    },
+    "godot_runtime": {
+      "enabled": false,
+      "mode": "catalog",
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "@coding-solo/godot-mcp"],
+      "keepAlive": false
+    },
+    "blender": {
+      "enabled": false,
+      "mode": "catalog",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": ["blender-mcp"],
+      "keepAlive": false
+    },
+    "comfyui": {
+      "enabled": false,
+      "mode": "catalog",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": ["comfyui-mcp-server"],
+      "keepAlive": false
+    }
+  }
+}

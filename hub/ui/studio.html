@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ArkBridge 工作台</title>
+  <link rel="icon" href="/favicon.ico">
+  <!--__STYLES__-->
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar" id="appTopbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <span class="brand-logo" id="brandLogoSlot"></span>
+          <span class="brand-title">ArkBridge</span>
+          <span class="ver-tag mono" id="verBadge">v1.0.0</span>
+        </div>
+      </div>
+
+      <nav class="topbar-nav" id="navList" aria-label="主导航">
+        <button type="button" class="nav-btn active" data-tab="overview">
+          <span class="nav-icon" data-ico="activity"></span>
+          <span class="nav-text">概览</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="library">
+          <span class="nav-icon" data-ico="grid"></span>
+          <span class="nav-text">能力库</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="privacy">
+          <span class="nav-icon" data-ico="shieldCheck"></span>
+          <span class="nav-text">隐私与安全</span>
+        </button>
+      </nav>
+
+      <div class="topbar-right">
+        <button type="button" class="conn-pill clickable" id="tunnelChip" title="点击打开连接向导或切换域名模式">
+          <i class="dot ok" id="tunnelDot"></i>
+          <span id="tunnelText">本地直连运行中</span>
+          <span class="conn-pill-ico" data-ico="settings"></span>
+        </button>
+
+        <button type="button" class="topbar-icon-btn lang-toggle-btn" id="btnLangToggle" title="Switch to English" aria-label="Switch to English">
+          <span class="lang-toggle-lbl mono" id="lblLangToggle">EN</span>
+        </button>
+
+        <div class="theme-menu-wrap" id="themeMenuWrap">
+          <button type="button" class="topbar-icon-btn" id="btnThemeMenu" title="外观主题切换" aria-haspopup="true" aria-expanded="false">
+            <span id="icoThemeCurrent" data-ico="themeDark"></span>
+          </button>
+          <div class="theme-popover hidden" id="themeGroup" role="radiogroup" aria-label="外观主题">
+            <button type="button" class="theme-opt" data-theme-set="light">
+              <span class="theme-opt-ico" data-ico="themeLight"></span>
+              <span class="theme-opt-lbl">浅色外观</span>
+              <span class="theme-opt-dot"></span>
+            </button>
+            <button type="button" class="theme-opt" data-theme-set="dark">
+              <span class="theme-opt-ico" data-ico="themeDark"></span>
+              <span class="theme-opt-lbl">深色外观</span>
+              <span class="theme-opt-dot"></span>
+            </button>
+            <button type="button" class="theme-opt" data-theme-set="system">
+              <span class="theme-opt-ico" data-ico="themeSystem"></span>
+              <span class="theme-opt-lbl">跟随系统</span>
+              <span class="theme-opt-dot"></span>
+            </button>
+          </div>
+        </div>
+
+        <span class="topbar-sep" aria-hidden="true"></span>
+
+        <button type="button" class="topbar-icon-btn update-btn" id="btnCheckUpdate" title="检查 GitHub 新版本更新" aria-label="检查更新">
+          <span data-ico="download"></span>
+          <span class="update-dot hidden" id="updateDot"></span>
+        </button>
+
+        <a class="topbar-icon-btn github-btn" id="btnGithubRepo" href="https://github.com/xlhwkx/arkbridge-mcp" target="_blank" rel="noopener noreferrer" title="打开 GitHub 开源仓库" aria-label="GitHub 仓库">
+          <span data-ico="github"></span>
+        </a>
+
+        <div class="win-controls hidden" id="winControls" aria-label="窗口控制">
+          <button type="button" class="win-ctrl-btn" id="btnWinMin" data-win-act="minimize" title="最小化">
+            <span data-ico="winMin"></span>
+          </button>
+          <button type="button" class="win-ctrl-btn" id="btnWinMax" data-win-act="toggleMaximize" title="最大化">
+            <span id="icoWinMax" data-ico="winMax"></span>
+          </button>
+          <button type="button" class="win-ctrl-btn win-close" id="btnWinClose" data-win-act="close" title="关闭窗口">
+            <span data-ico="winClose"></span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div class="workbench">
+      <main class="canvas" id="mainCanvas">
+        <div class="view-content" id="viewContent"></div>
+      </main>
+
+      <aside class="drawer hidden" id="detailDrawer" aria-label="编辑抽屉">
+        <div class="drawer-head">
+          <h2 class="drawer-title" id="drawerTitle">设置</h2>
+          <button type="button" class="icon-close" id="btnCloseDrawer" title="关闭">
+            <span data-ico="close"></span>
+          </button>
+        </div>
+        <div class="drawer-body" id="drawerBody"></div>
+      </aside>
+    </div>
+
+    <div class="wizard-overlay hidden" id="onboardingModal" role="dialog" aria-modal="true" aria-label="ArkBridge 运行环境检测与网页连接向导"></div>
+
+    <div class="toast" id="toastBar" aria-live="polite"></div>
+  </div>
+  <!--__SCRIPT__-->
+</body>
+</html>

@@ -1,0 +1,89 @@
+{
+  "name": "arkbridge-mcp",
+  "mcpName": "io.github.xlhwkx/arkbridge-mcp",
+  "version": "1.0.0",
+  "description": "ArkBridge MCP: Clean-room Dual-Era (2026-07-28 + 2025-03-26) MCP microkernel with Lossless ACI, 22 CQRS facades, 3-tier Multi-Agent Switch, zero-knowledge AES-256-GCM vault, Android/Desktop visual grounding & Studio workbench.",
+  "license": "Apache-2.0",
+  "author": "xlhwkx <150603658+xlhwkx@users.noreply.github.com>",
+  "type": "module",
+  "main": "./server.mjs",
+  "bin": {
+    "arkbridge-mcp": "./server.mjs",
+    "arkbridge-daemon": "./run-all.mjs"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xlhwkx/arkbridge-mcp.git",
+    "directory": "hub"
+  },
+  "homepage": "https://github.com/xlhwkx/arkbridge-mcp",
+  "bugs": {
+    "url": "https://github.com/xlhwkx/arkbridge-mcp/issues"
+  },
+  "files": [
+    "README.md",
+    "LICENSE",
+    "server.mjs",
+    "run-all.mjs",
+    "admin-console.mjs",
+    "studio-api.mjs",
+    "oauth2.mjs",
+    "mcp-hub.mjs",
+    "devtools-bridge.mjs",
+    "local-tools.mjs",
+    "security-core.mjs",
+    "config.example.json",
+    "mcp-presets.example.json",
+    "tunnel-config.example.yml",
+    "kernel/**/*.mjs",
+    "core/**/*.mjs",
+    "lib/**/*.mjs",
+    "tools/**/*.mjs",
+    "tools/py/*.py",
+    "plugins/**/*.mjs",
+    "plugins/README.md",
+    "ui/**/*"
+  ],
+  "scripts": {
+    "start": "node server.mjs",
+    "daemon": "node run-all.mjs",
+    "stdio": "node server.mjs --stdio",
+    "dump-tools": "node server.mjs --dump-tools",
+    "service:status": "node server.mjs service status",
+    "test": "node --test ../tests/*.test.mjs",
+    "prepack": "node -e \"const fs=require('fs');for(const f of ['README.md','LICENSE']){if(fs.existsSync('../'+f))fs.copyFileSync('../'+f,f)}\"",
+    "postpack": "node -e \"const fs=require('fs');for(const f of ['README.md','LICENSE']){if(fs.existsSync(f))fs.rmSync(f)}\""
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "arkbridge",
+    "microkernel",
+    "gemini",
+    "claude",
+    "streamable-http",
+    "oauth2",
+    "cqrs",
+    "flaui",
+    "desktop-automation",
+    "sqlite-vec",
+    "quickjs",
+    "agent-computer-interface",
+    "multi-agent",
+    "android-adb",
+    "zero-knowledge-vault"
+  ],
+  "dependencies": {
+    "@jitl/quickjs-wasmfile-release-asyncify": "^0.32.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@sebastianwessel/quickjs": "^3.1.0",
+    "sqlite-vec": "^0.1.9",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "fast-check": "^4.11.0"
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "authMode": "dual",
+  "secretPath": "/mcp-replace-with-32-hex-capability-token",
+  "publicOrigin": "",
+  "tunnelMode": "local",
+  "exposureMode": "cqrs",
+  "securityProfile": "power",
+  "pauseWrites": false,
+  "readOnlyMode": false,
+  "disableShell": false,
+  "secretShield": true,
+  "sensitivePathGuard": true,
+  "allowAllPaths": false,
+  "allowedRoots": [],
+  "blockedPaths": [],
+  "enabledToolGroups": [
+    "core",
+    "git",
+    "exec",
+    "agents",
+    "memory",
+    "desktop",
+    "browser",
+    "mcp_hub"
+  ],
+  "corsAllowedOrigins": [],
+  "externalMcpServers": {}
+}

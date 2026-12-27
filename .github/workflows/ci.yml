@@ -1,0 +1,58 @@
+name: ArkBridge CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Microkernel Syntax & Test Suite (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: hub/package-lock.json
+
+      - name: Install hub dependencies
+        working-directory: hub
+        run: npm ci
+
+      - name: Setup Python 3.12 & optional tool wheels
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python optional packages for AST, DuckDB, PDF & UI Grounding tests
+        run: pip install --quiet pillow opencv-python-headless numpy ast-grep-py duckdb "markitdown[pdf]" pypdfium2
+
+      - name: Setup .NET 10 SDK (Windows only)
+        if: runner.os == 'Windows'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Build native Windows binaries (Windows only)
+        if: runner.os == 'Windows'
+        run: node scripts/build-native.mjs
+
+      - name: Run full clean-room test suite
+        run: node --test tests/*.test.mjs
+
+      - name: Verify npm pack integrity
+        working-directory: hub
+        run: npm pack --dry-run

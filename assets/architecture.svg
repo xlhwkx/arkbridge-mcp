@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 540" width="980" height="540" font-family="Inter, Segoe UI, system-ui, sans-serif">
+  <rect width="980" height="540" rx="20" fill="#0D0F14"/>
+  <text x="490" y="42" text-anchor="middle" fill="#F8FAFC" font-size="20" font-weight="700">ArkBridge MCP v1.0.0 — Dual-Era Clean-Room Microkernel Architecture</text>
+  <text x="490" y="64" text-anchor="middle" fill="#94A3B8" font-size="12">MCP 2026-07-28 Stateless Discovery + 2025-03-26 Streamable HTTP / Stdio · 7-Stage Onion Middleware · Providers &amp; Transforms</text>
+
+  <!-- Layer 1: Clients & Transports -->
+  <rect x="40" y="86" width="900" height="68" rx="12" fill="#18181E" stroke="#6366F1" stroke-width="1.5"/>
+  <text x="62" y="112" fill="#818CF8" font-size="13" font-weight="700">L1 · Dual-Era Transport &amp; Auth Ingress</text>
+  <text x="62" y="134" fill="#E2E8F0" font-size="12">Gemini Web · Claude · Cursor · Antigravity  ──▶  server/discover (2026-07-28, SEP-2243/2549/414) | initialize | SQLite WAL OAuth 2.1 (RFC 9728/9207 PKCE S256)</text>
+
+  <!-- Layer 2: 7-Stage Onion Middleware -->
+  <rect x="40" y="170" width="900" height="78" rx="12" fill="#18181E" stroke="#22C55E" stroke-width="1.5"/>
+  <text x="62" y="196" fill="#4ADE80" font-size="13" font-weight="700">L2 · 7-Stage Onion Middleware Pipeline (hub/kernel/middleware-pipeline.mjs)</text>
+  <text x="62" y="218" fill="#E2E8F0" font-size="12">1. W3C Trace &amp; OTel Histogram ─▶ 2. Two-Boundary Token Strip ─▶ 3. Principal×Action×Resource Authorizer ─▶ 4. Resource Mutex</text>
+  <text x="62" y="236" fill="#94A3B8" font-size="12">5. Pooled McpServer Lease (&lt;0.3ms) ─▶ 6. Outbound SecretShield Redactor ─▶ 7. NIST AU-3 SQLite WAL Audit Store</text>
+
+  <!-- Layer 3: Composable Transforms -->
+  <rect x="40" y="264" width="900" height="66" rx="12" fill="#18181E" stroke="#38BDF8" stroke-width="1.5"/>
+  <text x="62" y="290" fill="#38BDF8" font-size="13" font-weight="700">L3 · Composable Catalog Transforms (hub/kernel/transforms.mjs)</text>
+  <text x="62" y="312" fill="#E2E8F0" font-size="12">GroupFilterTransform ─▶ ExposureModeTransform (22 CQRS Facades -72% Schema Tokens | Progressive | Full) ─▶ OpenAPI Union Schema Guard</text>
+
+  <!-- Layer 4: Pluggable Providers -->
+  <rect x="40" y="346" width="900" height="84" rx="12" fill="#18181E" stroke="#A855F7" stroke-width="1.5"/>
+  <text x="62" y="372" fill="#C084FC" font-size="13" font-weight="700">L4 · Four Composable Capability Providers (hub/kernel/providers.mjs)</text>
+  <text x="62" y="395" fill="#E2E8F0" font-size="12">BuiltinDomainProvider (FS/Git/AST/DuckDB/QuickJS)  |  HotPluginProvider (*.plugin.mjs Zero-Restart Mtime Reload: Vault Proxy + DevOps Doctor)</text>
+  <text x="62" y="414" fill="#94A3B8" font-size="12">FederatedMcpProvider (Catalog + Direct Downstream Stdio/HTTP MCP)  |  SkillsCatalogProvider (SHA-256 Verifiable SKILL.md Manifests)</text>
+
+  <!-- Layer 5: Warm Native & Persistence Engines -->
+  <rect x="40" y="446" width="900" height="68" rx="12" fill="#18181E" stroke="#F59E0B" stroke-width="1.5"/>
+  <text x="62" y="472" fill="#FBBF24" font-size="13" font-weight="700">L5 · Warm Native Engines &amp; Companion HUD</text>
+  <text x="62" y="494" fill="#E2E8F0" font-size="12">.NET 10 win32-fast-worker (FlaUI UIA3 + WinRT OCR) · ArkBridge Studio WebView2 · Warm PowerShell &amp; Python Pools · sqlite-vec Memory · Hot Auto-Updater</text>
+</svg>
