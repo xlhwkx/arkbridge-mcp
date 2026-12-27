@@ -77,10 +77,17 @@
   </script>
 </head>
 <body>
+  <div class="aurora-backdrop" aria-hidden="true">
+    <div class="aurora-grid"></div>
+    <div class="aurora-orb orb-cyan"></div>
+    <div class="aurora-orb orb-violet"></div>
+    <div class="aurora-orb orb-rose"></div>
+  </div>
+
   <header class="topbar">
     <div class="container topbar-inner">
       <a class="brand" href="./">
-        <img src="./assets/logo.svg" alt="ArkBridge" width="26" height="26" />
+        <img src="./assets/logo.svg" alt="ArkBridge" width="28" height="28" />
         <span>ArkBridge</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
@@ -109,7 +116,10 @@
           <span class="pulse-dot"></span>
           <span data-i18n="hero_pill">开源免费 · 原生桌面工作台与跨平台命令行</span>
         </div>
-        <h1 data-i18n="hero_title">让你的 AI，真正拥有本地执行力。</h1>
+        <h1>
+          <span data-i18n="hero_title_1">让你的 AI，</span><br />
+          <span class="prism-flow" data-i18n="hero_title_2">真正拥有本地执行力。</span>
+        </h1>
         <p class="hero-sub" data-i18n="hero_sub">
           把 Gemini 网页版、Claude、Cursor 安全连进你的代码库、终端、桌面软件与安卓手机。自带原生可视化工作台，密钥留在自己电脑里，长对话不断连、不迷路。
         </p>
@@ -125,12 +135,12 @@
         </div>
         <div class="compat-strip">
           <span data-i18n="compat_label">即插即用：</span>
-          <span class="compat-item">Gemini Web</span>
-          <span class="compat-item">Claude</span>
-          <span class="compat-item">Cursor</span>
-          <span class="compat-item">Windsurf</span>
-          <span class="compat-item">VS Code</span>
-          <span class="compat-item">CLI Agents</span>
+          <span class="compat-pill"><i class="jewel j-blue"></i><span>Gemini Web</span></span>
+          <span class="compat-pill"><i class="jewel j-amber"></i><span>Claude</span></span>
+          <span class="compat-pill"><i class="jewel j-violet"></i><span>Cursor</span></span>
+          <span class="compat-pill"><i class="jewel j-teal"></i><span>Windsurf</span></span>
+          <span class="compat-pill"><i class="jewel j-indigo"></i><span>VS Code</span></span>
+          <span class="compat-pill"><i class="jewel j-pink"></i><span>CLI Agents</span></span>
         </div>
       </div>
     </section>
@@ -143,14 +153,16 @@
             <button class="seg-btn" type="button" data-stage-tab="privacy" data-i18n="tab_privacy">本地密钥与隐私保护</button>
           </div>
         </div>
-        <div class="window-frame">
-          <div class="window-bar">
-            <div class="window-dots" aria-hidden="true"><i></i><i></i><i></i></div>
-            <div id="windowTitle" class="window-title">ArkBridge Studio — 桌面协同工作台</div>
-            <div class="window-spacer" aria-hidden="true"></div>
-          </div>
-          <div class="window-body">
-            <img id="stageImg" src="./assets/studio-overview-zh.png" alt="ArkBridge Studio" loading="eager" />
+        <div class="stage-halo-wrap">
+          <div class="window-frame">
+            <div class="window-bar">
+              <div class="window-dots" aria-hidden="true"><i class="dot-r"></i><i class="dot-y"></i><i class="dot-g"></i></div>
+              <div id="windowTitle" class="window-title">ArkBridge Studio — 桌面协同工作台</div>
+              <div class="window-spacer" aria-hidden="true"></div>
+            </div>
+            <div class="window-body">
+              <img id="stageImg" src="./assets/studio-overview-zh.png" alt="ArkBridge Studio" loading="eager" />
+            </div>
           </div>
         </div>
         <p id="stageCaption" class="stage-caption">
@@ -167,30 +179,30 @@
           <p class="section-sub" data-i18n="exp_sub">不需要折腾零散脚本，也不用忍受动不动断连失忆或满屏报错刷屏。</p>
         </div>
         <div class="bento-grid">
-          <article class="bento-card">
+          <article class="bento-card theme-cyan">
             <div class="card-icon" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
             </div>
             <h3 data-i18n="e1_t">改代码稳准狠，告别盲改与刷屏</h3>
             <p data-i18n="e1_d">精准定位需要修改的代码位置，保存瞬间自动检查语法；遇到冗长的编译或测试报错时自动提炼关键故障点，不再用大段废话撑爆对话。</p>
           </article>
-          <article class="bento-card">
+          <article class="bento-card theme-violet">
             <div class="card-icon" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
             </div>
             <h3 data-i18n="e2_t">聊再久也不失忆，随时插话改方向</h3>
             <p data-i18n="e2_d">自动为每个项目记住进展与目录习惯，长对话被平台压缩也能无缝接上；在本地工作台写一句话，就能实时给正在干活的 AI 递条子纠偏。</p>
           </article>
-          <article class="bento-card">
+          <article class="bento-card theme-rose">
             <div class="card-icon" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
             </div>
             <h3 data-i18n="e3_t">走出代码编辑器，直接操控桌面与手机</h3>
             <p data-i18n="e3_d">不只是读写文件和跑命令——还能直接看懂 Windows 桌面窗口、离线识别屏幕中英文字、检查网页界面错位，并操控连在电脑上的安卓真机。</p>
           </article>
-          <article class="bento-card">
+          <article class="bento-card theme-emerald">
             <div class="card-icon" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
             </div>
             <h3 data-i18n="e4_t">密钥绝不出本机，日常查代码零打扰</h3>
             <p data-i18n="e4_d">账号密钥保存在本地金库并按白名单自动代填，绝不发给云端大模型；日常查文件、看状态安静无感，只有真正改动系统时才受控执行。</p>
@@ -207,7 +219,7 @@
           <p class="section-sub" data-i18n="cap_sub">装好一次，你常用的网页端与桌面端 AI 助手都能直接调用。</p>
         </div>
         <div class="scenario-grid">
-          <div class="scenario-card">
+          <div class="scenario-card sc-1">
             <div>
               <h3 data-i18n="c1_t">代码检索与重构</h3>
               <p data-i18n="c1_d">秒级搜索全盘文件、梳理函数调用关系、跨文件安全重命名，并清晰查看和提交 Git 变更。</p>
@@ -218,7 +230,7 @@
               <span class="tag-chip" data-i18n="c1_tag3">Git 版本管理</span>
             </div>
           </div>
-          <div class="scenario-card">
+          <div class="scenario-card sc-2">
             <div>
               <h3 data-i18n="c2_t">终端执行与网页联调</h3>
               <p data-i18n="c2_d">在本地预热终端直接跑构建与测试、分析本地表格与数据库，并自动驱动浏览器排查页面错位与报错。</p>
@@ -229,7 +241,7 @@
               <span class="tag-chip" data-i18n="c2_tag3">网页视觉体检</span>
             </div>
           </div>
-          <div class="scenario-card">
+          <div class="scenario-card sc-3">
             <div>
               <h3 data-i18n="c3_t">桌面软件与安卓真机</h3>
               <p data-i18n="c3_d">自动点击和录入 Windows 桌面客户端，内置离线中英屏幕识字，并支持通过数据线或无线直控 Android 手机。</p>
@@ -240,7 +252,7 @@
               <span class="tag-chip" data-i18n="c3_tag3">Android 真机控制</span>
             </div>
           </div>
-          <div class="scenario-card">
+          <div class="scenario-card sc-4">
             <div>
               <h3 data-i18n="c4_t">多智能体协同与自更新</h3>
               <p data-i18n="c4_d">按需切换单人模式或多智能体并行协作而不偷跑额外订阅额度；工作台内置更新检测，点一下即可升级。</p>
@@ -263,7 +275,7 @@
           <p class="section-sub" data-i18n="st_sub">喜欢图形界面直接下桌面包；习惯命令行一行指令即可跑起来。</p>
         </div>
         <div class="start-grid">
-          <div class="start-card">
+          <div class="start-card featured">
             <div>
               <span class="start-step" data-i18n="s1_badge">推荐 Windows 用户</span>
               <h3 data-i18n="s1_t">下载原生桌面工作台</h3>

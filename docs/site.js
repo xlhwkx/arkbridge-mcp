@@ -9,7 +9,8 @@
       nav_start: "快速开始",
       btn_dl_top: "下载桌面版",
       hero_pill: "开源免费 · 原生桌面工作台与跨平台命令行",
-      hero_title: "让你的 AI，真正拥有本地执行力。",
+      hero_title_1: "让你的 AI，",
+      hero_title_2: "真正拥有本地执行力。",
       hero_sub: "把 Gemini 网页版、Claude、Cursor 安全连进你的代码库、终端、桌面软件与安卓手机。自带原生可视化工作台，密钥留在自己电脑里，长对话不断连、不迷路。",
       cta_download: "下载 Windows 工作台",
       btn_copy: "复制",
@@ -79,7 +80,8 @@
       nav_start: "Quick Start",
       btn_dl_top: "Download",
       hero_pill: "Open Source · Native Windows Workbench & Cross-Platform CLI",
-      hero_title: "Give your AI real local hands.",
+      hero_title_1: "Give your AI ",
+      hero_title_2: "real local superpowers.",
       hero_sub: "Connect Gemini Web, Claude, and Cursor safely to your local codebase, terminal, desktop apps, and Android devices — with a native visual workbench and local-only credentials.",
       cta_download: "Download for Windows",
       btn_copy: "Copy",
@@ -252,6 +254,15 @@
     applyTheme(currentTheme);
     applyLang(currentLang);
     updateCodeView();
+
+    // Interactive cursor-following chromatic spotlight on Bento cards
+    document.querySelectorAll(".bento-card").forEach((card) => {
+      card.addEventListener("pointermove", (ev) => {
+        const rect = card.getBoundingClientRect();
+        card.style.setProperty("--mx", (ev.clientX - rect.left) + "px");
+        card.style.setProperty("--my", (ev.clientY - rect.top) + "px");
+      });
+    });
 
     const btnTheme = document.getElementById("btnTheme");
     if (btnTheme) {
