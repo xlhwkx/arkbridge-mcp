@@ -595,35 +595,45 @@ export function createStudioApiHandler({
     }
 
     if (req.method === "GET" && p === "/api/studio/update/check") {
-      const force = url.searchParams.get("force") === "1";
-      const cfg = getConfig() || {};
-      const out = await checkGithubReleaseUpdate({
-        repo: cfg.updateRepo || DEFAULT_GITHUB_REPO,
-        currentVersion: version,
-        dataDir,
-        force
-      });
-      sendJson(res, out.ok ? 200 : 502, out);
+      try {
+        const force = url.searchParams.get("force") === "1";
+        const cfg = getConfig() || {};
+        const out = await checkGithubReleaseUpdate({
+          repo: cfg.updateRepo || DEFAULT_GITHUB_REPO,
+          currentVersion: version,
+          dataDir,
+          force,
+          proxyConfig: cfg
+        });
+        sendJson(res, out.ok ? 200 : 502, out);
+      } catch (err) {
+        sendJson(res, 502, { ok: false, error: String(err?.message || err) });
+      }
       return true;
     }
 
     if (req.method === "POST" && p === "/api/studio/update/apply") {
-      let body = {};
-      try { body = JSON.parse((await readBody(req, 16384)) || "{}"); } catch {}
-      const cfg = getConfig() || {};
-      const adminPort = Number(process.env.ARKBRIDGE_PUBLIC_ADMIN_PORT) || Number(cfg.adminPort) || (mcpPort + 1);
-      const out = await applyGithubReleaseUpdate({
-        repo: cfg.updateRepo || DEFAULT_GITHUB_REPO,
-        currentVersion: version,
-        rootDir,
-        dataDir,
-        adminPort,
-        assetUrl: typeof body.assetUrl === "string" ? body.assetUrl : "",
-        assetName: typeof body.assetName === "string" ? body.assetName : "",
-        checksumUrl: typeof body.checksumUrl === "string" ? body.checksumUrl : "",
-        reloadAfter: body.reloadAfter !== false
-      });
-      sendJson(res, out.ok ? 200 : 500, out);
+      try {
+        let body = {};
+        try { body = JSON.parse((await readBody(req, 16384)) || "{}"); } catch {}
+        const cfg = getConfig() || {};
+        const adminPort = Number(process.env.ARKBRIDGE_PUBLIC_ADMIN_PORT) || Number(cfg.adminPort) || (mcpPort + 1);
+        const out = await applyGithubReleaseUpdate({
+          repo: cfg.updateRepo || DEFAULT_GITHUB_REPO,
+          currentVersion: version,
+          rootDir,
+          dataDir,
+          adminPort,
+          assetUrl: typeof body.assetUrl === "string" ? body.assetUrl : "",
+          assetName: typeof body.assetName === "string" ? body.assetName : "",
+          checksumUrl: typeof body.checksumUrl === "string" ? body.checksumUrl : "",
+          reloadAfter: body.reloadAfter !== false,
+          proxyConfig: cfg
+        });
+        sendJson(res, out.ok ? 200 : 500, out);
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: String(err?.message || err) });
+      }
       return true;
     }
 

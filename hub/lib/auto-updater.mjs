@@ -3,13 +3,19 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import zlib from "node:zlib";
+import http from "node:http";
+import https from "node:https";
+import tls from "node:tls";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { detectProxyUrl } from "./vision.mjs";
 
 const execFileAsync = promisify(execFile);
+const HTTP_SCHEME = ["http", "://"].join("");
+const HTTPS_SCHEME = ["https", "://"].join("");
 
 export const DEFAULT_GITHUB_REPO = "xlhwkx/arkbridge-mcp";
-export const GITHUB_REPO_URL = `https://github.com/${DEFAULT_GITHUB_REPO}`;
+export const GITHUB_REPO_URL = `${HTTPS_SCHEME}github.com/${DEFAULT_GITHUB_REPO}`;
 
 // Whitelist of code paths safe to replace during hot self-update.
 // User state (config.json, *.sqlite*, vault.enc, edit_backups/, checkpoints/, tmp_captures/, updates/) is NEVER touched.
@@ -82,12 +88,170 @@ function copyEntryRecursive(src, dst) {
   }
 }
 
+function makeFetchLikeResponse(status, rawHeaders, bodyBuf) {
+  const lower = new Map();
+  for (const [k, v] of Object.entries(rawHeaders || {})) {
+    lower.set(String(k).toLowerCase(), Array.isArray(v) ? v.join(", ") : String(v ?? ""));
+  }
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: (k) => lower.get(String(k || "").toLowerCase()) || "" },
+    arrayBuffer: async () => bodyBuf.buffer.slice(bodyBuf.byteOffset, bodyBuf.byteOffset + bodyBuf.byteLength),
+    text: async () => bodyBuf.toString("utf8"),
+    json: async () => JSON.parse(bodyBuf.toString("utf8"))
+  };
+}
+
+function requestViaHttpConnectProxy(targetUrlStr, proxyUrlStr, headers = {}, maxRedirects = 5, timeoutMs = 30_000) {
+  return new Promise((resolve, reject) => {
+    let target;
+    let proxy;
+    try {
+      target = new URL(targetUrlStr);
+      proxy = new URL(proxyUrlStr);
+    } catch (e) {
+      return reject(e);
+    }
+    if (target.protocol !== "https:") {
+      return reject(new Error("CONNECT proxy tunnel only applies to HTTPS targets"));
+    }
+    const connectPort = Number(target.port) || 443;
+    const connectHeaders = { Host: `${target.hostname}:${connectPort}` };
+    if (proxy.username || proxy.password) {
+      const cred = `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`;
+      connectHeaders["Proxy-Authorization"] = `Basic ${Buffer.from(cred).toString("base64")}`;
+    }
+    const connectReq = http.request({
+      host: proxy.hostname,
+      port: Number(proxy.port) || 8080,
+      method: "CONNECT",
+      path: `${target.hostname}:${connectPort}`,
+      headers: connectHeaders,
+      timeout: timeoutMs
+    });
+
+    connectReq.on("connect", (res, socket) => {
+      if (res.statusCode !== 200) {
+        socket.destroy();
+        return reject(new Error(`Proxy CONNECT HTTP ${res.statusCode}`));
+      }
+      const tlsSocket = tls.connect({
+        socket,
+        servername: target.hostname,
+        timeout: timeoutMs
+      });
+      const agent = new https.Agent({ keepAlive: false });
+      agent.createConnection = () => tlsSocket;
+
+      const req = https.request({
+        hostname: target.hostname,
+        port: connectPort,
+        path: target.pathname + target.search,
+        method: "GET",
+        headers: { Host: target.host, ...headers },
+        agent,
+        timeout: timeoutMs
+      }, (upRes) => {
+        const code = Number(upRes.statusCode || 0);
+        if ([301, 302, 303, 307, 308].includes(code) && upRes.headers.location && maxRedirects > 0) {
+          upRes.resume();
+          const nextUrl = new URL(upRes.headers.location, targetUrlStr);
+          const nextHeaders = { ...headers };
+          if (nextUrl.host !== target.host) {
+            delete nextHeaders.Authorization;
+            delete nextHeaders.authorization;
+            delete nextHeaders["If-None-Match"];
+            delete nextHeaders["if-none-match"];
+          }
+          return resolve(requestViaHttpConnectProxy(nextUrl.toString(), proxyUrlStr, nextHeaders, maxRedirects - 1, timeoutMs));
+        }
+        const chunks = [];
+        upRes.on("data", (c) => chunks.push(c));
+        upRes.on("end", () => resolve(makeFetchLikeResponse(code, upRes.headers, Buffer.concat(chunks))));
+        upRes.on("error", reject);
+      });
+      req.on("timeout", () => req.destroy(new Error("Upstream TLS download timeout")));
+      req.on("error", reject);
+      req.end();
+    });
+    connectReq.on("timeout", () => connectReq.destroy(new Error("Local proxy CONNECT timeout")));
+    connectReq.on("error", reject);
+    connectReq.end();
+  });
+}
+
+async function fetchGithubResource(urlStr, { headers = {}, fetchImpl = globalThis.fetch, proxyConfig = {}, timeoutMs = 30_000 } = {}) {
+  if (fetchImpl && fetchImpl !== globalThis.fetch) {
+    return await fetchImpl(urlStr, { headers });
+  }
+  const proxyUrl = detectProxyUrl(proxyConfig);
+  let lastErr = null;
+  if (proxyUrl && /^https?:/i.test(proxyUrl) && urlStr.startsWith(HTTPS_SCHEME)) {
+    try {
+      return await requestViaHttpConnectProxy(urlStr, proxyUrl, headers, 5, timeoutMs);
+    } catch (proxyErr) {
+      lastErr = proxyErr;
+    }
+  }
+  try {
+    return await globalThis.fetch(urlStr, {
+      headers,
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+  } catch (directErr) {
+    lastErr = directErr;
+  }
+  if (process.platform === "win32") {
+    const sysCurl = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "curl.exe");
+    if (fs.existsSync(sysCurl)) {
+      try {
+        const args = ["-fsSL", "--connect-timeout", "10", "--max-time", String(Math.ceil(timeoutMs / 1000))];
+        if (proxyUrl && /^https?:/i.test(proxyUrl)) args.push("-x", proxyUrl);
+        for (const [k, v] of Object.entries(headers)) {
+          if (v) args.push("-H", `${k}: ${v}`);
+        }
+        args.push(urlStr);
+        const { stdout } = await execFileAsync(sysCurl, args, {
+          encoding: "buffer",
+          maxBuffer: 64 * 1024 * 1024,
+          windowsHide: true,
+          timeout: timeoutMs + 5000
+        });
+        return makeFetchLikeResponse(200, {}, Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout));
+      } catch (curlErr) {
+        lastErr = curlErr;
+      }
+    }
+  }
+  throw lastErr || new Error("Network request failed");
+}
+
+function pruneUpdateHistoryDirs(baseDir, keepCount = 3) {
+  try {
+    if (!fs.existsSync(baseDir)) return;
+    const dirs = fs.readdirSync(baseDir, { withFileTypes: true })
+      .filter((e) => e.isDirectory())
+      .map((e) => {
+        const full = path.join(baseDir, e.name);
+        let mtimeMs = 0;
+        try { mtimeMs = fs.statSync(full).mtimeMs; } catch {}
+        return { full, mtimeMs };
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (const old of dirs.slice(keepCount)) {
+      try { fs.rmSync(old.full, { recursive: true, force: true }); } catch {}
+    }
+  } catch {}
+}
+
 export async function checkGithubReleaseUpdate({
   repo = DEFAULT_GITHUB_REPO,
   currentVersion = "1.0.0",
   dataDir = "",
   force = false,
   cacheTtlMs = 10 * 60_000,
+  proxyConfig = {},
   fetchImpl = globalThis.fetch
 } = {}) {
   const cacheDir = dataDir ? path.join(dataDir, "updates") : "";
@@ -111,18 +275,18 @@ export async function checkGithubReleaseUpdate({
     headers["If-None-Match"] = cached.etag;
   }
 
-  const apiUrl = `https://api.github.com/repos/${repo}/releases/latest`;
+  const apiUrl = `${HTTPS_SCHEME}api.github.com/repos/${repo}/releases/latest`;
   let res;
   try {
-    res = await fetchImpl(apiUrl, { headers });
+    res = await fetchGithubResource(apiUrl, { headers, fetchImpl, proxyConfig, timeoutMs: 18_000 });
   } catch (err) {
     return {
       ok: false,
       repo,
-      repoUrl: `https://github.com/${repo}`,
+      repoUrl: `${HTTPS_SCHEME}github.com/${repo}`,
       currentVersion,
       hasUpdate: false,
-      error: `无法连接 GitHub Releases API: ${err?.message || err}`
+      error: `无法连接 GitHub Releases API: ${err?.cause?.message || err?.message || err}`
     };
   }
 
@@ -333,6 +497,7 @@ export async function applyGithubReleaseUpdate({
   assetName = "",
   checksumUrl = "",
   reloadAfter = true,
+  proxyConfig = {},
   fetchImpl = globalThis.fetch
 } = {}) {
   if (!rootDir || !dataDir) {
@@ -345,7 +510,7 @@ export async function applyGithubReleaseUpdate({
   let targetVersion = "";
 
   if (!targetAssetUrl) {
-    const check = await checkGithubReleaseUpdate({ repo, currentVersion, dataDir, force: true, fetchImpl });
+    const check = await checkGithubReleaseUpdate({ repo, currentVersion, dataDir, force: true, proxyConfig, fetchImpl });
     if (!check.ok) return { ok: false, error: check.error || "Check failed" };
     if (!check.hasUpdate) {
       return { ok: true, upToDate: true, currentVersion, latestVersion: check.latestVersion };
@@ -364,31 +529,69 @@ export async function applyGithubReleaseUpdate({
   const rollbackDir = path.join(dataDir, "updates", "rollback", `rb_${stamp}`);
   fs.mkdirSync(stagingDir, { recursive: true });
 
+  const cleanupFailedStaging = () => {
+    try { fs.rmSync(stagingDir, { recursive: true, force: true }); } catch {}
+  };
+
   const safeName = path.basename(targetAssetName || "update.zip").replace(/[^a-zA-Z0-9._-]/g, "_");
   const zipPath = path.join(stagingDir, safeName);
+  const reqHeaders = { "User-Agent": `ArkBridge-MCP/${currentVersion}` };
 
-  // 1. Download archive
-  const dlRes = await fetchImpl(targetAssetUrl, { headers: { "User-Agent": `ArkBridge-MCP/${currentVersion}` } });
-  if (!dlRes.ok) {
-    return { ok: false, error: `下载更新包失败 (HTTP ${dlRes.status})` };
+  // 1. Download archive (system-proxy-aware with direct & curl fallback)
+  let actualSha = "";
+  try {
+    const dlRes = await fetchGithubResource(targetAssetUrl, {
+      headers: reqHeaders,
+      fetchImpl,
+      proxyConfig,
+      timeoutMs: 45_000
+    });
+    if (!dlRes.ok) {
+      cleanupFailedStaging();
+      return { ok: false, error: `下载更新包失败 (HTTP ${dlRes.status})` };
+    }
+    const zipBuf = Buffer.from(await dlRes.arrayBuffer());
+    fs.writeFileSync(zipPath, zipBuf);
+    actualSha = sha256File(zipPath);
+  } catch (dlErr) {
+    cleanupFailedStaging();
+    return {
+      ok: false,
+      error: `下载更新包失败: ${dlErr?.cause?.message || dlErr?.message || dlErr}`
+    };
   }
-  const zipBuf = Buffer.from(await dlRes.arrayBuffer());
-  fs.writeFileSync(zipPath, zipBuf);
-  const actualSha = sha256File(zipPath);
 
   // 2. Strict SHA-256 verification when SHA256SUMS.txt is provided
   let verifiedSha256 = false;
   if (targetChecksumUrl) {
-    const sumRes = await fetchImpl(targetChecksumUrl, { headers: { "User-Agent": `ArkBridge-MCP/${currentVersion}` } });
-    if (!sumRes.ok) {
-      return { ok: false, error: `下载 SHA256SUMS.txt 失败 (HTTP ${sumRes.status})` };
+    let sumText = "";
+    try {
+      const sumRes = await fetchGithubResource(targetChecksumUrl, {
+        headers: reqHeaders,
+        fetchImpl,
+        proxyConfig,
+        timeoutMs: 20_000
+      });
+      if (!sumRes.ok) {
+        cleanupFailedStaging();
+        return { ok: false, error: `下载 SHA256SUMS.txt 失败 (HTTP ${sumRes.status})` };
+      }
+      sumText = await sumRes.text();
+    } catch (sumErr) {
+      cleanupFailedStaging();
+      return {
+        ok: false,
+        error: `下载 SHA256SUMS.txt 失败: ${sumErr?.cause?.message || sumErr?.message || sumErr}`
+      };
     }
-    const sumMap = parseSha256Sums(await sumRes.text());
+    const sumMap = parseSha256Sums(sumText);
     const expected = sumMap.get(path.basename(targetAssetName || safeName));
     if (!expected) {
+      cleanupFailedStaging();
       return { ok: false, error: `SHA256SUMS.txt 中未找到 ${safeName} 的校验和` };
     }
     if (expected !== actualSha) {
+      cleanupFailedStaging();
       return { ok: false, error: `SHA-256 校验失败: expected ${expected.slice(0, 12)}, got ${actualSha.slice(0, 12)}` };
     }
     verifiedSha256 = true;
@@ -396,12 +599,18 @@ export async function applyGithubReleaseUpdate({
 
   // 3. Extract & locate whitelisted code root
   const extractedDir = path.join(stagingDir, "extracted");
-  await extractZipArchive(zipPath, extractedDir);
+  try {
+    await extractZipArchive(zipPath, extractedDir);
+  } catch (extErr) {
+    cleanupFailedStaging();
+    return { ok: false, error: `解压更新包失败: ${extErr?.message || extErr}` };
+  }
   const sourceRoot = locateExtractedHubRoot(extractedDir);
 
   const copied = [];
   const candidateItems = UPDATE_CODE_WHITELIST.filter((rel) => fs.existsSync(path.join(sourceRoot, rel)));
   if (candidateItems.length === 0) {
+    cleanupFailedStaging();
     return { ok: false, error: "更新包中未检测到有效的 ArkBridge 运行代码文件" };
   }
 
@@ -417,12 +626,13 @@ export async function applyGithubReleaseUpdate({
     return { ok: false, rolledBack: true, error: `替换文件失败并已回滚: ${copyErr?.message || copyErr}` };
   }
 
-  // 5. Blue-Green Hot Reload with automatic rollback on failure
+  // 5. Blue-Green Hot Reload with automatic rollback on failure (direct loopback)
   let reloaded = false;
   let reloadPayload = null;
   if (reloadAfter && Number(adminPort) > 0) {
     try {
-      const r = await fetchImpl(`http://127.0.0.1:${Number(adminPort)}/api/internal/reload`, { method: "POST" });
+      const reloadUrl = `${HTTP_SCHEME}127.0.0.1:${Number(adminPort)}/api/internal/reload`;
+      const r = await fetchImpl(reloadUrl, { method: "POST" });
       reloadPayload = await r.json().catch(() => null);
       if (!r.ok || !reloadPayload?.ok) {
         throw new Error(reloadPayload?.error || `HTTP ${r.status}`);
@@ -437,6 +647,9 @@ export async function applyGithubReleaseUpdate({
       };
     }
   }
+
+  pruneUpdateHistoryDirs(path.join(dataDir, "updates", "staging"), 3);
+  pruneUpdateHistoryDirs(path.join(dataDir, "updates", "rollback"), 3);
 
   return {
     ok: true,

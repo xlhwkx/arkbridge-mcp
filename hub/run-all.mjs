@@ -94,40 +94,53 @@ export async function startArkBridgeAll(options = {}) {
           }
           return;
         }
-        const upstreamReq = http.request(
-          {
-            host: "127.0.0.1",
-            port: targetPort,
-            method: req.method,
-            path: req.url,
-            headers: req.headers,
-            agent: loopbackAgent
-          },
-          (upstreamRes) => {
-            const isSse = String(upstreamRes.headers["content-type"] || "").includes("text/event-stream");
-            if (isSse) res.socket?.setNoDelay?.(true);
-            res.writeHead(upstreamRes.statusCode || 200, upstreamRes.headers);
-            if (isSse) res.flushHeaders?.();
-            upstreamRes.pipe(res);
-          }
-        );
+        const canRetryIdempotent = req.method === "GET" || req.method === "HEAD";
+        const dispatchUpstream = (useKeepAlive) => {
+          const upstreamReq = http.request(
+            {
+              host: "127.0.0.1",
+              port: targetPort,
+              method: req.method,
+              path: req.url,
+              headers: req.headers,
+              agent: useKeepAlive ? loopbackAgent : false
+            },
+            (upstreamRes) => {
+              const isSse = String(upstreamRes.headers["content-type"] || "").includes("text/event-stream");
+              if (isSse) res.socket?.setNoDelay?.(true);
+              res.writeHead(upstreamRes.statusCode || 200, upstreamRes.headers);
+              if (isSse) res.flushHeaders?.();
+              upstreamRes.pipe(res);
+            }
+          );
 
-        upstreamReq.on("error", (err) => {
-          if (!res.headersSent) {
-            res.writeHead(502, { "Content-Type": "application/json; charset=utf-8" });
-            res.end(JSON.stringify({ error: `Worker proxy error: ${err?.message || err}` }));
+          upstreamReq.on("error", (err) => {
+            if (useKeepAlive && canRetryIdempotent && !res.headersSent && err?.code === "ECONNRESET") {
+              dispatchUpstream(false);
+              return;
+            }
+            if (!res.headersSent) {
+              res.writeHead(502, { "Content-Type": "application/json; charset=utf-8" });
+              res.end(JSON.stringify({ error: `Worker proxy error: ${err?.message || err}` }));
+            } else {
+              try { res.end(); } catch {}
+            }
+          });
+
+          res.on("close", () => {
+            if (!res.writableEnded) {
+              try { upstreamReq.destroy(); } catch {}
+            }
+          });
+
+          if (canRetryIdempotent) {
+            upstreamReq.end();
           } else {
-            try { res.end(); } catch {}
+            req.pipe(upstreamReq);
           }
-        });
+        };
 
-        res.on("close", () => {
-          if (!res.writableEnded) {
-            try { upstreamReq.destroy(); } catch {}
-          }
-        });
-
-        req.pipe(upstreamReq);
+        dispatchUpstream(true);
       })
       .catch((err) => {
         if (!res.headersSent) {

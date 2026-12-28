@@ -1114,10 +1114,18 @@
     "已释放独占锁": "Resource locks released",
     "已清空当前显示": "Feed cleared",
     "已开启鼠标移入右侧展开": "Right-edge hover expand enabled",
-    "已改为仅点击右侧把手展开": "Switched to click-to-expand handle"
+    "已改为仅点击右侧把手展开": "Switched to click-to-expand handle",
+    "安全热更新未完成": "Hot update did not complete",
+    "自动更新中断，当前运行环境完好无损": "Update interrupted — your running environment is untouched",
+    "重试热更新": "Retry Update",
+    "网络请求异常": "Network request error",
+    "自动更新失败": "Auto-update failed"
   };
 
   const REGEX_ZH_EN = [
+    [/^下载更新包失败[：:]\s*(.+)$/, (_, m) => "Failed to download release archive: " + m],
+    [/^下载 SHA256SUMS\.txt 失败[：:]\s*(.+)$/, (_, m) => "Failed to download SHA256SUMS.txt: " + m],
+    [/^解压更新包失败[：:]\s*(.+)$/, (_, m) => "Failed to extract release archive: " + m],
     [/^公网与本机双向畅通\s*·\s*(\d+)\s*路并发$/, (_, n) => "Tunnel & Local Live · " + n + " mux"],
     [/^点击打开连接设置或切换域名模式[（(](.+)[）)]$/, (_, g) => "Open connection guide or domain mode (" + trSegment(g, false) + ")"],
     [/^公网已连通\s*\((.+)\)$/, (_, d) => "Online (" + d + ")"],

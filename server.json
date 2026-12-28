@@ -3,7 +3,7 @@
   "name": "io.github.xlhwkx/arkbridge-mcp",
   "title": "ArkBridge MCP",
   "description": "Clean-room Dual-Era (2026-07-28 + 2025-03-26) local AI execution microkernel with 22 CQRS facades, Lossless ACI, zero-knowledge vault, Desktop/Android grounding & Studio workbench.",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "websiteUrl": "https://xlhwkx.github.io/arkbridge-mcp/",
   "repository": {
     "url": "https://github.com/xlhwkx/arkbridge-mcp",
@@ -14,7 +14,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "arkbridge-mcp",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "transport": {
         "type": "stdio"
       }

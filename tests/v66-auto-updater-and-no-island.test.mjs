@@ -162,6 +162,23 @@ test("v1.3: applyGithubReleaseUpdate verifies SHA-256, preserves user data, and 
     assert.equal(fs.readFileSync(path.join(rootDir, "server.mjs"), "utf8"), "// new server v1.3.0\n");
     assert.equal(fs.readFileSync(path.join(rootDir, "config.json"), "utf8"), '{"secretPath":"/keep-me"}');
     assert.equal(fs.readFileSync(path.join(rootDir, "hub-audit.sqlite"), "utf8"), "USER_DB_DO_NOT_TOUCH");
+    // Network ECONNRESET during archive or checksum download must return structured { ok: false } and clean staging (never throw uncaught)
+    const netFailRes = await applyGithubReleaseUpdate({
+      rootDir,
+      dataDir,
+      assetUrl: "mock://arkbridge-hub-v1.3.1.zip",
+      assetName: "arkbridge-hub-v1.3.1.zip",
+      checksumUrl: "mock://SHA256SUMS.txt",
+      reloadAfter: false,
+      fetchImpl: async () => {
+        const err = new Error("fetch failed");
+        err.cause = Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+        throw err;
+      }
+    });
+    assert.equal(netFailRes.ok, false);
+    assert.match(netFailRes.error, /ECONNRESET/);
+    assert.equal(fs.readFileSync(path.join(rootDir, "server.mjs"), "utf8"), "// new server v1.3.0\n");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

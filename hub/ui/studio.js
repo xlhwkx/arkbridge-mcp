@@ -4004,10 +4004,13 @@
         </div>
       `;
     } else if (st.phase === "error") {
+      const isApplyErr = st.errorStage === "apply";
+      const canRetryApply = isApplyErr && Boolean(info.assetUrl);
+      if (isApplyErr) subText = "安全热更新未完成";
       bodyHtml = `
         <div class="upd-state-center">
           <div class="upd-state-orb is-err">${I.svg("alert", 22)}</div>
-          <div class="upd-state-title">检查更新失败，请稍后重试</div>
+          <div class="upd-state-title">${isApplyErr ? "自动更新中断，当前运行环境完好无损" : "检查更新失败，请稍后重试"}</div>
           <div class="upd-state-desc selectable">${esc(st.errorMsg || "网络请求异常")}</div>
         </div>
       `;
@@ -4015,7 +4018,9 @@
         <button type="button" class="upd-link-btn" data-upd-act="openRelease">${I.svg("github", 14)}<span>查看 GitHub 发行页</span></button>
         <div class="upd-foot-right">
           <button type="button" class="btn" data-upd-act="close">关闭</button>
-          <button type="button" class="btn primary" data-upd-act="recheck">${I.svg("refresh", 14)}<span>重新检查</span></button>
+          ${canRetryApply
+            ? `<button type="button" class="btn primary" data-upd-act="apply">${I.svg("refresh", 14)}<span>重试热更新</span></button>`
+            : `<button type="button" class="btn primary" data-upd-act="recheck">${I.svg("refresh", 14)}<span>重新检查</span></button>`}
         </div>
       `;
     } else if (st.phase === "upToDate") {
@@ -4145,6 +4150,7 @@
     if (!info?.ok) {
       updateModalState = {
         phase: "error",
+        errorStage: "check",
         info: info || { currentVersion: STATE.version || "1.0.0" },
         errorMsg: info?.error || "检查更新失败，请稍后重试"
       };
@@ -4210,6 +4216,7 @@
         updateModalBusy = false;
         updateModalState = {
           phase: "error",
+          errorStage: "apply",
           info,
           errorMsg: res?.error || "自动更新失败"
         };
@@ -4222,6 +4229,7 @@
       updateModalBusy = false;
       updateModalState = {
         phase: "error",
+        errorStage: "apply",
         info,
         errorMsg: String(err?.message || err || "自动更新失败")
       };

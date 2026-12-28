@@ -162,6 +162,7 @@ export function startAdminConsole({
   }
 
   const server = http.createServer(async (req, res) => {
+    try {
     const remote = String(req.socket?.remoteAddress || "");
     if (remote && !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(remote)) {
       return sendJson(res, 403, { error: "Loopback access only" });
@@ -265,6 +266,13 @@ export function startAdminConsole({
     }
     if (await studioHandler.handleStudioApi(req, res, url, (max) => readBodyLimited(req, max))) return;
     return sendJson(res, 404, { error: "Unknown API route" });
+    } catch (err) {
+      console.error("[arkbridge-console] Unhandled route error:", err?.message || err);
+      if (!res.headersSent) {
+        return sendJson(res, 500, { ok: false, error: String(err?.message || err) });
+      }
+      try { res.end(); } catch {}
+    }
   });
 
   const unsub = typeof subscribeLiveEvents === "function"
