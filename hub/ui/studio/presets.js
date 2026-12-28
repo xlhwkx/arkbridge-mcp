@@ -109,8 +109,12 @@
     if (diffSec < 60) return `${diffSec}秒前`;
     if (diffSec < 3600) return `${Math.floor(diffSec / 60)}分钟前`;
     const d = new Date(t);
+    const nowD = new Date();
     const p2 = (n) => (n < 10 ? `0${n}` : String(n));
-    return `${p2(d.getHours())}:${p2(d.getMinutes())}`;
+    const sameDay = d.getFullYear() === nowD.getFullYear() && d.getMonth() === nowD.getMonth() && d.getDate() === nowD.getDate();
+    return sameDay
+      ? `${p2(d.getHours())}:${p2(d.getMinutes())}`
+      : `${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
   }
 
   function computeSpeedTier(durationMs) {

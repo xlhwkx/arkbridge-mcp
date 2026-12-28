@@ -179,7 +179,7 @@ export function createStudioApiHandler({
           registry: typeof buildAgentRegistry === "function" ? buildAgentRegistry() : {}
         }),
         tunnel: diag.tunnel || { status: "local" },
-        live: getLiveSnapshot("today"),
+        live: getLiveSnapshot(url.searchParams.get("range") || "today"),
         oauth,
         pairing,
         clients: inspectClientsStatus(),

@@ -103,9 +103,11 @@ export function createLiveTelemetry({
   };
   let activeTodayKey = localDayKey();
 
+  const sessionStartedMs = Date.now();
   const liveEventListeners = new Set();
-  const MAX_RECENT_ACTIVITY = 60;
-  const MAX_SPEED_RING = 120;
+  const MAX_RECENT_ACTIVITY = 240;
+  const MAX_SPEED_RING = 160;
+  const MAX_HISTORY_RING = 240;
   const MAX_TOOL_STATS = 64;
   let totalCalls = 0;
   let errCount = 0;
@@ -388,15 +390,20 @@ export function createLiveTelemetry({
           addSampleToBreakdown("today", item.tool, item.ms, item.ok, item.ts, act);
         }
       }
-      for (const item of asc.slice(-48)) {
-        historyRing.push({ ts: item.ts, tool: item.tool, ms: item.ms, ok: item.ok });
+      for (const item of asc.slice(-MAX_HISTORY_RING)) {
+        historyRing.push({ ts: item.ts, tsMs: item.epochMs, tool: item.tool, ms: item.ms, ok: item.ok });
       }
-      for (const item of dedupedDesc.slice(0, 36)) {
+      for (const item of dedupedDesc.slice(0, MAX_RECENT_ACTIVITY)) {
         const summary = formatAuditDetailSummary(item.tool, item.detail);
+        const det = item.detail || {};
         recentActivity.push({
           callId: `hist_${item.id}`,
           ts: item.ts,
+          tsMs: item.epochMs,
           toolName: item.tool,
+          intent: sanitizeSummary(det.intent || det._intent || "", 48),
+          stepBadge: sanitizeSummary(det.stepBadge || det._step || "", 16),
+          projectName: sanitizeSummary(det.projectName || "", 40),
           argsSummary: summary,
           ok: item.ok,
           durationMs: item.ms,
@@ -794,10 +801,10 @@ export function createLiveTelemetry({
       savedTokens: savedTok,
       imageCount: imgs
     });
-    speedRing.push({ ts, tool: toolName, ms, ok: isOk, inTok, outTok, savedTok });
+    speedRing.push({ ts, tsMs: nowMs, tool: toolName, ms, ok: isOk, inTok, outTok, savedTok });
     if (speedRing.length > MAX_SPEED_RING) speedRing.shift();
-    historyRing.push({ ts, tool: toolName, ms, ok: isOk });
-    if (historyRing.length > 48) historyRing.shift();
+    historyRing.push({ ts, tsMs: nowMs, tool: toolName, ms, ok: isOk });
+    if (historyRing.length > MAX_HISTORY_RING) historyRing.shift();
 
     if (toolName) {
       let tsEntry = toolStats.get(toolName);
@@ -825,59 +832,31 @@ export function createLiveTelemetry({
 
     const safeErr = sanitizeSummary(errorSummary, 200);
     const safeRes = sanitizeSummary(resultSummary, 200);
-    const item = {
-      callId,
-      ts,
-      toolName,
-      action,
-      domain,
-      argsSummary,
-      intent: sanitizeSummary(intent, 48),
-      stepBadge: sanitizeSummary(stepBadge, 16),
-      projectName: sanitizeSummary(projectName, 40),
-      ok: isOk,
-      durationMs: ms,
-      errorSummary: safeErr,
-      resultSummary: safeRes,
-      inTokens: inTok,
-      outTokens: outTok,
-      savedTokens: savedTok
-    };
+    const item = { callId, ts, tsMs: nowMs, toolName, action, domain, argsSummary, intent: sanitizeSummary(intent, 48), stepBadge: sanitizeSummary(stepBadge, 16), projectName: sanitizeSummary(projectName, 40), ok: isOk, durationMs: ms, errorSummary: safeErr, resultSummary: safeRes, inTokens: inTok, outTokens: outTok, savedTokens: savedTok };
     recentActivity.unshift(item);
     if (recentActivity.length > MAX_RECENT_ACTIVITY) recentActivity.length = MAX_RECENT_ACTIVITY;
 
-    emitLiveEvent("call_end", {
-      ...item,
-      redactedCount,
-      speedStats: getSpeedStats(),
-      tokenStats: getTokenStats(),
-      windowStats: getWindowStats(),
-      domainStats: getDomainStats(),
-      callBreakdown: getCallBreakdown(nowMs)
-    });
+    emitLiveEvent("call_end", { ...item, redactedCount, speedStats: getSpeedStats(), tokenStats: getTokenStats(), windowStats: getWindowStats(), domainStats: getDomainStats(), callBreakdown: getCallBreakdown(nowMs) });
   }
 
-  function getLiveSnapshot() {
+  function getLiveSnapshot(range = "today") {
     const cfg = getConfig();
     const now = Date.now();
+    const cutoffMs = range === "session" ? sessionStartedMs : (range === "24h" ? now - 86_400_000 : (range === "30d" ? now - 30 * 86_400_000 : (() => { const d = new Date(now); d.setHours(0, 0, 0, 0); return d.getTime(); })()));
+    const tsOf = (x) => Number(x?.tsMs) || Date.parse(x?.ts || "") || 0;
     const inFlight = [...inFlightCalls.values()].map((c) => ({
-      callId: c.callId,
-      toolName: c.toolName,
-      argsSummary: c.argsSummary,
-      intent: c.intent || "",
-      stepBadge: c.stepBadge || "",
-      projectName: c.projectName || "",
-      startedMs: c.startedMs,
-      elapsedMs: Math.max(0, now - c.startedMs),
-      progressTail: c.progressTail || ""
+      callId: c.callId, toolName: c.toolName, argsSummary: c.argsSummary, intent: c.intent || "", stepBadge: c.stepBadge || "", projectName: c.projectName || "", startedMs: c.startedMs, elapsedMs: Math.max(0, now - c.startedMs), progressTail: c.progressTail || ""
     }));
     const allTasks = listLiveTasks(25);
     return {
       ts: new Date(now).toISOString(),
+      sessionStartedMs,
+      activeRange: range,
+      rangeCutoffMs: cutoffMs,
       uptimeSec: Math.floor(process.uptime()),
       inFlight,
-      recentActivity: recentActivity.slice(0, 50),
-      historyMs: historyRing.slice(-48),
+      recentActivity: recentActivity.filter((r) => tsOf(r) >= cutoffMs).slice(0, 160),
+      historyMs: historyRing.filter((h) => tsOf(h) >= cutoffMs).slice(-160),
       domainStats: getDomainStats(),
       callBreakdown: getCallBreakdown(now),
       tasks: allTasks,

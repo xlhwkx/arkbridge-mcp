@@ -379,7 +379,7 @@
   }
 
   async function loadBootstrap() {
-    const data = await apiReq("/api/studio/bootstrap");
+    const data = await apiReq(`/api/studio/bootstrap?range=${encodeURIComponent(metricsRange)}`);
     if (!data || !data.ok) return;
     if (data.uiHash) {
       if (loadedUiHash && loadedUiHash !== data.uiHash) {
@@ -585,7 +585,7 @@
             errorSummary: msg.errorSummary || "",
             resultSummary: msg.resultSummary || ""
           };
-          const nextRecent = [entry, ...prevRecent.filter((r) => r && r.callId !== msg.callId)].slice(0, 45);
+          const nextRecent = [entry, ...prevRecent.filter((r) => r && r.callId !== msg.callId)].slice(0, 200);
           STATE.live = {
             ...STATE.live,
             inFlight: nextInFlight,
@@ -695,8 +695,24 @@
     }
   }
 
+  function getRangeCutoffMs(range = metricsRange, nowMs = Date.now()) {
+    if (range === "session") {
+      const started = Number(STATE.live?.sessionStartedMs) || 0;
+      if (started > 0) return started;
+      return Math.max(0, nowMs - (Number(STATE.live?.uptimeSec) || 0) * 1000);
+    }
+    if (range === "24h") return nowMs - 24 * 3600 * 1000;
+    if (range === "30d") return nowMs - 30 * 24 * 3600 * 1000;
+    const d = new Date(nowMs);
+    d.setHours(0, 0, 0, 0);
+    return d.getTime();
+  }
+
   // 100% Ground-Truth Tool Invocation Telemetry
   function getInvocationMetrics() {
+    const nowMs = Date.now();
+    const cutoffMs = getRangeCutoffMs(metricsRange, nowMs);
+    const todayStartMs = getRangeCutoffMs("today", nowMs);
     const live = STATE.live || {};
     const speed = live.speedStats || {};
     const winMap = live.windowStats || null;
@@ -707,44 +723,76 @@
     const wCalls = w ? (Number(w.totalCalls) || 0) : 0;
     const bdCalls = bd ? (Number(bd.totalCalls) || 0) : 0;
     const useBd = bdCalls >= wCalls && bdCalls > 0;
-    const totalCalls = useBd ? bdCalls : (wCalls || (Number(speed.totalCalls) || 0));
-    const errCount = useBd ? (Number(bd.errCount) || 0) : (w ? (Number(w.errCount) || 0) : (Number(speed.errCount) || 0));
+    const totalCalls = metricsRange === "session"
+      ? (bdCalls > 0 ? bdCalls : (wCalls || (Number(speed.totalCalls) || 0)))
+      : (useBd ? bdCalls : wCalls);
+    const errCount = metricsRange === "session"
+      ? (bdCalls > 0 ? (Number(bd.errCount) || 0) : (w ? (Number(w.errCount) || 0) : (Number(speed.errCount) || 0)))
+      : (useBd ? (Number(bd.errCount) || 0) : (w ? (Number(w.errCount) || 0) : 0));
     const okCalls = Math.max(0, totalCalls - errCount);
     const okPct = totalCalls > 0 ? Math.max(0, Math.round((okCalls / totalCalls) * 100)) : 100;
 
-    const recentMs = Array.isArray(speed.recentMs) && speed.recentMs.length
-      ? speed.recentMs
-      : (Array.isArray(live.historyMs) ? live.historyMs : []);
+    // Merge & strictly filter per-call latency samples to the selected metricsRange window
+    const rawSampleSources = [
+      ...(Array.isArray(live.historyMs) ? live.historyMs : []),
+      ...(Array.isArray(speed.recentMs) ? speed.recentMs : [])
+    ];
+    const seenSamples = new Set();
+    const windowSamples = [];
+    for (const x of rawSampleSources) {
+      if (!x) continue;
+      const tsMs = Number(x.tsMs) || Date.parse(x.ts || "") || 0;
+      if (!tsMs || tsMs < cutoffMs) continue;
+      const msVal = Math.max(1, Math.round(Number(x.ms) || 0));
+      const toolKey = String(x.tool || "");
+      const sig = `${Math.floor(tsMs / 50)}|${toolKey}|${msVal}`;
+      if (seenSamples.has(sig)) continue;
+      seenSamples.add(sig);
+      windowSamples.push({ ts: x.ts || new Date(tsMs).toISOString(), tsMs, tool: toolKey, ms: msVal });
+    }
+    windowSamples.sort((a, b) => a.tsMs - b.tsMs);
 
-    const sessionAvgMs = recentMs.length
-      ? Math.round(recentMs.reduce((s, x) => s + (Number(x?.ms) || 0), 0) / recentMs.length)
-      : (Number(speed.p50Ms) || 0);
-    const avgMs = metricsRange === "session"
-      ? sessionAvgMs
-      : ((w && Number(w.avgMs) > 0) ? Number(w.avgMs) : sessionAvgMs);
-    const lastMs = Number(speed.lastMs) || (recentMs.length ? Number(recentMs[recentMs.length - 1]?.ms) || 0 : 0);
+    const sampleAvgMs = windowSamples.length
+      ? Math.round(windowSamples.reduce((s, x) => s + x.ms, 0) / windowSamples.length)
+      : 0;
+    const avgMs = totalCalls === 0
+      ? 0
+      : (metricsRange === "session"
+          ? (sampleAvgMs || (Number(w?.avgMs) || 0))
+          : ((w && Number(w.avgMs) > 0) ? Number(w.avgMs) : sampleAvgMs));
+    const lastMs = windowSamples.length
+      ? windowSamples[windowSamples.length - 1].ms
+      : (totalCalls > 0 ? (Number(speed.lastMs) || avgMs) : 0);
 
-    const fastPct = bd && bd.totalCalls > 0
-      ? Number(bd.fastPct) || 0
-      : (recentMs.length
-          ? Math.round((recentMs.filter((x) => (Number(x?.ms) || 0) < 200).length / recentMs.length) * 100)
-          : 100);
+    const fastPct = totalCalls === 0
+      ? 100
+      : (bd && bd.totalCalls > 0
+          ? (Number(bd.fastPct) || 0)
+          : (windowSamples.length
+              ? Math.round((windowSamples.filter((x) => x.ms < 200).length / windowSamples.length) * 100)
+              : 100));
 
-    const ultraFastCalls = bd && bd.totalCalls > 0
-      ? (Number(bd.ultraFastCalls) || 0)
-      : recentMs.filter((x) => (Number(x?.ms) || 0) < 50).length;
-    const smoothCalls = bd && bd.totalCalls > 0
-      ? (Number(bd.smoothCalls) || 0)
-      : recentMs.filter((x) => { const v = Number(x?.ms) || 0; return v >= 50 && v < 200; }).length;
-    const heavyCalls = bd && bd.totalCalls > 0
-      ? (Number(bd.heavyCalls) || 0)
-      : recentMs.filter((x) => (Number(x?.ms) || 0) >= 200).length;
+    const ultraFastCalls = totalCalls === 0
+      ? 0
+      : (bd && bd.totalCalls > 0
+          ? (Number(bd.ultraFastCalls) || 0)
+          : windowSamples.filter((x) => x.ms < 50).length);
+    const smoothCalls = totalCalls === 0
+      ? 0
+      : (bd && bd.totalCalls > 0
+          ? (Number(bd.smoothCalls) || 0)
+          : windowSamples.filter((x) => x.ms >= 50 && x.ms < 200).length);
+    const heavyCalls = totalCalls === 0
+      ? 0
+      : (bd && bd.totalCalls > 0
+          ? (Number(bd.heavyCalls) || 0)
+          : windowSamples.filter((x) => x.ms >= 200).length);
     const tierBase = Math.max(1, ultraFastCalls + smoothCalls + heavyCalls);
     const ultraPct = totalCalls > 0 ? Math.round((ultraFastCalls / tierBase) * 100) : 100;
     const smoothPct = totalCalls > 0 ? Math.round((smoothCalls / tierBase) * 100) : 0;
     const heavyPct = totalCalls > 0 ? Math.max(0, 100 - ultraPct - smoothPct) : 0;
 
-    const domains = (bd && bd.domains) ? bd.domains : (live.domainStats || {});
+    const domains = (bd && bd.domains) ? bd.domains : (totalCalls > 0 ? (live.domainStats || {}) : {});
     const tools = (bd && Array.isArray(bd.tools)) ? bd.tools : [];
 
     let topDomainId = "";
@@ -805,30 +853,82 @@
     const peakSlotCalls = callPoints.length ? Math.max(...callPoints.map((p) => p.value)) : 0;
     const activeSlots = callPoints.filter((p) => p.value > 0).length;
 
-    // Latency spectrum points: NEVER emit 0ms for empty no-call buckets!
-    const activeBuckets = (Array.isArray(w?.series) ? w.series : []).filter((b) => (Number(b?.calls) || 0) > 0 && (Number(b?.avgMs) || 0) > 0);
-    let speedPoints = [];
-    if (metricsRange === "session" || metricsRange === "today" || activeBuckets.length < 4) {
-      if (recentMs.length > 0) {
-        speedPoints = recentMs.slice(-28).map((d, idx) => ({
-          value: Math.max(1, Number(d?.ms) || 1),
-          label: formatAgo(d?.ts) || `#${idx + 1}`,
-          meta: `${friendlyToolName(d?.tool)} · ${formatAgo(d?.ts)}`
-        }));
-      }
-    }
-    if (!speedPoints.length && activeBuckets.length > 0) {
-      speedPoints = activeBuckets.map((b) => ({
+    // Range-accurate latency spectrum points: distinct granularity per statistical period!
+    const p2 = (n) => (n < 10 ? `0${n}` : String(n));
+    const fmtClockSec = (ms) => {
+      const d = new Date(ms);
+      return `${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;
+    };
+    const mapSamplesToPoints = (samples, showSec = false) =>
+      samples.map((d, idx) => ({
+        value: Math.max(1, Number(d.ms) || 1),
+        label: showSec ? fmtClockSec(d.tsMs) : (formatAgo(d.ts) || `#${idx + 1}`),
+        meta: `${friendlyToolName(d.tool)} · ${showSec ? fmtClockSec(d.tsMs) : formatAgo(d.ts)}`
+      }));
+    const mapBucketsToPoints = (buckets, unitPrefix = "") =>
+      buckets.map((b) => ({
         value: Math.max(1, Number(b.avgMs) || 1),
         label: b.label || "",
-        meta: `${b.label} · 均耗 ${C.fmtMs(b.avgMs || 0)} (${b.calls} 次)`
+        meta: `${unitPrefix}${b.label} · 均耗 ${C.fmtMs(b.avgMs || 0)} (${b.calls} 次)`
       }));
+
+    let speedPoints = [];
+    let latencySlotHint = "按响应快慢分段统计";
+    if (totalCalls > 0) {
+      if (metricsRange === "30d") {
+        const d30Buckets = (Array.isArray(w?.series) ? w.series : []).filter(
+          (b) => (Number(b?.calls) || 0) > 0 && (Number(b?.avgMs) || 0) > 0
+        );
+        latencySlotHint = "按日均耗分布";
+        speedPoints = d30Buckets.length > 0
+          ? mapBucketsToPoints(d30Buckets)
+          : mapSamplesToPoints(windowSamples.slice(-28));
+      } else if (metricsRange === "24h") {
+        const h24Buckets = (Array.isArray(w?.series) ? w.series : []).filter(
+          (b) => (Number(b?.calls) || 0) > 0 && (Number(b?.avgMs) || 0) > 0
+        );
+        if (h24Buckets.length >= 2) {
+          latencySlotHint = "近 24h 按小时均耗";
+          speedPoints = mapBucketsToPoints(h24Buckets);
+        } else {
+          latencySlotHint = "近 24h 逐次耗时";
+          speedPoints = h24Buckets.length === 1 && !windowSamples.length
+            ? mapBucketsToPoints(h24Buckets)
+            : mapSamplesToPoints(windowSamples.slice(-28));
+        }
+      } else if (metricsRange === "today") {
+        const todayBuckets = (Array.isArray(w?.series) ? w.series : []).filter(
+          (b) =>
+            (Number(b?.ts) || 0) >= todayStartMs &&
+            (Number(b?.ts) || 0) <= nowMs &&
+            (Number(b?.calls) || 0) > 0 &&
+            (Number(b?.avgMs) || 0) > 0
+        );
+        if (todayBuckets.length >= 2) {
+          latencySlotHint = "今日按小时均耗";
+          speedPoints = mapBucketsToPoints(todayBuckets);
+        } else {
+          latencySlotHint = "今日逐次耗时";
+          speedPoints = windowSamples.length > 0
+            ? mapSamplesToPoints(windowSamples.slice(-28))
+            : mapBucketsToPoints(todayBuckets);
+        }
+      } else {
+        // metricsRange === "session"
+        latencySlotHint = "本次启动逐次耗时";
+        const sessionFiveMin = sessionSeries.filter(
+          (b) => (Number(b?.calls) || 0) > 0 && (Number(b?.avgMs) || 0) > 0
+        );
+        speedPoints = windowSamples.length > 0
+          ? mapSamplesToPoints(windowSamples.slice(-28), true)
+          : mapBucketsToPoints(sessionFiveMin);
+      }
     }
 
     const sortedLatencyVals = speedPoints.map((p) => p.value).filter((v) => v > 0).sort((a, b) => a - b);
     const medianMs = sortedLatencyVals.length
       ? sortedLatencyVals[Math.floor((sortedLatencyVals.length - 1) * 0.5)]
-      : (Number(speed.p50Ms) || avgMs || 0);
+      : (totalCalls > 0 ? avgMs : 0);
 
     return {
       totalCalls,
@@ -855,7 +955,8 @@
       freqSlotHint,
       peakSlotCalls,
       activeSlots,
-      speedPoints
+      speedPoints,
+      latencySlotHint
     };
   }
 
@@ -969,7 +1070,7 @@
             <div class="chart-card">
               <div class="chart-head">
                 <div class="flex-row-center">
-                  <span>响应耗时走势</span>
+                  <span id="chartLatencyTitle">今日响应耗时走势</span>
                   <span class="chart-note num" id="chartLatencyNote">按响应快慢分段统计</span>
                 </div>
                 <div class="speed-tier-inline num" id="ovSpeedTierStrip"></div>
@@ -1015,7 +1116,7 @@
     const rangeZh = RANGE_LABELS[metricsRange] || "今日";
     const rangeShort = RANGE_SHORT[metricsRange] || "今日";
     const rawInFlight = (STATE.live?.inFlight || []).filter((f) => f && f.callId);
-    const recent = (STATE.live?.recentActivity || []).slice(0, 36);
+    const recent = (STATE.live?.recentActivity || []).slice(0, 200);
     const timelineRows = Array.isArray(STATE.nerve?.timeline) ? STATE.nerve.timeline : [];
     const completedCallIds = new Set();
     for (const r of recent) {
@@ -1025,12 +1126,15 @@
       if (t?.callId) completedCallIds.add(t.callId);
     }
     const inFlight = rawInFlight.filter((f) => !completedCallIds.has(f.callId));
-    const unifiedHistory = buildUnifiedExecutionHistory(
+    const allUnifiedHistory = buildUnifiedExecutionHistory(
       inFlight,
       recent,
       timelineRows,
-      STATE.nerve?.activeProjectRoot || ""
+      STATE.nerve?.activeProjectRoot || "",
+      200
     );
+    const rangeCutoffMs = getRangeCutoffMs(metricsRange, Date.now());
+    const unifiedHistory = allUnifiedHistory.filter((it) => (Number(it.tsMs) || 0) >= rangeCutoffMs);
     const tun = STATE.tunnel || STATE.live?.tunnel || { status: "local" };
     const disabledMods = Array.isArray(STATE.config?.disabledModules) ? STATE.config.disabledModules : [];
     const activeModuleCount = Math.max(0, ALL_GROUP_IDS.length - disabledMods.length);
@@ -1178,14 +1282,13 @@
 
     const curLang = window.ArkI18n?.getLocale ? window.ArkI18n.getLocale() : "zh-CN";
     const curTheme = Theme.getResolved();
-    const lastCallPt = m.callPoints.length ? m.callPoints[m.callPoints.length - 1] : null;
-    const lastSpdPt = m.speedPoints.length ? m.speedPoints[m.speedPoints.length - 1] : null;
     const freqHost = $("ovChartFrequency");
     const latHost = $("ovChartLatency");
+    const callSeriesDigest = m.callPoints.map((p) => `${p.label}:${p.value}`).join(",");
+    const speedSeriesDigest = m.speedPoints.map((p) => `${p.label}:${p.value}`).join(",");
     const chartsSig = [
       metricsRange, curLang, curTheme, m.totalCalls, m.peakSlotCalls, m.medianMs, m.avgMs,
-      m.callPoints.length, lastCallPt ? `${lastCallPt.label}:${lastCallPt.value}` : "",
-      m.speedPoints.length, lastSpdPt ? `${lastSpdPt.label}:${lastSpdPt.value}` : "",
+      m.latencySlotHint || "", callSeriesDigest, speedSeriesDigest,
       freqHost?.childElementCount ? 1 : 0, latHost?.childElementCount ? 1 : 0
     ].join("|");
 
@@ -1195,11 +1298,14 @@
       ? `峰值 ${m.peakSlotCalls} 次 · ${slotLabel}`
       : slotLabel;
 
+    const latTitleEl = $("chartLatencyTitle");
+    if (latTitleEl) latTitleEl.textContent = `${rangeZh}响应耗时走势`;
+    const latHint = m.latencySlotHint || "按响应快慢分段统计";
     $("chartLatencyNote").textContent = m.medianMs > 0
-      ? `中位 ${C.fmtMs(m.medianMs)} · 均值 ${C.fmtMs(m.avgMs)}`
-      : "按响应快慢分段统计";
+      ? `中位 ${C.fmtMs(m.medianMs)} · 均值 ${C.fmtMs(m.avgMs)} · ${latHint}`
+      : latHint;
     const tierEl = $("ovSpeedTierStrip");
-    const tierSig = `${curLang}|${m.ultraFastCalls}|${m.smoothCalls}|${m.heavyCalls}`;
+    const tierSig = `${metricsRange}|${curLang}|${m.ultraFastCalls}|${m.smoothCalls}|${m.heavyCalls}`;
     if (tierEl && (lastTierSig !== tierSig || !tierEl.childElementCount)) {
       lastTierSig = tierSig;
       tierEl.className = "speed-tier-inline num";
@@ -1233,7 +1339,7 @@
       });
     }
 
-    renderCockpitZones(inFlight, recent, unifiedHistory);
+    renderCockpitZones(inFlight, recent, unifiedHistory, allUnifiedHistory);
   }
 
   function formatRelativeTarget(targetFile, projectRoot) {
@@ -1677,35 +1783,42 @@
     }
   }
 
-  function renderCockpitZones(inFlightArg, recentArg, unifiedArg) {
+  function renderCockpitZones(inFlightArg, recentArg, unifiedArg, radarUnifiedArg) {
     const railEl = $("ovRailList");
     if (!railEl) return;
+    const nowMs = Date.now();
+    const cutoffMs = getRangeCutoffMs(metricsRange, nowMs);
+    const rangeShort = RANGE_SHORT[metricsRange] || "今日";
+    const rangeZh = RANGE_LABELS[metricsRange] || "今日";
     const nerve = STATE.nerve || {};
     const timeline = Array.isArray(nerve.timeline) ? nerve.timeline : [];
     const recent = Array.isArray(recentArg)
       ? recentArg
-      : (STATE.live?.recentActivity || []).slice(0, 150);
+      : (STATE.live?.recentActivity || []).slice(0, 200);
     const rawInFlight = Array.isArray(inFlightArg)
       ? inFlightArg
       : (STATE.live?.inFlight || []).filter((f) => f && f.callId);
-    const radarUnified = Array.isArray(unifiedArg)
+    const radarUnified = Array.isArray(radarUnifiedArg)
+      ? radarUnifiedArg
+      : buildUnifiedExecutionHistory(rawInFlight, recent, timeline, nerve.activeProjectRoot || "", 200);
+    const filteredForRange = Array.isArray(unifiedArg)
       ? unifiedArg
-      : buildUnifiedExecutionHistory(rawInFlight, recent, timeline, nerve.activeProjectRoot || "", 150);
-    const unified = radarUnified.slice(0, 36);
+      : radarUnified.filter((it) => (Number(it.tsMs) || 0) >= cutoffMs);
+    const unified = filteredForRange.slice(0, 100);
     const inFlight = rawInFlight;
     const activeWave = getActiveSwarmWaveView();
 
     renderSessionRadar(inFlight, radarUnified, activeWave);
 
-    // Unified Newest-First Human-Language Execution Stream (Zero Disappearance, Guaranteed Top Placement)
+    // Range-Filtered Newest-First Human-Language Execution Stream
     const statusEl = $("ovRailStatus");
-    const totalShown = unified.length;
+    const totalMatching = filteredForRange.length;
     if (statusEl) {
       statusEl.textContent = inFlight.length > 0
         ? `正在执行 ${inFlight.length} 项`
         : (activeWave
             ? `${activeWave.workerCount || 1} 路子智能体协同中`
-            : (totalShown > 0 ? `最近 ${totalShown} 步记录` : "等待调用"));
+            : (totalMatching > 0 ? `${rangeShort} ${totalMatching} 条记录` : `${rangeShort}暂无记录`));
     }
 
     const renderDetailBoxHtml = (detailText, logKey, titleTip) => {
@@ -1786,7 +1899,7 @@
     }).join("");
 
     let historyHtml = "";
-    const topSlice = unified.slice(0, 32);
+    const topSlice = unified.slice(0, 100);
     if (topSlice.length > 0) {
       historyHtml = topSlice.map((item, idx) => {
         const ok = item.ok !== false;
@@ -1827,10 +1940,11 @@
         </div>`;
       }).join("");
     } else if (!inFlight.length && !activeWave) {
-      historyHtml = `<div class="empty-hint">智能体开始调用后，将在此实时展示每一步执行意图、目标文件与耗时</div>`;
+      historyHtml = `<div class="empty-hint">${esc(rangeZh)}暂无工具执行记录</div>`;
     }
 
     const nextRailSig = JSON.stringify({
+      r: metricsRange,
       w: activeWave ? [activeWave.waveId, activeWave.workerCount, activeWave.title] : null,
       f: inFlight.map((f) => [f.callId, f.toolName, f.intent, f.stepBadge, f.progressTail, f.argsSummary]),
       h: topSlice.map((it) => [it.callId, it.tsMs, it.toolName, it.title, it.stepBadge, it.durationMs, it.ok, it.argsSummary, it.resultSummary, it.errorSummary, it.targetFile]),
@@ -3193,10 +3307,15 @@
 
     const rangeBtn = t.closest("[data-range]");
     if (rangeBtn) {
-      metricsRange = rangeBtn.getAttribute("data-range");
-      try { localStorage.setItem("arkbridge_metrics_range", metricsRange); } catch {}
-      await syncLiveSnapshot();
-      renderOverview();
+      const nextR = rangeBtn.getAttribute("data-range");
+      if (nextR && nextR !== metricsRange) {
+        metricsRange = nextR;
+        try { localStorage.setItem("arkbridge_metrics_range", metricsRange); } catch {}
+        const railEl = $("ovRailList");
+        if (railEl) railEl.scrollTop = 0;
+        renderOverview();
+        await syncLiveSnapshot();
+      }
       return;
     }
 
