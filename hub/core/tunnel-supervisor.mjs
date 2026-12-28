@@ -87,6 +87,8 @@ export function createTunnelSupervisor({
   getConfig = () => ({}),
   argv = process.argv,
   onStatusChange = null,
+  onHeartbeat = null,
+  heartbeatThrottleMs = 25_000,
   onLog = null,
   edgeKeepaliveMs = DEFAULT_EDGE_KEEPALIVE_MS,
   enableEdgeKeepaliveInTest = false
@@ -128,6 +130,7 @@ export function createTunnelSupervisor({
   let consecutiveZeroReady = 0;
   let consecutiveEdge5xx = 0;
   let edgePingInFlight = false;
+  let lastHeartbeatAt = 0;
 
   const log = (level, msg) => {
     const line = `[tunnel] ${msg}`;
@@ -150,9 +153,20 @@ export function createTunnelSupervisor({
       next.publicDomain !== state.publicDomain ||
       next.adoptedExternal !== state.adoptedExternal ||
       next.edgeHealthy !== state.edgeHealthy;
+    const heartbeatAdvanced =
+      next.lastCheckedAt !== state.lastCheckedAt ||
+      next.lastEdgePingAt !== state.lastEdgePingAt;
     state = next;
     if (changed && typeof onStatusChange === "function") {
+      lastHeartbeatAt = Date.now();
       try { onStatusChange(getStatus()); } catch {}
+    } else if (
+      heartbeatAdvanced &&
+      typeof onHeartbeat === "function" &&
+      Date.now() - lastHeartbeatAt >= Math.max(0, Number(heartbeatThrottleMs) || 0)
+    ) {
+      lastHeartbeatAt = Date.now();
+      try { onHeartbeat(getStatus()); } catch {}
     }
   }
 

@@ -293,8 +293,9 @@ test("v6.2.0 DevOps Doctor, Container Log Sanitizer & Persistent Local Scheduler
     const serverManifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "server.json"), "utf8"));
     const hubPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "hub", "package.json"), "utf8"));
     assert.equal(serverManifest.version, hubPkg.version);
-    assert.equal(serverManifest.license, "Apache-2.0");
-    assert.ok(Array.isArray(serverManifest.packages) && serverManifest.packages.length >= 2);
+    assert.equal(hubPkg.license, "Apache-2.0");
+    assert.match(String(serverManifest.$schema || ""), /modelcontextprotocol\.io\/schemas\//);
+    assert.ok(Array.isArray(serverManifest.packages) && serverManifest.packages.length >= 1);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

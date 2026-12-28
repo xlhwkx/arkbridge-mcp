@@ -74,20 +74,21 @@ export function parseAdbDevicesOutput(rawText) {
   return devices;
 }
 
-async function checkRootCapability(serial) {
+async function checkRootCapability(serial, adbRun = runAdbRaw) {
+  const useCache = adbRun === runAdbRaw;
   const now = Date.now();
-  const cached = ROOT_CACHE.get(serial);
+  const cached = useCache ? ROOT_CACHE.get(serial) : null;
   if (cached && now - cached.checkedAt < ROOT_TTL_MS) {
     return cached.rootAvailable;
   }
   let rootAvailable = false;
   try {
-    const { stdout } = await runAdbRaw(["-s", serial, "shell", "su -c id"], { timeoutMs: 3500 });
+    const { stdout } = await adbRun(["-s", serial, "shell", "su -c id"], { timeoutMs: 3500 });
     rootAvailable = /uid=0\(root\)/i.test(stdout);
   } catch {
     rootAvailable = false;
   }
-  ROOT_CACHE.set(serial, { rootAvailable, checkedAt: now });
+  if (useCache) ROOT_CACHE.set(serial, { rootAvailable, checkedAt: now });
   return rootAvailable;
 }
 
@@ -123,9 +124,9 @@ export async function listAndroidDevices({ probeDetails = true } = {}) {
   };
 }
 
-export async function resolveTargetSerial(explicitSerial = "") {
+export async function resolveTargetSerial(explicitSerial = "", adbRun = runAdbRaw) {
   const clean = String(explicitSerial || "").trim();
-  const { stdout } = await runAdbRaw(["devices", "-l"], { timeoutMs: 5000 });
+  const { stdout } = await adbRun(["devices", "-l"], { timeoutMs: 5000 });
   const online = parseAdbDevicesOutput(stdout).filter((d) => d.online);
   if (online.length === 0) {
     throw new Error("No online Android device found via ADB. Check USB cable or run `adb connect <ip>:<port>`.");
@@ -346,9 +347,9 @@ export function parseAndroidDumpsysViewHierarchy(dumpsysText, {
   };
 }
 
-export async function getTopAndroidActivity(serial) {
+export async function getTopAndroidActivity(serial, adbRun = runAdbRaw) {
   try {
-    const { stdout } = await runAdbRaw(["-s", serial, "shell", "dumpsys activity activities"], { timeoutMs: 4500 });
+    const { stdout } = await adbRun(["-s", serial, "shell", "dumpsys activity activities"], { timeoutMs: 4500 });
     const lines = stdout.split(/\r?\n/);
     for (const ln of lines) {
       if (/topResumedActivity|mResumedActivity|ResumedActivity/i.test(ln)) {
@@ -367,42 +368,55 @@ export async function captureAndroidUiSnapshot({
   serial = "",
   interactiveOnly = false,
   maxNodes = 140,
-  filterQuery = ""
+  filterQuery = "",
+  _adbRunner = runAdbRaw
 } = {}) {
+  const adbRun = typeof _adbRunner === "function" ? _adbRunner : runAdbRaw;
   const started = performance.now();
-  const targetSerial = await resolveTargetSerial(serial);
-  const top = await getTopAndroidActivity(targetSerial);
+  const targetSerial = await resolveTargetSerial(serial, adbRun);
+  const top = await getTopAndroidActivity(targetSerial, adbRun);
 
   let xml = "";
   let dumpMode = "uiautomator-compressed";
+  let uiautomatorErr = null;
   try {
-    await runAdbRaw(["-s", targetSerial, "shell", "uiautomator dump --compressed /sdcard/ark_uidump.xml"], { timeoutMs: 7000 });
-    const readOut = await runAdbRaw(["-s", targetSerial, "exec-out", "cat /sdcard/ark_uidump.xml"], { timeoutMs: 5000 });
+    await adbRun(["-s", targetSerial, "shell", "uiautomator dump --compressed /sdcard/ark_uidump.xml"], { timeoutMs: 4500 });
+    const readOut = await adbRun(["-s", targetSerial, "exec-out", "cat /sdcard/ark_uidump.xml"], { timeoutMs: 4000 });
     xml = readOut.stdout;
   } catch (err) {
-    // Fallback to standard dump or Root su dump when animations delay idle state
-    const hasRoot = await checkRootCapability(targetSerial);
-    if (hasRoot) {
-      dumpMode = "root-uiautomator";
-      await runAdbRaw(["-s", targetSerial, "shell", "su -c 'uiautomator dump /sdcard/ark_uidump.xml'"], { timeoutMs: 8000 });
-      const readOut = await runAdbRaw(["-s", targetSerial, "exec-out", "cat /sdcard/ark_uidump.xml"], { timeoutMs: 5000 });
-      xml = readOut.stdout;
-    } else {
-      throw new Error(`UI hierarchy dump failed on ${targetSerial}: ${err.message}`);
+    uiautomatorErr = err;
+    const errMsg = String(err?.message || err || "");
+    // Skip root uiautomator retry when UiAutomationService is already held by an active AccessibilityService,
+    // or catch root failure gracefully so dumpsys activity View Hierarchy coexistence can still succeed below.
+    if (!/already registered/i.test(errMsg)) {
+      const hasRoot = await checkRootCapability(targetSerial, adbRun);
+      if (hasRoot) {
+        try {
+          dumpMode = "root-uiautomator";
+          await adbRun(["-s", targetSerial, "shell", "su -c 'uiautomator dump --compressed /sdcard/ark_uidump.xml'"], { timeoutMs: 4500 });
+          const readOut = await adbRun(["-s", targetSerial, "exec-out", "cat /sdcard/ark_uidump.xml"], { timeoutMs: 4000 });
+          xml = readOut.stdout;
+          uiautomatorErr = null;
+        } catch (rootErr) {
+          uiautomatorErr = rootErr;
+        }
+      }
     }
   }
 
-  let parsed = parseAndroidUiAutomatorXml(xml, { interactiveOnly, maxNodes, filterQuery });
+  let parsed = xml
+    ? parseAndroidUiAutomatorXml(xml, { interactiveOnly, maxNodes, filterQuery })
+    : { totalNodes: 0, interactiveNodes: 0, returnedNodes: 0, truncated: false, nodes: [] };
   let coexistenceFallback = false;
 
   // When an on-device AccessibilityService (e.g. AgentAccessibilityService) holds UiAutomation,
-  // uiautomator dump yields a 1-node 0x0 stub. Fall back to package-scoped dumpsys activity View Hierarchy
-  // which reads directly from ActivityThread with zero conflict or interruption to the running agent.
+  // uiautomator dump either throws or yields a 1-node 0x0 stub. Fall back to package-scoped dumpsys activity
+  // View Hierarchy which reads directly from ActivityThread with zero conflict or interruption to the running agent.
   if (parsed.returnedNodes === 0 && top.packageName && /^[a-zA-Z0-9_.]+$/.test(top.packageName)) {
     try {
-      const { stdout: vhOut } = await runAdbRaw(
+      const { stdout: vhOut } = await adbRun(
         ["-s", targetSerial, "shell", `dumpsys activity ${top.packageName}`],
-        { timeoutMs: 8000 }
+        { timeoutMs: 6500 }
       );
       const vhParsed = parseAndroidDumpsysViewHierarchy(vhOut, { interactiveOnly, maxNodes, filterQuery });
       if (vhParsed.returnedNodes > 0) {
@@ -411,6 +425,12 @@ export async function captureAndroidUiSnapshot({
         coexistenceFallback = true;
       }
     } catch {}
+  }
+
+  if (parsed.returnedNodes === 0 && uiautomatorErr && !xml) {
+    throw new Error(
+      `UI hierarchy dump failed on ${targetSerial}: ${uiautomatorErr.message}. If an AccessibilityService or game canvas is active, try android_observe(action='ui_ground').`
+    );
   }
 
   return {

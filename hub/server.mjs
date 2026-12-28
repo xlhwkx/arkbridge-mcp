@@ -1171,9 +1171,24 @@ export async function startArkBridgeServer(options = {}) {
     inlineTunnelSupervisor.start();
   }
 
+  let startupPruneTimer = null;
+  let periodicPruneTimer = null;
+  if (process.env.NODE_ENV !== "test") {
+    startupPruneTimer = setTimeout(() => {
+      try { baseToolCtx.pruneHubStorage(); } catch {}
+    }, 12_000);
+    startupPruneTimer.unref?.();
+    periodicPruneTimer = setInterval(() => {
+      try { baseToolCtx.pruneHubStorage(); } catch {}
+    }, 6 * 3600 * 1000);
+    periodicPruneTimer.unref?.();
+  }
+
   console.log(`[ArkBridge MCP v${HUB_VERSION}] Listening on 127.0.0.1:${boundPort} (Dual-Era MCP 2026-07-28 + 2025-03-26)${adminHandle ? ` | Studio :${adminHandle.port}` : ""}`);
 
   const shutdown = async () => {
+    if (startupPruneTimer) { clearTimeout(startupPruneTimer); startupPruneTimer = null; }
+    if (periodicPruneTimer) { clearInterval(periodicPruneTimer); periodicPruneTimer = null; }
     try { inlineTunnelSupervisor?.stop?.({ preserveNamedTunnel: true }); } catch {}
     try { adminHandle?.server?.closeAllConnections?.(); } catch {}
     try { adminHandle?.close?.(); } catch {}
@@ -1214,17 +1229,48 @@ const IS_DIRECT_CLI = Boolean(
 if (IS_DIRECT_CLI) {
   startArkBridgeServer().then((runtime) => {
     if (typeof process.send === "function" && runtime?.mode === "http") {
+      let ipcTunnelStatus = null;
+      let lastIpcTunnelAt = 0;
       process.on("message", (msg) => {
         if (!msg || typeof msg !== "object") return;
         if (msg.type === "arkbridge:tunnel-status" && msg.status) {
-          runtime.setTunnelStatusGetter?.(() => msg.status);
-          runtime.emitTunnelUpdate?.();
+          ipcTunnelStatus = msg.status;
+          lastIpcTunnelAt = Date.now();
+          runtime.setTunnelStatusGetter?.(() => ipcTunnelStatus);
+          if (!msg.silent) runtime.emitTunnelUpdate?.();
         } else if (msg.type === "arkbridge:close-sse") {
           try { runtime.adminHandle?.closeSseClients?.(); } catch {}
         } else if (msg.type === "arkbridge:drain-shutdown") {
+          clearInterval(fallbackHeartbeatTimer);
           runtime.shutdown().finally(() => process.exit(0));
         }
       });
+      const fallbackHeartbeatTimer = setInterval(() => {
+        if (!ipcTunnelStatus || ipcTunnelStatus.mode === "none" || ipcTunnelStatus.mode === "local") return;
+        if (Date.now() - lastIpcTunnelAt < 35_000) return;
+        const req = http.get({ host: "127.0.0.1", port: 7844, path: "/ready", timeout: 1200 }, (res) => {
+          let raw = "";
+          res.setEncoding("utf8");
+          res.on("data", (c) => { if (raw.length < 4096) raw += c; });
+          res.on("end", () => {
+            try {
+              const parsed = JSON.parse(raw);
+              const conns = typeof parsed?.readyConnections === "number" ? parsed.readyConnections : (res.statusCode === 200 ? 1 : 0);
+              if (ipcTunnelStatus && conns > 0) {
+                ipcTunnelStatus = {
+                  ...ipcTunnelStatus,
+                  status: "online",
+                  readyConnections: conns,
+                  lastCheckedAt: new Date().toISOString()
+                };
+              }
+            } catch {}
+          });
+        });
+        req.on("error", () => {});
+        req.on("timeout", () => { try { req.destroy(); } catch {} });
+      }, 30_000);
+      fallbackHeartbeatTimer.unref?.();
       process.send({
         type: "arkbridge:worker-ready",
         pid: process.pid,

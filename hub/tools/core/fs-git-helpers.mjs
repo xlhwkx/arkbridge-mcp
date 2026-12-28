@@ -276,3 +276,35 @@ export function truncateTextCap(str, cap) {
   if (s.length <= cap) return s;
   return `${s.slice(0, cap)}\n...[truncated at ${cap} chars]`;
 }
+
+export const HEAVY_BUILD_SHELL_RE = /\b(?:cargo\s+(?:build|test|check|clippy|bench|install)|tauri\s+build|dotnet\s+(?:build|publish|test|restore)|msbuild\b|(?:npm|pnpm|yarn|bun)\s+(?:install|ci|run\s+build|build|test)|go\s+(?:build|test)|gradle(?:w)?\b|mvn\b|flutter\s+build|cmake\s+--build|docker\s+(?:build|compose)|pip\s+install|uv\s+(?:sync|pip\s+install)|composer\s+install|pytest\b|playwright\s+test)/i;
+
+export function resolveSyncExecBudget({ requestPrincipal, timeoutSec, isHeavyCommand = false }) {
+  const principal = typeof requestPrincipal === "function" ? String(requestPrincipal() || "local") : "local";
+  const isRemoteClient = principal !== "local" && !principal.startsWith("local:");
+  const requestedMs = timeoutSec * 1000;
+  // Bypass single-worker warm shell/python pools on long timeouts or heavy compiler/package builds
+  // so runManagedSyncProcess can losslessly auto-promote >50s jobs before remote ~60s MCP RPC cutoffs.
+  const bypassWarmWorker = timeoutSec > 45 || isHeavyCommand;
+  const syncTimeoutMs = (isRemoteClient && (timeoutSec > 50 || (isHeavyCommand && timeoutSec >= 50)))
+    ? Math.min(requestedMs, 50_000)
+    : requestedMs;
+  return {
+    isRemoteClient,
+    bypassWarmWorker,
+    syncTimeoutMs,
+    promoteOnTimeout: timeoutSec >= 15,
+    backgroundTtlMs: Math.max(300_000, requestedMs)
+  };
+}
+
+export function formatManagedExecReply({ runtime = "", res, outText, errText }) {
+  const prefix = runtime ? `Runtime: ${runtime}\n` : "";
+  const header = res?.promotedToBackground
+    ? `${prefix}Status: backgrounded_on_timeout (taskId=${res.taskId})`
+    : `${prefix}ExitCode: ${res.exitCode}`;
+  return {
+    content: [{ type: "text", text: `${header}\n--- STDOUT ---\n${outText}\n--- STDERR ---\n${errText}` }],
+    isError: res.isError
+  };
+}

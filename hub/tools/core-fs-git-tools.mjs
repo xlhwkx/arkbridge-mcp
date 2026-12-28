@@ -11,7 +11,7 @@ import { tryResolveSafeReadOnlyDiagnosticPath } from "../lib/aci-enhancer.mjs";
 import { getOrBuildDirectorySidecar, buildLargeFileOutlineHint } from "../lib/dir-sidecar.mjs";
 import { formatLinesWithHashline } from "../lib/hashline.mjs";
 
-import { normalizeProxyUrl, parseWindowsSystemProxyOutput, resolveGitNetworkProxyEnv, readTailLinesSafe, readFileLineRangeSafe, buildFallbackCompactDiff, truncateTextCap } from "./core/fs-git-helpers.mjs";
+import { normalizeProxyUrl, parseWindowsSystemProxyOutput, resolveGitNetworkProxyEnv, readTailLinesSafe, readFileLineRangeSafe, buildFallbackCompactDiff, truncateTextCap, HEAVY_BUILD_SHELL_RE, resolveSyncExecBudget, formatManagedExecReply } from "./core/fs-git-helpers.mjs";
 import { LIST_DIR_SCHEMA, READ_FILE_SCHEMA, WRITE_FILE_SCHEMA, RUN_SHELL_SCHEMA, RUN_SCRIPT_SCHEMA, EDIT_FILE_SCHEMA, FIND_FILES_SCHEMA, GREP_SEARCH_SCHEMA, GIT_INSPECT_SCHEMA, CODE_OUTLINE_SCHEMA, BATCH_READ_SCHEMA, BATCH_EDIT_SCHEMA, GIT_ACTION_SCHEMA, PROJECT_DIAGNOSTICS_SCHEMA, BATCH_OUTLINE_SCHEMA, BATCH_SEARCH_SCHEMA, RUN_CHECKS_SCHEMA, PROJECT_BOOTSTRAP_SCHEMA } from "./core/schemas.mjs";
 import { registerCoreGitAndBatchTools } from "./core/git-exec-tools.mjs";
 export { parseWindowsSystemProxyOutput, readTailLinesSafe, readFileLineRangeSafe };
@@ -264,12 +264,13 @@ export function registerCoreFsGitTools(server, ctx) {
       audit("run_shell", { cwd: resolvedCwd, asyncMode, command: command.slice(0, 300) });
       const maxOutputChars = Number(config.maxOutputChars) > 0 ? Number(config.maxOutputChars) : 32000;
       const compactMode = compact === undefined ? "auto" : compact;
+      const budget = resolveSyncExecBudget({ requestPrincipal, timeoutSec, isHeavyCommand: HEAVY_BUILD_SHELL_RE.test(command) });
 
-      if (IS_WIN && !asyncMode && typeof runWarmShell === "function") {
+      if (IS_WIN && !asyncMode && !budget.bypassWarmWorker && typeof runWarmShell === "function") {
         const warmRes = await runWarmShell({
           command,
           cwd: resolvedCwd,
-          timeoutMs: timeoutSec * 1000,
+          timeoutMs: budget.syncTimeoutMs,
           maxOutputChars,
           signal: extra?.signal,
           onProgressTail: typeof recordCallProgress === "function" ? recordCallProgress : null
@@ -309,10 +310,11 @@ export function registerCoreFsGitTools(server, ctx) {
           exe: inv.exe,
           args: inv.args,
           cwd: resolvedCwd,
-          timeoutMs: timeoutSec * 1000,
+          timeoutMs: budget.syncTimeoutMs,
           maxOutputChars,
           signal: extra?.signal,
-          promoteOnTimeout: timeoutSec >= 15,
+          promoteOnTimeout: budget.promoteOnTimeout,
+          backgroundTtlMs: budget.backgroundTtlMs,
           backgroundLabel: command.slice(0, 100),
           onBackgroundFinish: () => inv.cleanup()
         });
@@ -320,15 +322,7 @@ export function registerCoreFsGitTools(server, ctx) {
         const isErr = res.exitCode !== 0;
         const outText = compactCommandOutput(res.stdout, { mode: compactMode, command, isError: isErr }).text;
         const errText = compactCommandOutput(res.stderr, { mode: compactMode, command, isError: isErr }).text;
-        return {
-          content: [{
-            type: "text",
-            text: promoted
-              ? `Status: backgrounded_on_timeout (taskId=${res.taskId})\n--- STDOUT ---\n${outText}\n--- STDERR ---\n${errText}`
-              : `ExitCode: ${res.exitCode}\n--- STDOUT ---\n${outText}\n--- STDERR ---\n${errText}`
-          }],
-          isError: res.isError
-        };
+        return formatManagedExecReply({ res, outText, errText });
       } finally {
         if (!promoted) inv.cleanup();
       }
@@ -345,13 +339,14 @@ export function registerCoreFsGitTools(server, ctx) {
       audit("run_script", { runtime, cwd: resolvedCwd, esm, asyncMode, argCount: args.length, codeLen: code.length });
       const maxOutputChars = Number(config.maxOutputChars) > 0 ? Number(config.maxOutputChars) : 32000;
       const compactMode = compact === undefined ? "auto" : compact;
+      const budget = resolveSyncExecBudget({ requestPrincipal, timeoutSec, isHeavyCommand: false });
 
-      if (runtime === "python" && !asyncMode && typeof runWarmPython === "function") {
+      if (runtime === "python" && !asyncMode && !budget.bypassWarmWorker && typeof runWarmPython === "function") {
         const warmRes = await runWarmPython({
           code,
           args,
           cwd: resolvedCwd,
-          timeoutMs: timeoutSec * 1000,
+          timeoutMs: budget.syncTimeoutMs,
           maxOutputChars,
           signal: extra?.signal,
           onProgressTail: typeof recordCallProgress === "function" ? recordCallProgress : null
@@ -410,27 +405,28 @@ export function registerCoreFsGitTools(server, ctx) {
         };
       }
 
+      let promoted = false;
       try {
+        const firstLine = code.trim().split(/\r?\n/)[0]?.slice(0, 80) || "";
         const res = await runManagedSyncProcess({
           exe: rawExe,
           args: rawArgs,
           cwd: resolvedCwd,
           env: { ...process.env, ...extraEnv },
-          timeoutMs: timeoutSec * 1000,
+          timeoutMs: budget.syncTimeoutMs,
           maxOutputChars,
-          signal: extra?.signal
+          signal: extra?.signal,
+          promoteOnTimeout: budget.promoteOnTimeout,
+          backgroundTtlMs: budget.backgroundTtlMs,
+          backgroundLabel: `[${runtime}${runtime === "node" && esm ? ":esm" : ""}] ${firstLine}`,
+          onBackgroundFinish: () => tmp.cleanup()
         });
+        promoted = Boolean(res?.promotedToBackground);
         const outText = compactCommandOutput(res.stdout, { mode: compactMode }).text;
         const errText = compactCommandOutput(res.stderr, { mode: compactMode }).text;
-        return {
-          content: [{
-            type: "text",
-            text: `Runtime: ${runtime}\nExitCode: ${res.exitCode}\n--- STDOUT ---\n${outText}\n--- STDERR ---\n${errText}`
-          }],
-          isError: res.isError
-        };
+        return formatManagedExecReply({ runtime, res, outText, errText });
       } finally {
-        tmp.cleanup();
+        if (!promoted) tmp.cleanup();
       }
     }
   );

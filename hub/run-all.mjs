@@ -203,6 +203,11 @@ export async function startArkBridgeAll(options = {}) {
       try {
         activeWorker?.child?.send?.({ type: "arkbridge:tunnel-status", status });
       } catch {}
+    },
+    onHeartbeat: (status) => {
+      try {
+        activeWorker?.child?.send?.({ type: "arkbridge:tunnel-status", status, silent: true });
+      } catch {}
     }
   });
 

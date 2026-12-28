@@ -322,12 +322,33 @@ export function createCheckpointStore({ dataDir, checkpointsDir } = {}) {
   };
 }
 
-export function pruneHubStorage({ tasksDir, trashDir, spillDir, tmpCapturesDir, maxAgeMs = 7 * 86400 * 1000 } = {}) {
+export function pruneHubStorage({
+  dataDir,
+  tasksDir,
+  trashDir,
+  spillDir,
+  tmpCapturesDir,
+  editBackupsDir,
+  checkpointsDir,
+  maxAgeMs = 7 * 86400 * 1000,
+  editBackupMaxAgeMs = 3 * 86400 * 1000,
+  editBackupMaxCount = 300,
+  checkpointMaxCount = 150
+} = {}) {
   const now = Date.now();
   let removed = 0;
+  const details = { tmpCaptures: 0, spill: 0, trash: 0, tasks: 0, checkpoints: 0, editBackups: 0 };
+
+  const resolvedTasksDir = tasksDir || (dataDir ? path.join(dataDir, "tasks") : undefined);
+  const resolvedTrashDir = trashDir || (dataDir ? path.join(dataDir, "trash") : undefined);
+  const resolvedSpillDir = spillDir || (dataDir ? path.join(dataDir, "tmp_spill") : undefined);
+  const resolvedTmpCapturesDir = tmpCapturesDir || (dataDir ? path.join(dataDir, "tmp_captures") : undefined);
+  const resolvedEditBackupsDir = editBackupsDir || (dataDir ? path.join(dataDir, "edit_backups") : undefined);
+  const resolvedCheckpointsDir = checkpointsDir || (dataDir ? path.join(dataDir, "checkpoints") : undefined);
 
   const pruneFlatFiles = (targetDir, ageLimitMs, skipDirs = true) => {
-    if (!targetDir || !fs.existsSync(targetDir)) return;
+    if (!targetDir || !fs.existsSync(targetDir)) return 0;
+    let count = 0;
     for (const ent of fs.readdirSync(targetDir, { withFileTypes: true })) {
       if (skipDirs && ent.isDirectory()) continue;
       const full = path.join(targetDir, ent.name);
@@ -336,14 +357,71 @@ export function pruneHubStorage({ tasksDir, trashDir, spillDir, tmpCapturesDir, 
         if (now - st.mtimeMs > ageLimitMs) {
           fs.rmSync(full, { recursive: true, force: true });
           removed += 1;
+          count += 1;
         }
       } catch {}
     }
+    return count;
   };
 
-  pruneFlatFiles(tmpCapturesDir, 24 * 3600 * 1000, true);
-  pruneFlatFiles(spillDir, 24 * 3600 * 1000, false);
-  pruneFlatFiles(trashDir, maxAgeMs, false);
-  pruneFlatFiles(tasksDir, maxAgeMs, false);
-  return { ok: true, removed };
+  const protectedBackups = new Set();
+  if (resolvedCheckpointsDir && fs.existsSync(resolvedCheckpointsDir)) {
+    const cpFiles = [];
+    for (const ent of fs.readdirSync(resolvedCheckpointsDir, { withFileTypes: true })) {
+      if (!ent.isFile() || !ent.name.endsWith(".json")) continue;
+      const full = path.join(resolvedCheckpointsDir, ent.name);
+      try {
+        const st = fs.statSync(full);
+        cpFiles.push({ full, mtimeMs: st.mtimeMs });
+      } catch {}
+    }
+    cpFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    const cpCap = Math.max(10, Number(checkpointMaxCount) || 150);
+    cpFiles.forEach((item, idx) => {
+      if (idx >= cpCap || now - item.mtimeMs > maxAgeMs) {
+        try {
+          fs.rmSync(item.full, { force: true });
+          removed += 1;
+          details.checkpoints += 1;
+        } catch {}
+        return;
+      }
+      try {
+        const parsed = JSON.parse(fs.readFileSync(item.full, "utf8"));
+        for (const f of parsed?.files || []) {
+          if (f?.backupPath) protectedBackups.add(path.resolve(f.backupPath));
+        }
+      } catch {}
+    });
+  }
+
+  if (resolvedEditBackupsDir && fs.existsSync(resolvedEditBackupsDir)) {
+    const bakFiles = [];
+    for (const ent of fs.readdirSync(resolvedEditBackupsDir, { withFileTypes: true })) {
+      if (!ent.isFile()) continue;
+      const full = path.resolve(resolvedEditBackupsDir, ent.name);
+      try {
+        const st = fs.statSync(full);
+        bakFiles.push({ full, mtimeMs: st.mtimeMs });
+      } catch {}
+    }
+    bakFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    const bakCap = Math.max(20, Number(editBackupMaxCount) || 300);
+    bakFiles.forEach((item, idx) => {
+      if (protectedBackups.has(item.full)) return;
+      if (idx >= bakCap || now - item.mtimeMs > editBackupMaxAgeMs) {
+        try {
+          fs.rmSync(item.full, { force: true });
+          removed += 1;
+          details.editBackups += 1;
+        } catch {}
+      }
+    });
+  }
+
+  details.tmpCaptures = pruneFlatFiles(resolvedTmpCapturesDir, 24 * 3600 * 1000, true);
+  details.spill = pruneFlatFiles(resolvedSpillDir, 24 * 3600 * 1000, false);
+  details.trash = pruneFlatFiles(resolvedTrashDir, maxAgeMs, false);
+  details.tasks = pruneFlatFiles(resolvedTasksDir, maxAgeMs, false);
+  return { ok: true, removed, details };
 }

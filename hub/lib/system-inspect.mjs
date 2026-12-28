@@ -93,17 +93,30 @@ export async function systemInspectSafe({
   const cap = Math.min(Math.max(Number(limit) || 40, 1), 250);
   const needle = String(query || "").trim().toLowerCase();
 
-  async function runPowershellFast(psCommand) {
+  async function runPowershellJsonFast(psCommand) {
     if (typeof runWarmShell === "function") {
       try {
-        const warmRes = await runWarmShell({ command: psCommand, timeoutMs: 12000 });
-        if (warmRes && warmRes.exitCode === 0 && String(warmRes.stdout || "").trim()) {
-          return String(warmRes.stdout);
+        const warmRes = await runWarmShell({
+          command: psCommand,
+          timeoutMs: 12000,
+          maxOutputChars: 2 * 1024 * 1024
+        });
+        const rawWarm = String(warmRes?.stdout || "").trim();
+        if (warmRes && warmRes.exitCode === 0 && rawWarm && !rawWarm.includes("chars omitted from middle")) {
+          return JSON.parse(rawWarm);
         }
       } catch {}
     }
     const { stdout } = await execPowershellAsync(psCommand);
-    return stdout;
+    const trimmed = String(stdout || "").replace(/^\uFEFF/, "").trim();
+    if (!trimmed) return [];
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      // Strip raw unescaped C0 control chars (except structural whitespace outside strings) if any process/task emitted them
+      const cleaned = trimmed.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "");
+      return JSON.parse(cleaned);
+    }
   }
 
   if (cat === "machine_overview") {
@@ -186,10 +199,9 @@ export async function systemInspectSafe({
 
   if (cat === "disk_space") {
     if (process.platform === "win32") {
-      const stdout = await runPowershellFast(
+      const raw = await runPowershellJsonFast(
         "[System.IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady } | ForEach-Object { [pscustomobject]@{ Name = $_.Name.Substring(0,1); Used = [int64]($_.TotalSize - $_.AvailableFreeSpace); Free = [int64]$_.AvailableFreeSpace } } | ConvertTo-Json -Compress"
       );
-      const raw = JSON.parse(stdout || "[]");
       const drives = (Array.isArray(raw) ? raw : [raw]).filter(Boolean).map((d) => ({
         drive: `${d.Name}:`,
         usedBytes: Number(d.Used) || 0,
@@ -225,10 +237,9 @@ export async function systemInspectSafe({
 
   if (cat === "processes") {
     if (process.platform === "win32") {
-      const fastStdout = await runPowershellFast(
+      const fastParsed = await runPowershellJsonFast(
         "Get-Process | Select-Object Id,ProcessName,WorkingSet64 | ConvertTo-Json -Compress"
       );
-      const fastParsed = JSON.parse(fastStdout || "[]");
       let list = (Array.isArray(fastParsed) ? fastParsed : [fastParsed])
         .filter(Boolean)
         .map((p) => ({
@@ -241,10 +252,12 @@ export async function systemInspectSafe({
 
       // Fall back to CIM CommandLine query only when a needle found 0 name/PID matches
       if (needle && list.length === 0) {
-        const cimStdout = await runPowershellFast(
-          "Get-CimInstance Win32_Process | Select-Object ProcessId,Name,WorkingSetSize,CommandLine | ConvertTo-Json -Compress"
+        const needleB64 = Buffer.from(needle, "utf8").toString("base64");
+        const parsed = await runPowershellJsonFast(
+          `$__n = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${needleB64}')).ToLowerInvariant(); ` +
+          `Get-CimInstance Win32_Process | Where-Object { ($_.Name -and $_.Name.ToLowerInvariant().Contains($__n)) -or ($_.CommandLine -and $_.CommandLine.ToLowerInvariant().Contains($__n)) } | ` +
+          `ForEach-Object { $cl = [string]$_.CommandLine; if ($cl.Length -gt 320) { $cl = $cl.Substring(0, 320) }; [pscustomobject]@{ ProcessId = $_.ProcessId; Name = $_.Name; WorkingSetSize = $_.WorkingSetSize; CommandLine = $cl } } | ConvertTo-Json -Compress`
         );
-        const parsed = JSON.parse(cimStdout || "[]");
         list = (Array.isArray(parsed) ? parsed : [parsed])
           .filter(Boolean)
           .map((p) => ({
@@ -277,10 +290,9 @@ export async function systemInspectSafe({
           return { ok: true, count: parsedPorts.length, ports: parsedPorts };
         }
       } catch {}
-      const stdout = await runPowershellFast(
+      const arr = await runPowershellJsonFast(
         "Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Select-Object LocalAddress,LocalPort,OwningProcess | ConvertTo-Json -Compress"
       );
-      const arr = JSON.parse(stdout || "[]");
       const ports = (Array.isArray(arr) ? arr : [arr])
         .filter(Boolean)
         .map((x) => ({ address: x.LocalAddress, port: x.LocalPort, pid: x.OwningProcess }))
@@ -293,10 +305,9 @@ export async function systemInspectSafe({
 
   if (cat === "scheduled_tasks" || cat === "services_and_tasks") {
     if (process.platform === "win32") {
-      const stdout = await runPowershellFast(
+      const arr = await runPowershellJsonFast(
         "Get-ScheduledTask | Where-Object { $_.State -ne 'Disabled' } | Select-Object TaskName,TaskPath,State | ConvertTo-Json -Compress"
       );
-      const arr = JSON.parse(stdout || "[]");
       const tasks = (Array.isArray(arr) ? arr : [arr])
         .filter(Boolean)
         .map((t) => ({ name: String(t.TaskName || ""), path: String(t.TaskPath || ""), state: String(t.State || "") }))

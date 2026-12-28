@@ -4,7 +4,36 @@ import { classifyCapabilityModule } from "../tools/tool-groups.mjs";
 import { guardMcpResultBudget } from "../lib/output-compactor.mjs";
 import { projectJsonFields, encodeShapeGatedToon } from "../lib/toon-encoder.mjs";
 
-function extractResultMetricsAndError(toolName, args, result, blockedBy = "", explicitErr = "") {
+const ENVELOPE_OR_WARNING_NOISE_RE = /^(?:Runtime:\s*\S+|ExitCode:\s*-?\d+|Status:\s*\S+|---\s*(?:STDOUT|STDERR)\s*---|\[(?:Error-First|Head\+Tail|RTK compact|Truncated|Omitted)\b.*\]|\.\.\.\s*\[\d+\s+chars omitted.*\]\s*\.\.\.|WARNING:\s+(?:Restricted methods will be blocked|A terminally deprecated method|sun\.misc\.Unsafe)|\(node:\d+\)\s+(?:\[DEP\d+\]|ExperimentalWarning))\s*$/i;
+const HIGH_SIGNAL_ERROR_LINE_RE = /error|fail|exception|panic|fatal|syntaxerror|typeerror|referenceerror|not found|enoent|eacces|eperm|denied|forbidden|timed out|timeout|conflict|ambiguous|cannot find|unrecognized|blocked by|policy_decision_deny|失败|错误|异常|找不到|拒绝|超时/i;
+
+function pickBestDiagnosticLine(rawText) {
+  if (!rawText) return "";
+  const stderrIdx = rawText.indexOf("--- STDERR ---");
+  const stdoutIdx = rawText.indexOf("--- STDOUT ---");
+  const sections = [];
+  if (stderrIdx >= 0) {
+    sections.push(rawText.slice(stderrIdx + "--- STDERR ---".length));
+    if (stdoutIdx >= 0 && stdoutIdx < stderrIdx) {
+      sections.push(rawText.slice(stdoutIdx + "--- STDOUT ---".length, stderrIdx));
+    }
+  }
+  sections.push(rawText);
+
+  let firstClean = "";
+  for (const sec of sections) {
+    const cleanLines = sec
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !ENVELOPE_OR_WARNING_NOISE_RE.test(l));
+    if (!firstClean && cleanLines.length > 0) firstClean = cleanLines[0];
+    const matched = cleanLines.find((l) => HIGH_SIGNAL_ERROR_LINE_RE.test(l));
+    if (matched) return matched;
+  }
+  return firstClean;
+}
+
+export function extractResultMetricsAndError(toolName, args, result, blockedBy = "", explicitErr = "") {
   let inChars = 0;
   try { inChars = JSON.stringify(args || {}).length; } catch {}
   let outChars = 0;
@@ -26,18 +55,38 @@ function extractResultMetricsAndError(toolName, args, result, blockedBy = "", ex
   }
 
   let summary = String(explicitErr || "").trim();
+  const exitMatch = /(?:^|\n)ExitCode:\s*(-?\d+)(?:\r?\n|$)/i.exec(firstText);
+  const exitCodeNum = exitMatch ? Number(exitMatch[1]) : null;
+
   if (!summary && firstText) {
     if (firstText.startsWith("{")) {
       try {
         const parsed = JSON.parse(firstText);
         summary = String(parsed?.error || parsed?.message || parsed?.rollbackError || "").trim();
+        if (!summary && parsed?.allPassed === false && Array.isArray(parsed.results)) {
+          const failedCheck = parsed.results.find((r) => r && r.ok === false) || parsed.results[0];
+          if (failedCheck) {
+            const checkDetail = pickBestDiagnosticLine(
+              String(failedCheck.error || failedCheck.stderr || failedCheck.output || "")
+            );
+            summary = `Check "${failedCheck.name || "unnamed"}" failed${checkDetail ? `: ${checkDetail}` : ` (exitCode=${failedCheck.exitCode ?? 1})`}`;
+          }
+        }
       } catch {}
     }
     if (!summary) {
-      const errLine = firstText.split(/\r?\n/).map((l) => l.trim()).find((l) =>
-        /error|fail|exception|not found|denied|forbidden|timeout|conflict|blocked/i.test(l)
-      );
-      summary = errLine || firstText.split(/\r?\n/)[0] || "Tool returned isError=true";
+      const bestLine = pickBestDiagnosticLine(firstText);
+      if (bestLine) {
+        summary = exitCodeNum === 124 && !/timeout|timed out|124/i.test(bestLine)
+          ? `ExitCode 124 (timed out): ${bestLine}`
+          : bestLine;
+      } else if (exitCodeNum === 124) {
+        summary = "ExitCode 124 (process timed out)";
+      } else if (exitCodeNum !== null) {
+        summary = `Process exited with code ${exitCodeNum}`;
+      } else {
+        summary = firstText.split(/\r?\n/)[0] || "Tool returned isError=true";
+      }
     }
   }
   summary = summary.replace(/\s+/g, " ").slice(0, 420);
@@ -47,7 +96,7 @@ function extractResultMetricsAndError(toolName, args, result, blockedBy = "", ex
   else if (/target text not found|matched \d+ times|ambiguous|maximum \d+ edits/i.test(summary)) errorCode = "EDIT_MISMATCH";
   else if (/not recognized as|commandnotfound|enoent.*spawn|cannot find path|找不到/i.test(summary)) errorCode = "ENV_OR_PATH_MISSING";
   else if (/file not found|directory not found|enoent/i.test(summary)) errorCode = "NOT_FOUND";
-  else if (/timeout|timed out|exitcode:\s*124/i.test(summary)) errorCode = "TIMEOUT";
+  else if (/timeout|timed out|exitcode\s*:?\s*124/i.test(summary) || exitCodeNum === 124) errorCode = "TIMEOUT";
   else if (/syntaxerror|unexpected token|brace|parse/i.test(summary)) errorCode = "SYNTAX_ERROR";
   else if (/sha-256 conflict|idempotency key conflict/i.test(summary)) errorCode = "CONFLICT";
 

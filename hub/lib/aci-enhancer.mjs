@@ -386,7 +386,16 @@ export function findEnclosingSignatureHeader(allLines, startLine) {
   return null;
 }
 
-function summarizeJsonValue(val, depth = 0, tight = false) {
+function isFlatScalarLeafObject(obj, maxKeys) {
+  const keys = Object.keys(obj);
+  if (keys.length === 0 || keys.length > maxKeys) return false;
+  return keys.every((k) => {
+    const v = obj[k];
+    return v === null || v === undefined || typeof v === "number" || typeof v === "boolean" || typeof v === "string";
+  });
+}
+
+export function summarizeJsonValue(val, depth = 0, tight = false) {
   if (val === null || val === undefined || typeof val === "number" || typeof val === "boolean") return val;
   const maxStr = tight ? 140 : 300;
   const maxDepth = tight ? 2 : 3;
@@ -415,7 +424,20 @@ function summarizeJsonValue(val, depth = 0, tight = false) {
   }
   if (typeof val === "object") {
     const keys = Object.keys(val);
-    if (depth >= maxDepth) return `{Object(${keys.length}) keys=[${keys.slice(0, 8).join(",")}${keys.length > 8 ? ",..." : ""}]}`;
+    if (depth >= maxDepth) {
+      if (depth === maxDepth && isFlatScalarLeafObject(val, tight ? 6 : 10)) {
+        const leafStrCap = tight ? 80 : 140;
+        const leaf = {};
+        for (const k of keys) {
+          const v = val[k];
+          leaf[k] = typeof v === "string" && v.length > leafStrCap
+            ? `${v.slice(0, leafStrCap)}... [len=${v.length}]`
+            : v;
+        }
+        return leaf;
+      }
+      return `{Object(${keys.length}) keys=[${keys.slice(0, 8).join(",")}${keys.length > 8 ? ",..." : ""}]}`;
+    }
     const limit = depth === 0 ? (tight ? 14 : 22) : (tight ? 6 : 10);
     const out = {};
     for (const k of keys.slice(0, limit)) {
