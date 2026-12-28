@@ -1,7 +1,7 @@
 {
   "name": "arkbridge-mcp-workspace",
   "private": true,
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Workspace root for ArkBridge MCP (delegates scripts to ./hub)",
   "license": "Apache-2.0",
   "engines": {

@@ -96,7 +96,7 @@ import { mountMcpResourcesAndPrompts } from "./kernel/resources-and-prompts.mjs"
 import { manageOsAutostartService } from "./lib/client-wiring.mjs";
 import { createTunnelSupervisor } from "./core/tunnel-supervisor.mjs";
 
-export const HUB_VERSION = "1.0.2";
+export const HUB_VERSION = "1.0.3";
 export const SERVER_NAME = "arkbridge-mcp";
 
 const __filename = fileURLToPath(import.meta.url);

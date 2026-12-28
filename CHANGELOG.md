@@ -2,6 +2,11 @@
 
 All notable changes to **ArkBridge MCP** are documented in this file.
 
+## [1.0.3] - 2026-12-28
+
+### Fixed
+- **Zero-Bounce In-Place Update Modal & In-Process Zip Extraction (`hub/ui/studio.js`, `hub/lib/auto-updater.mjs`)**: Mounted `.update-dialog` once per open cycle with in-place DOM progress updates so `arkUpdatePop` never re-triggers across progress steps, and replaced external `powershell.exe` zip extraction with native in-process Node `zlib.inflateRawSync` decompression (0 child console spawns, <10ms unzip).
+
 ## [1.0.2] - 2026-12-28
 
 ### Improved

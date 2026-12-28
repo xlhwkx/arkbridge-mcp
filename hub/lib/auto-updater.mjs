@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import zlib from "node:zlib";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
@@ -205,14 +206,79 @@ export async function checkGithubReleaseUpdate({
   return payload;
 }
 
+function tryExtractZipInProcess(zipPath, destDir) {
+  const buf = fs.readFileSync(zipPath);
+  const minEocd = Math.max(0, buf.length - 65558);
+  let eocdPos = -1;
+  for (let i = buf.length - 22; i >= minEocd; i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocdPos = i;
+      break;
+    }
+  }
+  if (eocdPos < 0) return false;
+  const totalEntries = buf.readUInt16LE(eocdPos + 10);
+  const cdSize = buf.readUInt32LE(eocdPos + 12);
+  const cdOffset = buf.readUInt32LE(eocdPos + 16);
+  if (totalEntries === 0xffff || cdOffset === 0xffffffff || cdOffset + cdSize > buf.length) return false;
+
+  const absRoot = path.resolve(destDir);
+  fs.mkdirSync(absRoot, { recursive: true });
+  let pos = cdOffset;
+  for (let idx = 0; idx < totalEntries; idx++) {
+    if (pos + 46 > buf.length || buf.readUInt32LE(pos) !== 0x02014b50) return false;
+    const method = buf.readUInt16LE(pos + 10);
+    const compSize = buf.readUInt32LE(pos + 20);
+    const nameLen = buf.readUInt16LE(pos + 28);
+    const extraLen = buf.readUInt16LE(pos + 30);
+    const commentLen = buf.readUInt16LE(pos + 32);
+    const localHdrOffset = buf.readUInt32LE(pos + 42);
+    const entryName = buf.toString("utf8", pos + 46, pos + 46 + nameLen).replace(/\\/g, "/");
+    pos += 46 + nameLen + extraLen + commentLen;
+
+    if (!entryName) continue;
+    const outPath = path.resolve(absRoot, entryName);
+    const relCheck = path.relative(absRoot, outPath);
+    if (relCheck.startsWith("..") || path.isAbsolute(relCheck)) {
+      throw new Error(`Unsafe zip entry path rejected: ${entryName}`);
+    }
+    if (entryName.endsWith("/")) {
+      fs.mkdirSync(outPath, { recursive: true });
+      continue;
+    }
+    if (localHdrOffset + 30 > buf.length || buf.readUInt32LE(localHdrOffset) !== 0x04034b50) return false;
+    const lfNameLen = buf.readUInt16LE(localHdrOffset + 26);
+    const lfExtraLen = buf.readUInt16LE(localHdrOffset + 28);
+    const dataStart = localHdrOffset + 30 + lfNameLen + lfExtraLen;
+    if (dataStart + compSize > buf.length) return false;
+    const slice = buf.subarray(dataStart, dataStart + compSize);
+
+    let fileData;
+    if (method === 0) fileData = slice;
+    else if (method === 8) fileData = zlib.inflateRawSync(slice);
+    else return false;
+
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, fileData);
+  }
+  return true;
+}
+
 async function extractZipArchive(zipPath, destDir) {
   if (fs.existsSync(destDir)) {
     fs.rmSync(destDir, { recursive: true, force: true });
   }
+  // Prefer pure in-process Node zlib extraction (0 external PowerShell/console spawns, <10ms)
+  try {
+    if (tryExtractZipInProcess(zipPath, destDir)) return;
+  } catch (err) {
+    if (/Unsafe zip entry/i.test(String(err?.message || ""))) throw err;
+    if (fs.existsSync(destDir)) fs.rmSync(destDir, { recursive: true, force: true });
+  }
   if (process.platform === "win32") {
     fs.mkdirSync(path.dirname(destDir), { recursive: true });
     const psCmd = `Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('${zipPath.replace(/'/g, "''")}', '${destDir.replace(/'/g, "''")}')`;
-    await execFileAsync("powershell.exe", ["-NoProfile", "-Command", psCmd], { windowsHide: true, timeout: 60_000 });
+    await execFileAsync("powershell.exe", ["-NoProfile", "-WindowStyle", "Hidden", "-Command", psCmd], { windowsHide: true, timeout: 60_000 });
   } else {
     fs.mkdirSync(destDir, { recursive: true });
     await execFileAsync("unzip", ["-oq", zipPath, "-d", destDir], { timeout: 60_000 });

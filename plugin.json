@@ -1,7 +1,7 @@
 {
   "id": "arkbridge-mcp",
   "name": "ArkBridge MCP",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "license": "Apache-2.0",
   "author": "xlhwkx",
   "description": "Dual-Era MCP Microkernel bridging Gemini Web & cloud AI agents with local filesystems, Git, warm PowerShell/Python pools, QuickJS WASM sandboxes, zero-knowledge AES-256-GCM Vault Proxy, and .NET 10 Win32/FlaUI desktop automation.",

@@ -1,7 +1,7 @@
 {
   "name": "arkbridge-mcp",
   "mcpName": "io.github.xlhwkx/arkbridge-mcp",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "ArkBridge MCP: Clean-room Dual-Era (2026-07-28 + 2025-03-26) MCP microkernel with Lossless ACI, 22 CQRS facades, 3-tier Multi-Agent Switch, zero-knowledge AES-256-GCM vault, Android/Desktop visual grounding & Studio workbench.",
   "license": "Apache-2.0",
   "author": "xlhwkx <150603658+xlhwkx@users.noreply.github.com>",

@@ -3875,6 +3875,94 @@
     }
   }
 
+  function ensureUpdateDialogShell(modal) {
+    let dialog = modal.querySelector(".update-dialog");
+    if (!dialog) {
+      modal.innerHTML = `
+        <div class="update-dialog is-entering">
+          <div class="upd-head">
+            <div class="upd-head-left">
+              <span class="upd-logo-orb">${I.brandLogo(21)}</span>
+              <div class="upd-head-titles">
+                <h2 class="upd-title">版本更新中心</h2>
+                <span class="upd-sub" id="updSubText">连接 GitHub Releases 官方源</span>
+              </div>
+            </div>
+            <button type="button" class="icon-close" id="updCloseTopBtn" data-upd-act="close" title="关闭">
+              ${I.svg("close", 15)}
+            </button>
+          </div>
+          <div class="upd-body" id="updBodySlot"></div>
+          <div class="upd-foot" id="updFootSlot"></div>
+        </div>
+      `;
+      dialog = modal.querySelector(".update-dialog");
+      dialog?.addEventListener("animationend", () => dialog.classList.remove("is-entering"), { once: true });
+      if (window.ArkI18n) window.ArkI18n.applyDom(modal);
+    }
+    return dialog;
+  }
+
+  function syncUpdateProgressInPlace() {
+    const st = updateModalState;
+    if (!st || (st.phase !== "applying" && st.phase !== "done")) return false;
+    const progFill = $("updProgFill");
+    if (!progFill) return false;
+
+    const isDone = st.phase === "done";
+    const isApplying = st.phase === "applying";
+    const stepIdx = Number(st.stepIdx || 0);
+    const pct = isDone ? 100 : [18, 46, 74, 92][Math.min(3, Math.max(0, stepIdx))];
+    progFill.style.width = `${pct}%`;
+
+    const subEl = $("updSubText");
+    if (subEl) {
+      subEl.textContent = isDone ? "更新完成，正在刷新工作台..." : "正在执行安全热更新...";
+      if (window.ArkI18n) window.ArkI18n.applyDom(subEl.parentElement || subEl);
+    }
+    const closeBtn = $("updCloseTopBtn");
+    if (closeBtn) closeBtn.classList.toggle("hidden", updateModalBusy);
+
+    const stepNodes = document.querySelectorAll("#updateModal [data-upd-step-idx]");
+    stepNodes.forEach((node) => {
+      const idx = Number(node.getAttribute("data-upd-step-idx"));
+      const done = isDone || idx < stepIdx;
+      const active = !isDone && idx === stepIdx;
+      const nextState = done ? "done" : (active ? "active" : "idle");
+      if (node.getAttribute("data-step-state") === nextState) return;
+      node.setAttribute("data-step-state", nextState);
+      node.classList.toggle("is-done", done);
+      node.classList.toggle("is-active", active);
+      const icoSlot = node.querySelector("[data-upd-step-ico]");
+      if (icoSlot) {
+        icoSlot.innerHTML = done
+          ? I.svg("check", 14)
+          : (active ? `<span class="spin-ico">${I.svg("refresh", 13)}</span>` : I.svg("clock", 13));
+      }
+    });
+
+    const cancelBtn = $("updLaterBtn");
+    if (cancelBtn) cancelBtn.classList.toggle("hidden", isApplying || isDone);
+
+    const relBtn = $("updOpenRelBtn");
+    if (relBtn) relBtn.disabled = isApplying;
+
+    const ctaBtn = $("updApplyCtaBtn");
+    if (ctaBtn) {
+      ctaBtn.disabled = isApplying || isDone;
+      const nextPhaseTag = isDone ? "done" : "applying";
+      if (ctaBtn.getAttribute("data-cta-phase") !== nextPhaseTag) {
+        ctaBtn.setAttribute("data-cta-phase", nextPhaseTag);
+        ctaBtn.innerHTML = `
+          ${isDone ? I.svg("check", 15) : `<span class="spin-ico">${I.svg("refresh", 14)}</span>`}
+          <span>${isDone ? "更新完成，正在刷新工作台..." : "正在执行安全热更新..."}</span>
+        `;
+        if (window.ArkI18n) window.ArkI18n.applyDom(ctaBtn);
+      }
+    }
+    return true;
+  }
+
   function renderUpdateModal() {
     const modal = $("updateModal");
     if (!modal) return;
@@ -3883,6 +3971,13 @@
       return;
     }
     modal.classList.remove("hidden");
+    ensureUpdateDialogShell(modal);
+
+    // If already mounted in applying/done view, update progress bar & step pills in-place with 0 DOM remounts!
+    if ((updateModalState.phase === "applying" || updateModalState.phase === "done") && syncUpdateProgressInPlace()) {
+      return;
+    }
+
     const st = updateModalState;
     const info = st.info || {};
     const curVer = `v${String(info.currentVersion || STATE.version || "1.0.0").replace(/^v/i, "")}`;
@@ -3949,12 +4044,11 @@
         </div>
       `;
     } else {
-      // 'available' | 'applying' | 'done'
       const isApplying = st.phase === "applying";
       const isDone = st.phase === "done";
       subText = isDone ? "更新完成，正在刷新工作台..." : (isApplying ? "正在执行安全热更新..." : "发现可用新版本");
       const stepIdx = Number(st.stepIdx || 0);
-      const pct = isDone ? 100 : [18, 46, 74, 92][Math.min(3, Math.max(0, stepIdx))];
+      const pct = isDone ? 100 : (isApplying ? [18, 46, 74, 92][Math.min(3, Math.max(0, stepIdx))] : 0);
       const stepLabels = [
         "1. 拉取发行资产包",
         "2. SHA-256 签名核验",
@@ -3983,30 +4077,32 @@
           </div>
         </div>
 
+        <div class="upd-notes-wrap">
+          <div class="upd-notes-head">
+            <span>本次更新亮点</span>
+            <span class="mono">${esc(info.assetName || latestVer)}</span>
+          </div>
+          <div class="upd-notes-body">${renderReleaseNotesCleanHtml(info.releaseNotes)}</div>
+        </div>
+
         ${(isApplying || isDone) ? `
-          <div class="upd-progress-box">
-            <div class="upd-prog-bar"><div class="upd-prog-fill" style="width:${pct}%"></div></div>
+          <div class="upd-progress-box" id="updProgressBox">
+            <div class="upd-prog-bar"><div class="upd-prog-fill" id="updProgFill" style="width:${pct}%"></div></div>
             <div class="upd-steps-grid">
               ${stepLabels.map((lbl, idx) => {
                 const done = isDone || idx < stepIdx;
                 const active = !isDone && idx === stepIdx;
+                const stKey = done ? "done" : (active ? "active" : "idle");
                 const cls = done ? "is-done" : (active ? "is-active" : "");
                 const ico = done
                   ? I.svg("check", 14)
                   : (active ? `<span class="spin-ico">${I.svg("refresh", 13)}</span>` : I.svg("clock", 13));
-                return `<div class="upd-step-item ${cls}">${ico}<span>${lbl}</span></div>`;
+                return `<div class="upd-step-item ${cls}" data-upd-step-idx="${idx}" data-step-state="${stKey}"><span data-upd-step-ico>${ico}</span><span>${lbl}</span></div>`;
               }).join("")}
             </div>
           </div>
         ` : `
-          <div class="upd-notes-wrap">
-            <div class="upd-notes-head">
-              <span>本次更新亮点</span>
-              <span class="mono">${esc(info.assetName || latestVer)}</span>
-            </div>
-            <div class="upd-notes-body">${renderReleaseNotesCleanHtml(info.releaseNotes)}</div>
-          </div>
-          <div class="upd-safe-strip">
+          <div class="upd-safe-strip" id="updSafeStrip">
             <span class="upd-safe-ico">${I.svg("shieldCheck", 15)}</span>
             <span>本地配置、SQLite 审计记录与加密保险箱 100% 原地保留，异常自动回滚</span>
           </div>
@@ -4014,12 +4110,12 @@
       `;
 
       footHtml = `
-        <button type="button" class="upd-link-btn" data-upd-act="openRelease" ${isApplying ? "disabled" : ""}>
+        <button type="button" class="upd-link-btn" id="updOpenRelBtn" data-upd-act="openRelease" ${isApplying ? "disabled" : ""}>
           ${I.svg("github", 14)}<span>查看 GitHub 发行页</span>
         </button>
         <div class="upd-foot-right">
-          ${(!isApplying && !isDone) ? `<button type="button" class="btn" data-upd-act="close">稍后再说</button>` : ""}
-          <button type="button" class="upd-cta-btn" data-upd-act="apply" ${(isApplying || isDone) ? "disabled" : ""}>
+          <button type="button" class="btn ${(isApplying || isDone) ? "hidden" : ""}" id="updLaterBtn" data-upd-act="close">稍后再说</button>
+          <button type="button" class="upd-cta-btn" id="updApplyCtaBtn" data-cta-phase="${st.phase}" data-upd-act="apply" ${(isApplying || isDone) ? "disabled" : ""}>
             ${isDone ? I.svg("check", 15) : (isApplying ? `<span class="spin-ico">${I.svg("refresh", 14)}</span>` : I.svg("download", 15))}
             <span>${isDone ? "更新完成，正在刷新工作台..." : (isApplying ? "正在执行安全热更新..." : "立即无感热更新")}</span>
           </button>
@@ -4027,26 +4123,14 @@
       `;
     }
 
-    modal.innerHTML = `
-      <div class="update-dialog">
-        <div class="upd-head">
-          <div class="upd-head-left">
-            <span class="upd-logo-orb">${I.brandLogo(21)}</span>
-            <div class="upd-head-titles">
-              <h2 class="upd-title">版本更新中心</h2>
-              <span class="upd-sub">${esc(subText)}</span>
-            </div>
-          </div>
-          ${!updateModalBusy ? `
-            <button type="button" class="icon-close" data-upd-act="close" title="关闭">
-              ${I.svg("close", 15)}
-            </button>
-          ` : ""}
-        </div>
-        <div class="upd-body">${bodyHtml}</div>
-        <div class="upd-foot">${footHtml}</div>
-      </div>
-    `;
+    const subEl = $("updSubText");
+    if (subEl) subEl.textContent = subText;
+    const closeBtn = $("updCloseTopBtn");
+    if (closeBtn) closeBtn.classList.toggle("hidden", updateModalBusy);
+    const bodySlot = $("updBodySlot");
+    if (bodySlot) bodySlot.innerHTML = bodyHtml;
+    const footSlot = $("updFootSlot");
+    if (footSlot) footSlot.innerHTML = footHtml;
     if (window.ArkI18n) window.ArkI18n.applyDom(modal);
   }
 
