@@ -183,3 +183,18 @@ test("v1.3: applyGithubReleaseUpdate verifies SHA-256, preserves user data, and 
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("v1.0.5: HUB_VERSION dynamically reads hub/package.json and all manifests stay version-locked", async () => {
+  const { HUB_VERSION } = await import("../hub/server.mjs");
+  const rootPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
+  const hubPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "hub/package.json"), "utf8"));
+  const serverJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "server.json"), "utf8"));
+  const pluginJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "plugin.json"), "utf8"));
+  const studioHtml = fs.readFileSync(path.join(REPO_ROOT, "hub/ui/studio.html"), "utf8");
+
+  assert.equal(HUB_VERSION, hubPkg.version, "HUB_VERSION must match hub/package.json dynamically");
+  assert.equal(rootPkg.version, hubPkg.version, "root package.json must match hub/package.json");
+  assert.equal(serverJson.version, hubPkg.version, "server.json must match hub/package.json");
+  assert.equal(pluginJson.version, hubPkg.version, "plugin.json must match hub/package.json");
+  assert.ok(studioHtml.includes(`>v${hubPkg.version}<`), "studio.html #verBadge fallback must match hub/package.json");
+});

@@ -96,11 +96,17 @@ import { mountMcpResourcesAndPrompts } from "./kernel/resources-and-prompts.mjs"
 import { manageOsAutostartService } from "./lib/client-wiring.mjs";
 import { createTunnelSupervisor } from "./core/tunnel-supervisor.mjs";
 
-export const HUB_VERSION = "1.0.3";
-export const SERVER_NAME = "arkbridge-mcp";
-
 const __filename = fileURLToPath(import.meta.url);
 const ROOT_DIR = path.dirname(__filename);
+
+export const HUB_VERSION = (() => {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8"));
+    if (pkg?.version && typeof pkg.version === "string") return pkg.version.trim();
+  } catch {}
+  return "1.0.0";
+})();
+export const SERVER_NAME = "arkbridge-mcp";
 
 const READ_ONLY_ANNOTATION_TOOLS = new Set([
   "fs_read",
