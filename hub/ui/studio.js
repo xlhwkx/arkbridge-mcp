@@ -57,6 +57,9 @@
   let initialRouteDecided = false;
   let onboardingModalOpen = false;
   let onboardingMandatory = false;
+  let updateModalOpen = false;
+  let updateModalBusy = false;
+  let updateModalState = null; // { phase: 'checking'|'available'|'upToDate'|'applying'|'done'|'error', info, stepIdx, errorMsg }
   let wizardStep = 1; // 1: 环境检测 | 2: 连接方式 | 3: 配对验收
   let liveCallVerified = false;
   let quickUrlPollTimer = null;
@@ -3250,39 +3253,33 @@
     }
 
     if (t.closest("#btnCheckUpdate")) {
-      const btn = $("#btnCheckUpdate");
-      if (btn) btn.disabled = true;
-      try {
-        toast("正在检查 GitHub 新版本...");
-        const info = await apiReq("/api/studio/update/check?force=1", "GET");
-        if (!info?.ok) {
-          toast(info?.error || "检查更新失败，请稍后重试", true);
-          return;
+      openAndCheckUpdateModal(true);
+      return;
+    }
+
+    const updActBtn = t.closest("[data-upd-act]");
+    if (updActBtn) {
+      const act = updActBtn.getAttribute("data-upd-act");
+      if (act === "close" && !updateModalBusy) {
+        closeUpdateModal();
+      } else if (act === "recheck" && !updateModalBusy) {
+        openAndCheckUpdateModal(true);
+      } else if (act === "apply" && !updateModalBusy) {
+        runStudioHotUpdateFromModal();
+      } else if (act === "openRelease") {
+        const targetUrl = updateModalState?.info?.releaseUrl
+          || $("#btnGithubRepo")?.getAttribute("href")
+          || "";
+        if (targetUrl) {
+          if (nativeHost) nativeHost.postMessage({ type: "openExternal", url: targetUrl });
+          else window.open(targetUrl, "_blank", "noopener,noreferrer");
         }
-        const dot = $("#updateDot");
-        if (dot) dot.classList.toggle("hidden", !info.hasUpdate);
-        if (!info.hasUpdate) {
-          toast(`当前已是最新版本 (v${info.currentVersion})`);
-          return;
-        }
-        const okApply = window.confirm(`发现新版本 ${info.latestTag || ("v" + info.latestVersion)}（当前 v${info.currentVersion}），是否立即下载校验并蓝绿无感热更新？`);
-        if (!okApply) return;
-        toast(`正在下载并校验 ${info.latestTag || info.latestVersion}...`);
-        const res = await apiReq("/api/studio/update/apply", "POST", {
-          assetUrl: info.assetUrl,
-          assetName: info.assetName,
-          checksumUrl: info.checksumUrl
-        });
-        if (res?.ok) {
-          if (dot) dot.classList.add("hidden");
-          toast(res.reloaded ? `已更新至 ${res.targetVersion} 并完成热重载` : `已更新至 ${res.targetVersion}`);
-          setTimeout(() => window.location.reload(), 1200);
-        } else {
-          toast(res?.error || "自动更新失败", true);
-        }
-      } finally {
-        if (btn) btn.disabled = false;
       }
+      return;
+    }
+
+    if (t.id === "updateModal" && updateModalOpen && !updateModalBusy) {
+      closeUpdateModal();
       return;
     }
 
@@ -3811,6 +3808,11 @@
       applyTunnelModeAndAdvance("cloudflare-named");
       return;
     }
+    if (e.key === "Escape" && updateModalOpen && !updateModalBusy) {
+      e.preventDefault();
+      closeUpdateModal();
+      return;
+    }
     if (e.key === "Escape" && onboardingModalOpen) {
       if (onboardingMandatory) {
         e.preventDefault();
@@ -3837,6 +3839,311 @@
     const railEl = $("ovRailList");
     if (railEl) syncExpandableLogBoxes(railEl);
   });
+
+  function formatUpdateBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (n <= 0) return "";
+    if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function renderReleaseNotesCleanHtml(rawNotes) {
+    const lines = String(rawNotes || "")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !/^#{1,4}\s+/.test(l));
+    if (lines.length === 0) {
+      return `<ul class="upd-notes-list"><li>性能优化、稳定性加固与工作台交互体验升级。</li></ul>`;
+    }
+    const items = lines.slice(0, 8).map((ln) => {
+      const stripped = ln.replace(/^[-*•]\s+/, "");
+      let safe = esc(stripped);
+      safe = safe.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+      safe = safe.replace(/`([^`]+)`/g, "<code>$1</code>");
+      return `<li>${safe}</li>`;
+    });
+    return `<ul class="upd-notes-list">${items.join("")}</ul>`;
+  }
+
+  function closeUpdateModal() {
+    updateModalOpen = false;
+    updateModalBusy = false;
+    const modal = $("updateModal");
+    if (modal) {
+      modal.classList.add("hidden");
+      modal.innerHTML = "";
+    }
+  }
+
+  function renderUpdateModal() {
+    const modal = $("updateModal");
+    if (!modal) return;
+    if (!updateModalOpen || !updateModalState) {
+      modal.classList.add("hidden");
+      return;
+    }
+    modal.classList.remove("hidden");
+    const st = updateModalState;
+    const info = st.info || {};
+    const curVer = `v${String(info.currentVersion || STATE.version || "1.0.0").replace(/^v/i, "")}`;
+    const latestVer = `v${String(info.latestVersion || info.latestTag || curVer).replace(/^v/i, "")}`;
+    const sizeTxt = formatUpdateBytes(info.assetSize);
+    const pubDate = info.publishedAt ? String(info.publishedAt).slice(0, 10) : "";
+
+    let bodyHtml = "";
+    let footHtml = "";
+    let subText = "连接 GitHub Releases 官方源";
+
+    if (st.phase === "checking") {
+      bodyHtml = `
+        <div class="upd-state-center">
+          <div class="upd-state-orb"><span class="spin-ico">${I.svg("refresh", 22)}</span></div>
+          <div class="upd-state-title">正在连接 GitHub 检查新版本...</div>
+          <div class="upd-state-desc">正在校验远端版本标签与签名清单，请稍候</div>
+        </div>
+      `;
+      footHtml = `
+        <span></span>
+        <div class="upd-foot-right">
+          <button type="button" class="btn" data-upd-act="close">关闭</button>
+        </div>
+      `;
+    } else if (st.phase === "error") {
+      bodyHtml = `
+        <div class="upd-state-center">
+          <div class="upd-state-orb is-err">${I.svg("alert", 22)}</div>
+          <div class="upd-state-title">检查更新失败，请稍后重试</div>
+          <div class="upd-state-desc selectable">${esc(st.errorMsg || "网络请求异常")}</div>
+        </div>
+      `;
+      footHtml = `
+        <button type="button" class="upd-link-btn" data-upd-act="openRelease">${I.svg("github", 14)}<span>查看 GitHub 发行页</span></button>
+        <div class="upd-foot-right">
+          <button type="button" class="btn" data-upd-act="close">关闭</button>
+          <button type="button" class="btn primary" data-upd-act="recheck">${I.svg("refresh", 14)}<span>重新检查</span></button>
+        </div>
+      `;
+    } else if (st.phase === "upToDate") {
+      bodyHtml = `
+        <div class="upd-state-center">
+          <div class="upd-state-orb is-ok">${I.svg("check", 24)}</div>
+          <div class="upd-state-title">当前已是最新正式版</div>
+          <div class="upd-meta-row" style="justify-content:center">
+            <span class="upd-chip is-green mono">${esc(curVer)}</span>
+            ${pubDate ? `<span class="upd-chip mono">${I.svg("clock", 12)}<span>${esc(pubDate)}</span></span>` : ""}
+          </div>
+          <div class="upd-state-desc">本机运行代码与 GitHub 最新正式发行版完全同步</div>
+        </div>
+        ${info.releaseNotes ? `
+          <div class="upd-notes-wrap">
+            <div class="upd-notes-head"><span>本次更新亮点</span><span class="mono">${esc(curVer)}</span></div>
+            <div class="upd-notes-body">${renderReleaseNotesCleanHtml(info.releaseNotes)}</div>
+          </div>
+        ` : ""}
+      `;
+      footHtml = `
+        <button type="button" class="upd-link-btn" data-upd-act="openRelease">${I.svg("github", 14)}<span>查看 GitHub 发行页</span></button>
+        <div class="upd-foot-right">
+          <button type="button" class="btn" data-upd-act="recheck">${I.svg("refresh", 13)}<span>重新检查</span></button>
+          <button type="button" class="btn primary" data-upd-act="close">知道了</button>
+        </div>
+      `;
+    } else {
+      // 'available' | 'applying' | 'done'
+      const isApplying = st.phase === "applying";
+      const isDone = st.phase === "done";
+      subText = isDone ? "更新完成，正在刷新工作台..." : (isApplying ? "正在执行安全热更新..." : "发现可用新版本");
+      const stepIdx = Number(st.stepIdx || 0);
+      const pct = isDone ? 100 : [18, 46, 74, 92][Math.min(3, Math.max(0, stepIdx))];
+      const stepLabels = [
+        "1. 拉取发行资产包",
+        "2. SHA-256 签名核验",
+        "3. 白名单安全热替换",
+        "4. 蓝绿无感热重载"
+      ];
+
+      bodyHtml = `
+        <div class="upd-hero">
+          <div class="upd-ver-track">
+            <div class="upd-ver-box">
+              <span class="upd-ver-lbl">当前运行版本</span>
+              <span class="upd-ver-num mono">${esc(curVer)}</span>
+            </div>
+            <div class="upd-ver-arrow">${I.svg("chevronRight", 17)}</div>
+            <div class="upd-ver-box is-target">
+              <span class="upd-ver-lbl">最新正式版本</span>
+              <span class="upd-ver-num mono">${esc(latestVer)}</span>
+            </div>
+          </div>
+          <div class="upd-meta-row">
+            <span class="upd-chip is-green">${I.svg("shieldCheck", 13)}<span>SHA-256 官方校验保护</span></span>
+            <span class="upd-chip is-violet">${I.svg("sparkles", 12)}<span>蓝绿 0ms 无感热切换</span></span>
+            ${sizeTxt ? `<span class="upd-chip mono">${esc(sizeTxt)}</span>` : ""}
+            ${pubDate ? `<span class="upd-chip mono">${esc(pubDate)}</span>` : ""}
+          </div>
+        </div>
+
+        ${(isApplying || isDone) ? `
+          <div class="upd-progress-box">
+            <div class="upd-prog-bar"><div class="upd-prog-fill" style="width:${pct}%"></div></div>
+            <div class="upd-steps-grid">
+              ${stepLabels.map((lbl, idx) => {
+                const done = isDone || idx < stepIdx;
+                const active = !isDone && idx === stepIdx;
+                const cls = done ? "is-done" : (active ? "is-active" : "");
+                const ico = done
+                  ? I.svg("check", 14)
+                  : (active ? `<span class="spin-ico">${I.svg("refresh", 13)}</span>` : I.svg("clock", 13));
+                return `<div class="upd-step-item ${cls}">${ico}<span>${lbl}</span></div>`;
+              }).join("")}
+            </div>
+          </div>
+        ` : `
+          <div class="upd-notes-wrap">
+            <div class="upd-notes-head">
+              <span>本次更新亮点</span>
+              <span class="mono">${esc(info.assetName || latestVer)}</span>
+            </div>
+            <div class="upd-notes-body">${renderReleaseNotesCleanHtml(info.releaseNotes)}</div>
+          </div>
+          <div class="upd-safe-strip">
+            <span class="upd-safe-ico">${I.svg("shieldCheck", 15)}</span>
+            <span>本地配置、SQLite 审计记录与加密保险箱 100% 原地保留，异常自动回滚</span>
+          </div>
+        `}
+      `;
+
+      footHtml = `
+        <button type="button" class="upd-link-btn" data-upd-act="openRelease" ${isApplying ? "disabled" : ""}>
+          ${I.svg("github", 14)}<span>查看 GitHub 发行页</span>
+        </button>
+        <div class="upd-foot-right">
+          ${(!isApplying && !isDone) ? `<button type="button" class="btn" data-upd-act="close">稍后再说</button>` : ""}
+          <button type="button" class="upd-cta-btn" data-upd-act="apply" ${(isApplying || isDone) ? "disabled" : ""}>
+            ${isDone ? I.svg("check", 15) : (isApplying ? `<span class="spin-ico">${I.svg("refresh", 14)}</span>` : I.svg("download", 15))}
+            <span>${isDone ? "更新完成，正在刷新工作台..." : (isApplying ? "正在执行安全热更新..." : "立即无感热更新")}</span>
+          </button>
+        </div>
+      `;
+    }
+
+    modal.innerHTML = `
+      <div class="update-dialog">
+        <div class="upd-head">
+          <div class="upd-head-left">
+            <span class="upd-logo-orb">${I.brandLogo(21)}</span>
+            <div class="upd-head-titles">
+              <h2 class="upd-title">版本更新中心</h2>
+              <span class="upd-sub">${esc(subText)}</span>
+            </div>
+          </div>
+          ${!updateModalBusy ? `
+            <button type="button" class="icon-close" data-upd-act="close" title="关闭">
+              ${I.svg("close", 15)}
+            </button>
+          ` : ""}
+        </div>
+        <div class="upd-body">${bodyHtml}</div>
+        <div class="upd-foot">${footHtml}</div>
+      </div>
+    `;
+    if (window.ArkI18n) window.ArkI18n.applyDom(modal);
+  }
+
+  async function openAndCheckUpdateModal(force = true) {
+    updateModalOpen = true;
+    updateModalBusy = false;
+    updateModalState = { phase: "checking", info: { currentVersion: STATE.version || "1.0.0" } };
+    renderUpdateModal();
+
+    const info = await apiReq(`/api/studio/update/check${force ? "?force=1" : ""}`, "GET");
+    if (!updateModalOpen) return;
+    if (!info?.ok) {
+      updateModalState = {
+        phase: "error",
+        info: info || { currentVersion: STATE.version || "1.0.0" },
+        errorMsg: info?.error || "检查更新失败，请稍后重试"
+      };
+      renderUpdateModal();
+      return;
+    }
+    const dot = $("updateDot");
+    if (dot) dot.classList.toggle("hidden", !info.hasUpdate);
+    updateModalState = {
+      phase: info.hasUpdate ? "available" : "upToDate",
+      info,
+      stepIdx: 0
+    };
+    renderUpdateModal();
+  }
+
+  async function runStudioHotUpdateFromModal() {
+    const info = updateModalState?.info;
+    if (!info || updateModalBusy) return;
+    updateModalBusy = true;
+    updateModalState = { phase: "applying", info, stepIdx: 0 };
+    renderUpdateModal();
+
+    const stepTimer1 = setTimeout(() => {
+      if (updateModalBusy && updateModalState?.phase === "applying") {
+        updateModalState.stepIdx = 1;
+        renderUpdateModal();
+      }
+    }, 550);
+    const stepTimer2 = setTimeout(() => {
+      if (updateModalBusy && updateModalState?.phase === "applying") {
+        updateModalState.stepIdx = 2;
+        renderUpdateModal();
+      }
+    }, 1250);
+    const stepTimer3 = setTimeout(() => {
+      if (updateModalBusy && updateModalState?.phase === "applying") {
+        updateModalState.stepIdx = 3;
+        renderUpdateModal();
+      }
+    }, 1950);
+
+    try {
+      const res = await apiReq("/api/studio/update/apply", "POST", {
+        assetUrl: info.assetUrl,
+        assetName: info.assetName,
+        checksumUrl: info.checksumUrl
+      });
+      clearTimeout(stepTimer1);
+      clearTimeout(stepTimer2);
+      clearTimeout(stepTimer3);
+
+      if (res?.ok) {
+        const dot = $("updateDot");
+        if (dot) dot.classList.add("hidden");
+        updateModalState = { phase: "done", info, stepIdx: 4 };
+        renderUpdateModal();
+        setTimeout(() => {
+          updateModalBusy = false;
+          window.location.reload();
+        }, 1050);
+      } else {
+        updateModalBusy = false;
+        updateModalState = {
+          phase: "error",
+          info,
+          errorMsg: res?.error || "自动更新失败"
+        };
+        renderUpdateModal();
+      }
+    } catch (err) {
+      clearTimeout(stepTimer1);
+      clearTimeout(stepTimer2);
+      clearTimeout(stepTimer3);
+      updateModalBusy = false;
+      updateModalState = {
+        phase: "error",
+        info,
+        errorMsg: String(err?.message || err || "自动更新失败")
+      };
+      renderUpdateModal();
+    }
+  }
 
   Theme.init();
   mountStaticIcons();

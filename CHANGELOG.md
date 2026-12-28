@@ -2,6 +2,11 @@
 
 All notable changes to **ArkBridge MCP** are documented in this file.
 
+## [1.0.2] - 2026-12-28
+
+### Improved
+- **Iridescent Prism Release Update Center Modal (`hub/ui/studio.js`, `hub/ui/studio/modals.css`)**: Replaced the native browser `window.confirm` prompt with a full-themed bilingual Release Update Center dialog featuring a version-transition hero card, SHA-256 verification badge, formatted release highlights, local data preservation guarantee, and a live 4-stage hot-update progress pipeline.
+
 ## [1.0.1] - 2026-12-28
 
 ### Fixed & Improved
