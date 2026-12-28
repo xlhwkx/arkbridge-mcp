@@ -188,6 +188,7 @@ export function createWarmShellPool({ defaultCwd, maxIdleMs = 1_800_000, maxUses
       try { proc?.stdin?.destroy(); } catch {}
       try { proc?.stdout?.destroy(); } catch {}
       try { proc?.stderr?.destroy(); } catch {}
+      try { proc?.unref?.(); } catch {}
       if (proc && proc.exitCode === null && proc.signalCode === null) {
         killProcessTreeBestEffort(pid, proc);
       }

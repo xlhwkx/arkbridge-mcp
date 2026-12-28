@@ -24,7 +24,7 @@ import {
 import { createOAuth2Manager } from "../hub/kernel/oauth2-sqlite.mjs";
 import { createSqliteAuditStore } from "../hub/core/sqlite-audit-store.mjs";
 import { redactMcpToolResult, evaluateToolPolicy } from "../hub/security-core.mjs";
-import { startArkBridgeServer } from "../hub/server.mjs";
+import { startArkBridgeServer, HUB_VERSION } from "../hub/server.mjs";
 
 const HTTP = ["http", "://"].join("");
 
@@ -191,7 +191,7 @@ test("ArkBridge v1.0.0 Kernel [3]: Live Dual-Era Streamable HTTP Server (server/
     const healthRes = await fetch(`${base}/health`);
     assert.equal(healthRes.status, 200);
     const health = await healthRes.json();
-    assert.equal(health.version, "1.0.0");
+    assert.equal(health.version, HUB_VERSION);
     assert.ok(health.protocols.includes("2026-07-28"));
 
     // 2. RFC 9728 Protected Resource Metadata

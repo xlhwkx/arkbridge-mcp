@@ -2,6 +2,16 @@
 
 All notable changes to **ArkBridge MCP** are documented in this file.
 
+## [1.0.1] - 2026-12-28
+
+### Fixed & Improved
+- **Studio Time-Range Synchronization**: Synchronized the Latency Breakdown chart and Live Execution Stream in ArkBridge Studio with the active time-range selector (`today` / `24h` / `30d` / `session`).
+- **Storage Pruning & Active Checkpoint Protection (`hub/lib/storage-memory.mjs`)**: Fixed `pruneHubStorage({ dataDir })` directory auto-resolution, added scheduled periodic pruning, and capped `edit_backups/` and `checkpoints/` while preserving backups referenced by active checkpoints.
+- **Remote Long-Build Lossless Background Promotion (`hub/tools/core-fs-git-tools.mjs`)**: Routed heavy compiler/package builds and long-timeout invocations through `runManagedSyncProcess` on Windows, capping foreground wait at 50s for remote tunnel clients before lossless `shbg_*` background task promotion.
+- **Android Accessibility Coexistence Fallback (`hub/lib/android-bridge.mjs`)**: Handled root `uiautomator dump` conflicts gracefully so `captureAndroidUiSnapshot` falls through directly to zero-conflict `dumpsys activity` View Hierarchy extraction.
+- **`system_inspect` Large JSON Truncation Fix (`hub/lib/system-inspect.mjs`)**: Raised warm-shell output budget to 2 MB with PowerShell pre-filtering and `execPowershellAsync` fallback to eliminate 12,800-char middle-truncation JSON parse errors.
+- **High-Signal Error Summary & JSON Leaf Distillation (`hub/kernel/middleware-pipeline.mjs`, `hub/lib/aci-enhancer.mjs`, `hub/core/tunnel-supervisor.mjs`)**: Filtered wrapper banners and benign JVM/Node warnings from audit error summaries, parsed `run_checks` failed item details, preserved flat scalar leaf records in `_reversibleJsonDigest`, and kept tunnel heartbeat timestamps fresh across Blue-Green worker reloads.
+
 ## [1.7.0] - 2026-12-27
 
 ### Added

@@ -96,7 +96,7 @@ import { mountMcpResourcesAndPrompts } from "./kernel/resources-and-prompts.mjs"
 import { manageOsAutostartService } from "./lib/client-wiring.mjs";
 import { createTunnelSupervisor } from "./core/tunnel-supervisor.mjs";
 
-export const HUB_VERSION = "1.0.0";
+export const HUB_VERSION = "1.0.1";
 export const SERVER_NAME = "arkbridge-mcp";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -647,11 +647,14 @@ export async function startArkBridgeServer(options = {}) {
     return { rangeNote, out };
   };
 
+  let prewarmWin32Timer = null;
   if (!flags.dumpTools && !flags.serviceAction) {
     if (IS_WIN) {
       warmShellPool.prewarm().catch(() => {});
-      if (!flags.stdio && (flags.port !== 0 || process.env.ARKBRIDGE_BLUEGREEN_WORKER === "1")) {
-        const prewarmWin32Timer = setTimeout(() => {
+      const isBlueGreenCliWorker = IS_DIRECT_CLI && process.env.ARKBRIDGE_BLUEGREEN_WORKER === "1";
+      if (!flags.stdio && (flags.port !== 0 || isBlueGreenCliWorker)) {
+        prewarmWin32Timer = setTimeout(() => {
+          prewarmWin32Timer = null;
           win32Client.prewarmWin32Worker().catch(() => {});
         }, 180);
         if (typeof prewarmWin32Timer.unref === "function") prewarmWin32Timer.unref();
@@ -1187,6 +1190,7 @@ export async function startArkBridgeServer(options = {}) {
   console.log(`[ArkBridge MCP v${HUB_VERSION}] Listening on 127.0.0.1:${boundPort} (Dual-Era MCP 2026-07-28 + 2025-03-26)${adminHandle ? ` | Studio :${adminHandle.port}` : ""}`);
 
   const shutdown = async () => {
+    if (prewarmWin32Timer) { clearTimeout(prewarmWin32Timer); prewarmWin32Timer = null; }
     if (startupPruneTimer) { clearTimeout(startupPruneTimer); startupPruneTimer = null; }
     if (periodicPruneTimer) { clearInterval(periodicPruneTimer); periodicPruneTimer = null; }
     try { inlineTunnelSupervisor?.stop?.({ preserveNamedTunnel: true }); } catch {}
@@ -1199,7 +1203,7 @@ export async function startArkBridgeServer(options = {}) {
     try { await terminalSessions.closeAll(); } catch {}
     try { warmShellPool.close?.(); } catch {}
     try { warmPythonPool.close?.(); } catch {}
-    try { win32Client.closeWin32DesktopWorker?.({ immediate: true }); } catch {}
+    try { win32Client.closeWin32DesktopWorker?.({ immediate: true, permanent: true }); } catch {}
     try { sqliteAudit.close(); } catch {}
     try { nerveEngine.close(); } catch {}
     try { closeSwarmDbs(); } catch {}

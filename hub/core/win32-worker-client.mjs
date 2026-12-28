@@ -57,6 +57,7 @@ export function createWin32WorkerClient({
   const resolvedNativeWorkerExe = nativeWorkerExe ||
     (win32Script ? path.join(path.dirname(win32Script), "bin", "win32-fast-worker.exe") : "");
   let nativeWorkerDisabled = false;
+  let clientDisposed = false;
   let win32Worker = null;
   let win32WorkerQueue = Promise.resolve();
   let win32WorkerReqSeq = 0;
@@ -72,7 +73,8 @@ export function createWin32WorkerClient({
     return process.platform === "win32" && Boolean(win32Script) && fs.existsSync(win32Script);
   }
 
-  function closeWin32DesktopWorker({ immediate = false } = {}) {
+  function closeWin32DesktopWorker({ immediate = false, permanent = false } = {}) {
+    if (permanent) clientDisposed = true;
     const w = win32Worker;
     win32Worker = null;
     if (!w) return;
@@ -94,7 +96,7 @@ export function createWin32WorkerClient({
     const proc = w.child;
     const pid = proc?.pid;
     if (immediate) {
-      try { proc?.stdin?.destroy(); proc?.stdout?.destroy(); proc?.stderr?.destroy(); } catch {}
+      try { proc?.stdin?.destroy(); proc?.stdout?.destroy(); proc?.stderr?.destroy(); proc?.unref?.(); } catch {}
       if (proc && proc.exitCode === null && proc.signalCode === null) {
         killProcessTreeBestEffort(pid, proc);
       }
@@ -229,6 +231,9 @@ export function createWin32WorkerClient({
   }
 
   async function ensureWin32DesktopWorker() {
+    if (clientDisposed) {
+      throw new Error("win32-desktop worker client is disposed");
+    }
     if (win32Worker && win32Worker.ready && !win32Worker.closed) {
       return win32Worker;
     }
@@ -252,7 +257,7 @@ export function createWin32WorkerClient({
   }
 
   function prewarmWin32Worker() {
-    if (process.platform !== "win32") return Promise.resolve(false);
+    if (process.platform !== "win32" || clientDisposed) return Promise.resolve(false);
     const hasNative = canUseNativeWorker();
     const hasPs = typeof canUseWin32DesktopFallback === "function"
       ? canUseWin32DesktopFallback()
